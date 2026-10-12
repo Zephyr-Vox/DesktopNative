@@ -1,0 +1,982 @@
+//! Pure domain types mirroring the ZephyrVox CommunityServer client contract.
+
+use crate::model::{ServerCard, SnowflakeId};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Registration policy advertised by `GET /api/v0/auth/status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RegistrationMode {
+    /// Any user can register without an invite code.
+    Open,
+    /// A valid 8-character invite code is required to register.
+    Invite,
+}
+
+/// Public installation bootstrap status returned before authentication.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthStatus {
+    /// Active registration mode on the server.
+    pub registration_mode: RegistrationMode,
+    /// Whether the server still requires one-shot first-owner activation.
+    pub activation_required: bool,
+}
+
+/// Advertised UDP voice endpoint returned by `GET /api/v0/metadata`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceEndpoint {
+    /// Validated advertised hostname or IP.
+    pub host: String,
+    /// UDP port for voice media and heartbeats.
+    pub port: u16,
+}
+
+/// Public server capability metadata returned by `GET /api/v0/metadata`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerMetadata {
+    /// Unified HTTP/WS/UDP protocol version (expected to be `1`).
+    pub protocol_version: u32,
+    /// UDP voice endpoint address.
+    pub voice_endpoint: VoiceEndpoint,
+    /// Enabled feature names (e.g. `voice`, `temporary_channels`).
+    pub features: Vec<String>,
+}
+
+/// High-level connection lifecycle state for a saved community server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerConnectionState {
+    /// Connected and live-synced with full state snapshot.
+    Ready,
+    /// Performing initial snapshot sync or cursor replay.
+    Syncing,
+    /// WebSocket disconnected and attempting reconnect.
+    Reconnecting,
+    /// TLS SPKI fingerprint mismatch detected; connection blocked.
+    FingerprintMismatch {
+        /// Pinned 64-char hex SPKI fingerprint stored locally.
+        expected: String,
+        /// Presented 64-char hex SPKI fingerprint from the server.
+        received: String,
+    },
+    /// Server protocol version is incompatible with client version 1.
+    ProtocolMismatch {
+        /// Version reported by the server.
+        server_version: u32,
+    },
+    /// Server requires first-owner activation before normal login.
+    ActivationRequired,
+    /// Connected to metadata/status, awaiting user login or registration.
+    Unauthenticated,
+    /// Session was terminated by the server via `auth.revoked` / close `4002`.
+    Revoked(AuthRevokedReason),
+}
+
+/// Terminal authentication revocation reasons pushed by the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthRevokedReason {
+    /// Explicit logout on this device.
+    LoggedOut,
+    /// Refresh token reuse detected; session revoked.
+    RefreshReused,
+    /// Account password changed by self.
+    PasswordChanged,
+    /// Account password reset by an administrator.
+    PasswordReset,
+    /// Account kicked by an administrator.
+    Kicked,
+    /// Account banned by an administrator.
+    Banned,
+    /// Account deleted by an administrator.
+    AccountDeleted,
+    /// Generic credential revocation.
+    AuthRevoked,
+}
+
+/// Client-local saved server profile entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerProfile {
+    /// Stable local identifier for this server entry.
+    pub id: String,
+    /// Short display name for the server rail and header.
+    pub display_name: String,
+    /// ServerCard connection parameters and pinned fingerprint.
+    pub card: ServerCard,
+    /// Current connection/onboarding phase.
+    pub connection: ServerConnectionState,
+    /// Public bootstrap and registration status.
+    pub auth_status: AuthStatus,
+    /// Public discovery metadata.
+    pub metadata: ServerMetadata,
+}
+
+/// Global server-wide user presence status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PresenceStatus {
+    /// Active online user.
+    #[default]
+    Online,
+    /// Do not disturb.
+    Dnd,
+    /// Away from keyboard.
+    Afk,
+    /// Appears offline to other users while staying connected.
+    Invisible,
+    /// No active WebSocket control connections.
+    Offline,
+}
+
+/// Privacy level of a user's optional presence activity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ActivityPrivacy {
+    /// Visible to all users on the server.
+    #[default]
+    Public,
+    /// Visible only to the user themselves.
+    Private,
+}
+
+/// Optional user activity attached to server-global presence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserActivity {
+    /// Activity category (up to 64 bytes).
+    pub activity_type: String,
+    /// Activity label (up to 256 bytes).
+    pub name: String,
+    /// Visibility preference.
+    pub privacy: ActivityPrivacy,
+}
+
+/// Combined presence status and optional activity.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UserPresence {
+    /// Current presence status.
+    pub status: PresenceStatus,
+    /// Optional user activity.
+    pub activity: Option<UserActivity>,
+}
+
+/// Public user projection included in `state.snapshot` and WS presence events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSummary {
+    /// User Snowflake ID.
+    pub id: SnowflakeId,
+    /// Display nickname.
+    pub nickname: String,
+    /// Optional avatar object filename (`<id>.jpg`).
+    pub avatar: Option<String>,
+    /// Privacy-projected server presence.
+    pub presence: UserPresence,
+}
+
+/// Full user management record returned by `GET /api/v0/users`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserDetail {
+    /// User Snowflake ID.
+    pub id: SnowflakeId,
+    /// Login username (`3..=32` chars).
+    pub username: String,
+    /// Display nickname (`<= 32` chars).
+    pub nickname: String,
+    /// Optional avatar filename.
+    pub avatar: Option<String>,
+    /// Server-scope role keys assigned to this user.
+    pub roles: Vec<String>,
+    /// Whether the account is banned.
+    pub banned: bool,
+    /// Last login Unix timestamp in milliseconds, if any.
+    pub last_login_at: Option<i64>,
+    /// Account creation Unix timestamp in milliseconds.
+    pub created_at: i64,
+}
+
+/// RBAC permission keys defined by `CommunityServer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Permission {
+    /// Owner wildcard grant (`*`).
+    Wildcard,
+    /// `server.manage` (server scope only).
+    ServerManage,
+    /// `server.metrics` (server scope only).
+    ServerMetrics,
+    /// `role.manage` (server scope only).
+    RoleManage,
+    /// `user:read` (server scope only).
+    UserRead,
+    /// `user:update` (server scope only).
+    UserUpdate,
+    /// `user:delete` (server scope only).
+    UserDelete,
+    /// `user:kick` (server scope only).
+    UserKick,
+    /// `invite.manage` (server scope only).
+    InviteManage,
+    /// `group.create` (server scope only).
+    GroupCreate,
+    /// `group.manage` (server / group scope).
+    GroupManage,
+    /// `channel.create` (server / group scope).
+    ChannelCreate,
+    /// `channel.create_temporary` (server / group scope).
+    ChannelCreateTemporary,
+    /// `channel.manage` (server / group / channel scope).
+    ChannelManage,
+    /// `channel.invite` (server / group / channel scope).
+    ChannelInvite,
+    /// `channel.announce` (server / group / channel scope).
+    ChannelAnnounce,
+    /// `member.mute` (server / group / channel scope).
+    MemberMute,
+}
+
+impl Permission {
+    /// Returns the exact wire identifier used by `CommunityServer`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wildcard => "*",
+            Self::ServerManage => "server.manage",
+            Self::ServerMetrics => "server.metrics",
+            Self::RoleManage => "role.manage",
+            Self::UserRead => "user:read",
+            Self::UserUpdate => "user:update",
+            Self::UserDelete => "user:delete",
+            Self::UserKick => "user:kick",
+            Self::InviteManage => "invite.manage",
+            Self::GroupCreate => "group.create",
+            Self::GroupManage => "group.manage",
+            Self::ChannelCreate => "channel.create",
+            Self::ChannelCreateTemporary => "channel.create_temporary",
+            Self::ChannelManage => "channel.manage",
+            Self::ChannelInvite => "channel.invite",
+            Self::ChannelAnnounce => "channel.announce",
+            Self::MemberMute => "member.mute",
+        }
+    }
+
+    /// Returns all named permissions (excluding owner wildcard `*`) allowed at `scope`.
+    pub fn allowed_at_scope(scope: ScopeType) -> Vec<Self> {
+        match scope {
+            ScopeType::Server => vec![
+                Self::ServerManage,
+                Self::ServerMetrics,
+                Self::RoleManage,
+                Self::UserRead,
+                Self::UserUpdate,
+                Self::UserDelete,
+                Self::UserKick,
+                Self::InviteManage,
+                Self::GroupCreate,
+                Self::GroupManage,
+                Self::ChannelCreate,
+                Self::ChannelCreateTemporary,
+                Self::ChannelManage,
+                Self::ChannelInvite,
+                Self::ChannelAnnounce,
+                Self::MemberMute,
+            ],
+            ScopeType::Group => vec![
+                Self::GroupManage,
+                Self::ChannelCreate,
+                Self::ChannelCreateTemporary,
+                Self::ChannelManage,
+                Self::ChannelInvite,
+                Self::ChannelAnnounce,
+                Self::MemberMute,
+            ],
+            ScopeType::Channel => vec![
+                Self::ChannelManage,
+                Self::ChannelInvite,
+                Self::ChannelAnnounce,
+                Self::MemberMute,
+            ],
+        }
+    }
+}
+
+/// Server-scoped role definition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Role {
+    /// Immutable role key (`owner`, `admin`, `member`, or custom).
+    pub key: String,
+    /// Editable display name (`1..=64` chars).
+    pub display_name: String,
+    /// Priority rank (`0..=1_000_000`; `owner` is fixed at `1_000_000`).
+    pub rank: i64,
+    /// Whether the role is seeded as a built-in role.
+    pub builtin: bool,
+    /// Whether rank and grants are immutable (`owner` only).
+    pub immutable: bool,
+    /// Optimistic concurrency version.
+    pub version: u64,
+}
+
+/// Hierarchical RBAC and moderation scope category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ScopeType {
+    /// Root server scope.
+    Server,
+    /// Channel group scope.
+    Group,
+    /// Individual channel scope.
+    Channel,
+}
+
+/// Fully qualified scope reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ScopeRef {
+    /// Scope level.
+    pub scope_type: ScopeType,
+    /// Target group or channel Snowflake ID (`None` for [`ScopeType::Server`]).
+    pub id: Option<SnowflakeId>,
+}
+
+impl ScopeRef {
+    /// Returns the server root scope reference.
+    pub const fn server() -> Self {
+        Self {
+            scope_type: ScopeType::Server,
+            id: None,
+        }
+    }
+
+    /// Returns a group scope reference.
+    pub const fn group(id: SnowflakeId) -> Self {
+        Self {
+            scope_type: ScopeType::Group,
+            id: Some(id),
+        }
+    }
+
+    /// Returns a channel scope reference.
+    pub const fn channel(id: SnowflakeId) -> Self {
+        Self {
+            scope_type: ScopeType::Channel,
+            id: Some(id),
+        }
+    }
+}
+
+/// Assignment of a server role to a user at a specific scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleBinding {
+    /// Binding Snowflake ID.
+    pub id: SnowflakeId,
+    /// Target user Snowflake ID.
+    pub user_id: SnowflakeId,
+    /// Assigned role key.
+    pub role_key: String,
+    /// Binding scope.
+    pub scope: ScopeRef,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Effective and optional local permission configuration for a scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionConfigView {
+    /// Target scope queried.
+    pub scope: ScopeRef,
+    /// Local snapshot mapping `role_key -> permissions`, or `None` when inheriting.
+    pub local: Option<BTreeMap<String, BTreeSet<Permission>>>,
+    /// Local snapshot version, or `None` when inheriting.
+    pub local_version: Option<u64>,
+    /// Ancestor or target scope supplying the effective config.
+    pub source: ScopeRef,
+    /// Version of the source config.
+    pub source_version: u64,
+    /// Resolved effective grants for this scope.
+    pub effective: BTreeMap<String, BTreeSet<Permission>>,
+    /// Strong ETag returned by the server for `If-Match`.
+    pub etag: String,
+}
+
+/// Resource visibility setting for groups and channels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Visibility {
+    /// Visible to every authenticated member.
+    Public,
+    /// Restricted to owner and matching ACL principals.
+    Private,
+}
+
+/// Channel group container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelGroup {
+    /// Group Snowflake ID.
+    pub id: SnowflakeId,
+    /// Group name (`1..=64` chars).
+    pub name: String,
+    /// Sort position (`i32` range).
+    pub position: i32,
+    /// Visibility policy.
+    pub visibility: Visibility,
+    /// Optimistic concurrency version.
+    pub version: u64,
+}
+
+impl ChannelGroup {
+    /// Returns the strong ETag matching `CommunityServer` (`"group:<id>:<version>"`).
+    pub fn etag(&self) -> String {
+        format!("\"group:{}:{}\"", self.id, self.version)
+    }
+}
+
+/// Channel mode supported by `CommunityServer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelMode {
+    /// Voice channel supporting UDP media and active memberships.
+    Voice,
+    /// Text channel (messaging not yet implemented on server v1).
+    Text,
+    /// Announcement channel (messaging not yet implemented on server v1).
+    Announcement,
+}
+
+/// Channel entity within a community server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    /// Channel Snowflake ID.
+    pub id: SnowflakeId,
+    /// Optional parent group ID (`None` means ungrouped).
+    pub group_id: Option<SnowflakeId>,
+    /// Channel name (`1..=64` chars).
+    pub name: String,
+    /// Immutable channel mode.
+    pub mode: ChannelMode,
+    /// Immutable temporary flag (only valid when `mode == ChannelMode::Voice`).
+    pub temporary: bool,
+    /// Visibility policy.
+    pub visibility: Visibility,
+    /// Maximum voice occupancy (`1..=256`).
+    pub capacity: u16,
+    /// Sort position (`i32` range).
+    pub position: i32,
+    /// Whether the channel is pinned.
+    pub pinned: bool,
+    /// Optimistic concurrency version.
+    pub version: u64,
+}
+
+impl Channel {
+    /// Returns the strong ETag matching `CommunityServer` (`"channel:<id>:<version>"`).
+    pub fn etag(&self) -> String {
+        format!("\"channel:{}:{}\"", self.id, self.version)
+    }
+}
+
+/// Principal targeted by a private group or channel ACL allowlist entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccessPrincipal {
+    /// Individual user principal.
+    User(SnowflakeId),
+    /// Server role key principal.
+    Role(String),
+}
+
+/// Private group or channel ACL entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessEntry {
+    /// Access entry Snowflake ID.
+    pub id: SnowflakeId,
+    /// Allowed principal.
+    pub principal: AccessPrincipal,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// Active membership of a user inside a voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceMembership {
+    /// Member Snowflake ID.
+    pub user_id: SnowflakeId,
+    /// Voice channel Snowflake ID.
+    pub channel_id: SnowflakeId,
+    /// Join timestamp in Unix milliseconds.
+    pub joined_at: i64,
+}
+
+/// Authoritative voice ownership tuple for the current authenticated user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceAuthority {
+    /// Active voice channel ID.
+    pub channel_id: SnowflakeId,
+    /// 32-char lowercase hex WS control connection ID owning voice.
+    pub control_connection_id: String,
+    /// 32-char lowercase hex UDP voice session ID.
+    pub voice_session_id: String,
+    /// Monotonic authority generation counter.
+    pub generation: u64,
+    /// Whether the UDP voice session uses AES-256-GCM encryption.
+    pub encrypted: bool,
+}
+
+/// Client-side voice transport stage for the current device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VoiceConnectionStage {
+    /// Not connected to voice on this device.
+    #[default]
+    Disconnected,
+    /// Waiting for initial UDP `PATH_CHALLENGE` / `PATH_RESPONSE` validation.
+    ValidatingPath,
+    /// Voice path validated and media active.
+    Connected,
+}
+
+/// Congestion indicator reported in WS `voice.stats`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CongestionLevel {
+    /// Load controller operating normally.
+    #[default]
+    Normal,
+    /// Server experiencing load pressure and applying soft throttling.
+    Overloaded,
+}
+
+/// Scoped latest-only voice telemetry pushed by WS `voice.stats`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct VoiceStats {
+    /// Received uplink packets in the rolling 10-second window.
+    pub packets_received: u64,
+    /// Dropped uplink/relay packets in the rolling 10-second window.
+    pub packets_dropped: u64,
+    /// Packet loss percentage (`0.0..=100.0`).
+    pub packet_loss_percent: f64,
+    /// Effective uplink bitrate in bits per second.
+    pub bitrate_bps: u64,
+    /// Smoothed uplink jitter in milliseconds.
+    pub jitter_ms: i64,
+    /// Smoothed RTT in milliseconds from UDP path probes.
+    pub latency_ms: i64,
+    /// Current server congestion level.
+    pub congestion_level: CongestionLevel,
+}
+
+/// Registration invite entry returned by `GET /api/v0/admin/invites`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invite {
+    /// Invite Snowflake ID.
+    pub id: SnowflakeId,
+    /// Non-owner role granted on redemption.
+    pub role_key: String,
+    /// Remaining redemptions.
+    pub uses_left: u32,
+    /// Optional expiration Unix timestamp in milliseconds.
+    pub expires_at: Option<i64>,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at: i64,
+}
+
+/// One-time response returned when creating a new invite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatedInvite {
+    /// Plaintext 8-character invite code (displayed once).
+    pub code: String,
+    /// Stored invite metadata.
+    pub invite: Invite,
+}
+
+/// Stream/channel capability affected by a moderation mute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum MuteKind {
+    /// Drops stream type `1` (`mic`) UDP frames.
+    Voice,
+    /// Drops stream type `2` (`desktop_audio`) UDP frames.
+    DesktopAudio,
+    /// Reserved text mute kind.
+    Text,
+}
+
+/// Moderation mute record managed via `/api/v0/mutes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mute {
+    /// Mute Snowflake ID.
+    pub id: SnowflakeId,
+    /// Enforced scope (`server`, `group`, or `channel`).
+    pub scope: ScopeRef,
+    /// Muted user Snowflake ID.
+    pub user_id: SnowflakeId,
+    /// Muted media kind.
+    pub kind: MuteKind,
+    /// Optional expiration timestamp in Unix ms (`None` means permanent).
+    pub expires_at: Option<i64>,
+    /// Optional moderator reason (`<= 256` chars).
+    pub reason: String,
+    /// Creation timestamp in Unix milliseconds.
+    pub created_at: i64,
+    /// Optimistic concurrency version.
+    pub version: u64,
+}
+
+impl Mute {
+    /// Returns the strong ETag matching `CommunityServer` (`"mute:<id>:<version>"`).
+    pub fn etag(&self) -> String {
+        format!("\"mute:{}:{}\"", self.id, self.version)
+    }
+}
+
+/// Sharded relay queue snapshot inside [`ServerMetrics`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct QueueMetrics {
+    /// Total queued items across all shards.
+    pub items: u64,
+    /// Hard item capacity (`4096`).
+    pub item_capacity: u64,
+    /// Total queued bytes across all shards.
+    pub bytes: u64,
+    /// Hard byte capacity (`16 MiB`).
+    pub byte_capacity: u64,
+    /// Overall queue utilization (`0.0..=1.0`).
+    pub utilization: f64,
+    /// Per-shard utilization across the 8 relay shards (`0.0..=1.0`).
+    pub shard_utilization: [f64; 8],
+}
+
+/// Load controller limits and state inside [`ServerMetrics`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LoadMetrics {
+    /// Hard global ingress cap in packets per second.
+    pub hard_global_pps: u64,
+    /// Hard per-session cap in packets per second.
+    pub hard_session_pps: u64,
+    /// Active soft global cap in packets per second.
+    pub soft_global_pps: u64,
+    /// Active soft per-session cap in packets per second.
+    pub soft_session_pps: u64,
+    /// Current `voice.stats` emission cadence in milliseconds.
+    pub voice_stats_interval_ms: u64,
+    /// Whether the load controller is currently overloaded.
+    pub overloaded: bool,
+    /// Consecutive clean 1-second ticks toward recovery.
+    pub recovery_ticks: u64,
+}
+
+/// Administrative metrics snapshot returned by `GET /api/v0/admin/metrics`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ServerMetrics {
+    /// Active HTTP connections.
+    pub http_connections: u64,
+    /// Active WebSocket control connections.
+    pub websocket_connections: u64,
+    /// Active UDP voice sessions.
+    pub udp_sessions: u64,
+    /// Latest 1-second relay packet throughput.
+    pub relay_packets_per_second: f64,
+    /// Latest 1-second relay drop ratio (`0.0..=1.0`).
+    pub relay_drop_ratio: f64,
+    /// Relay P95 worker latency in milliseconds.
+    pub relay_p95_latency_ms: u64,
+    /// State publication latency in milliseconds.
+    pub state_publication_latency_ms: u64,
+    /// Full snapshot serialization latency in milliseconds.
+    pub snapshot_latency_ms: u64,
+    /// Sharded relay queue utilization.
+    pub queue: QueueMetrics,
+    /// Elastic soft/hard load controller state.
+    pub load: LoadMetrics,
+}
+
+/// Authenticated current-user slice inside [`ServerSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfState {
+    /// Current user ID.
+    pub id: SnowflakeId,
+    /// Current login username.
+    pub username: String,
+    /// Current display nickname.
+    pub nickname: String,
+    /// Optional avatar filename.
+    pub avatar: Option<String>,
+    /// Server-scope role keys held by the current user.
+    pub server_role_keys: Vec<String>,
+    /// Effective server-scope permissions held by the current user.
+    pub server_permissions: BTreeSet<Permission>,
+    /// Current user's own presence (includes `invisible` and `private` activity).
+    pub presence: UserPresence,
+    /// Active voice authority across all devices for this user, if any.
+    pub voice_authority: Option<VoiceAuthority>,
+}
+
+/// Full client-side synchronized state snapshot for one community server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerSnapshot {
+    /// Server display name.
+    pub server_name: String,
+    /// Server build version (`VERSION`).
+    pub server_version: String,
+    /// Current control WS connection ID on this desktop client.
+    pub local_control_connection_id: String,
+    /// Authenticated self slice.
+    pub self_state: SelfState,
+    /// All server users with privacy-projected presence.
+    pub users: Vec<UserSummary>,
+    /// All server role definitions.
+    pub roles: Vec<Role>,
+    /// Visible channel groups.
+    pub groups: Vec<ChannelGroup>,
+    /// Visible channels.
+    pub channels: Vec<Channel>,
+    /// Active voice memberships in visible channels.
+    pub voice_memberships: Vec<VoiceMembership>,
+    /// Latest voice diagnostics telemetry for the active session.
+    pub voice_stats: VoiceStats,
+    /// Client-local UDP voice path stage.
+    pub voice_stage: VoiceConnectionStage,
+    /// Set of user IDs currently emitting mic audio in the active voice channel.
+    pub speaking_users: BTreeSet<SnowflakeId>,
+    /// Set of user IDs currently emitting desktop audio in the active voice channel.
+    pub desktop_audio_users: BTreeSet<SnowflakeId>,
+}
+
+/// Client-local input activation mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalInputMode {
+    /// Voice activity detection.
+    #[default]
+    Vad,
+    /// Push-to-talk hotkey.
+    PushToTalk,
+}
+
+/// Client-local audio preferences (never sent to the server).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalAudioSettings {
+    /// Selected microphone device name.
+    pub input_device: String,
+    /// Selected output device name.
+    pub output_device: String,
+    /// Currently shared desktop audio capture source (`None` when not sharing).
+    pub desktop_source: Option<String>,
+    /// Local microphone capture gain in percent (`0.0..=200.0`).
+    pub input_volume: f32,
+    /// Local speaker/headphone playback volume in percent (`0.0..=200.0`).
+    pub output_volume: f32,
+    /// Local shared desktop audio volume in percent (`0.0..=200.0`).
+    pub desktop_volume: f32,
+    /// Active microphone capture mode.
+    pub input_mode: LocalInputMode,
+    /// VAD activation threshold (`0.0..=100.0`).
+    pub vad_threshold: f32,
+    /// Configured push-to-talk hotkey label.
+    pub ptt_hotkey: String,
+    /// Configured global mute hotkey label.
+    pub mute_hotkey: String,
+    /// Configured global deafen hotkey label.
+    pub deafen_hotkey: String,
+    /// Preferred Opus frame duration in milliseconds (`10`, `20`, `40`, or `60`).
+    pub opus_ptime_ms: u16,
+    /// Whether to lower frame rate automatically on `CongestionLevel::Overloaded`.
+    pub auto_overload_downgrade: bool,
+    /// Neural/AI background noise cancellation toggle.
+    pub ai_noise_suppression: bool,
+    /// Acoustic echo cancellation toggle.
+    pub aec_enabled: bool,
+    /// Noise suppression toggle.
+    pub ns_enabled: bool,
+    /// Automatic gain control toggle.
+    pub agc_enabled: bool,
+    /// Whether local microphone transmission is muted.
+    pub local_mic_muted: bool,
+    /// Whether local audio playback is deafened.
+    pub local_deafened: bool,
+    /// Whether local desktop audio capture (stream type 2) is active.
+    pub local_desktop_audio_sharing: bool,
+}
+
+impl Default for LocalAudioSettings {
+    fn default() -> Self {
+        Self {
+            input_device: "Default Microphone".to_string(),
+            output_device: "Default Speakers".to_string(),
+            desktop_source: None,
+            input_volume: 100.0,
+            output_volume: 100.0,
+            desktop_volume: 100.0,
+            input_mode: LocalInputMode::Vad,
+            vad_threshold: 42.0,
+            ptt_hotkey: "V".to_string(),
+            mute_hotkey: "Ctrl+Shift+M".to_string(),
+            deafen_hotkey: "Ctrl+Shift+D".to_string(),
+            opus_ptime_ms: 20,
+            auto_overload_downgrade: true,
+            ai_noise_suppression: false,
+            aec_enabled: true,
+            ns_enabled: true,
+            agc_enabled: true,
+            local_mic_muted: false,
+            local_deafened: false,
+            local_desktop_audio_sharing: false,
+        }
+    }
+}
+
+/// Client-local per-user mix controls for voice participants.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalUserAudio {
+    /// Local gain for stream type `1` (`mic`) in percent (`0.0..=200.0`).
+    pub mic_volume: f32,
+    /// Local gain for stream type `2` (`desktop_audio`) in percent (`0.0..=200.0`).
+    pub desktop_volume: f32,
+    /// Whether this participant is locally muted on this client.
+    pub locally_muted: bool,
+}
+
+impl Default for LocalUserAudio {
+    fn default() -> Self {
+        Self {
+            mic_volume: 100.0,
+            desktop_volume: 100.0,
+            locally_muted: false,
+        }
+    }
+}
+
+/// Persona presets used by the Stage-1 UI Debug Panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockPersona {
+    /// Server owner with `*` wildcard and ownership transfer access.
+    Owner,
+    /// Administrator holding all 16 named permissions at server scope.
+    Admin,
+    /// Regular member holding only `channel.create_temporary` by default.
+    Member,
+}
+
+/// Input payload for creating a channel group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateGroupInput {
+    /// Group name (`1..=64` chars).
+    pub name: String,
+    /// Sort position.
+    pub position: i32,
+    /// Visibility policy.
+    pub visibility: Visibility,
+}
+
+/// Input payload for updating a channel group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateGroupInput {
+    /// Group Snowflake ID.
+    pub group_id: SnowflakeId,
+    /// Required strong ETag for `If-Match`.
+    pub if_match: String,
+    /// Updated name.
+    pub name: String,
+    /// Updated position.
+    pub position: i32,
+    /// Updated visibility.
+    pub visibility: Visibility,
+}
+
+/// Input payload for creating a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateChannelInput {
+    /// Optional parent group ID.
+    pub group_id: Option<SnowflakeId>,
+    /// Channel name (`1..=64` chars).
+    pub name: String,
+    /// Immutable channel mode.
+    pub mode: ChannelMode,
+    /// Temporary flag (only valid for `ChannelMode::Voice`).
+    pub temporary: bool,
+    /// Visibility policy.
+    pub visibility: Visibility,
+    /// Maximum voice occupancy (`1..=256`).
+    pub capacity: u16,
+    /// Sort position.
+    pub position: i32,
+    /// Pinned flag.
+    pub pinned: bool,
+}
+
+/// Input payload for updating a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateChannelInput {
+    /// Channel Snowflake ID.
+    pub channel_id: SnowflakeId,
+    /// Required strong ETag for `If-Match`.
+    pub if_match: String,
+    /// Optional updated parent group ID.
+    pub group_id: Option<SnowflakeId>,
+    /// Updated name.
+    pub name: String,
+    /// Updated visibility.
+    pub visibility: Visibility,
+    /// Updated capacity (`1..=256`).
+    pub capacity: u16,
+    /// Updated position.
+    pub position: i32,
+    /// Updated pinned flag.
+    pub pinned: bool,
+}
+
+/// Input payload for creating an invite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateInviteInput {
+    /// Non-owner role key granted on redemption.
+    pub role_key: String,
+    /// Redemption count (`>= 1`).
+    pub uses: u32,
+    /// Optional expiration hours from now (`None` defaults to 24h).
+    pub expires_in_hours: Option<u32>,
+}
+
+/// Input payload for creating a moderation mute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateMuteInput {
+    /// Enforced scope.
+    pub scope: ScopeRef,
+    /// Target user Snowflake ID.
+    pub user_id: SnowflakeId,
+    /// Muted kind.
+    pub kind: MuteKind,
+    /// Optional duration in minutes (`None` or `Some(0)` means permanent).
+    pub duration_minutes: Option<u64>,
+    /// Optional reason text (`<= 256` chars).
+    pub reason: String,
+}
+
+/// Typed application errors surfaced by [`crate::model::ClientBackend`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AppError {
+    /// Client or server input validation failed.
+    #[error("invalid input parameters")]
+    InvalidInput,
+    /// Missing RBAC permission.
+    #[error("permission denied")]
+    Forbidden,
+    /// Resource absent or hidden due to privacy-first visibility.
+    #[error("resource not found")]
+    NotFound,
+    /// Optimistic concurrency `If-Match` precondition failed (`412`).
+    #[error("etag precondition failed")]
+    PreconditionFailed,
+    /// Business state conflict (`409`).
+    #[error("state conflict")]
+    Conflict,
+    /// Target channel has reached configured capacity (`409` code 7).
+    #[error("voice channel full")]
+    ChannelFull,
+    /// Group cannot be deleted while it still contains channels.
+    #[error("group not empty")]
+    GroupNotEmpty,
+    /// Action rejected because target is self, owner, or peer/higher rank.
+    #[error("target user or role is protected")]
+    ProtectedTarget,
+    /// Role cannot be deleted while referenced elsewhere.
+    #[error("role is still referenced")]
+    RoleInUse,
+    /// Channel ACL addition requires granting the private parent group too.
+    #[error("private parent group access required")]
+    PrivateParentRequired,
+    /// Invalid username/password or activation/invite code.
+    #[error("invalid credentials")]
+    InvalidCredentials,
+    /// Invalid activation or invite code.
+    #[error("invalid code")]
+    InvalidCode,
+    /// First-owner activation attempted on an already-initialized server.
+    #[error("owner already exists")]
+    OwnerAlreadyExists,
+    /// Account is banned on this server.
+    #[error("user banned")]
+    Banned,
+}
