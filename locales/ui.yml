@@ -1,0 +1,1176 @@
+_version: 2
+
+app:
+  name:
+    en: "ZephyrVox"
+    zh-CN: "ZephyrVox"
+  common:
+    save:
+      en: "Save"
+      zh-CN: "保存"
+    cancel:
+      en: "Cancel"
+      zh-CN: "取消"
+    confirm:
+      en: "Confirm"
+      zh-CN: "确认"
+    close:
+      en: "Close"
+      zh-CN: "关闭"
+    create:
+      en: "Create"
+      zh-CN: "新建"
+    edit:
+      en: "Edit"
+      zh-CN: "编辑"
+    delete:
+      en: "Delete"
+      zh-CN: "删除"
+    remove:
+      en: "Remove"
+      zh-CN: "移除"
+    add:
+      en: "Add"
+      zh-CN: "添加"
+    reset:
+      en: "Reset"
+      zh-CN: "重置"
+    refresh:
+      en: "Refresh"
+      zh-CN: "刷新"
+    copy:
+      en: "Copy"
+      zh-CN: "复制"
+    copied:
+      en: "Copied"
+      zh-CN: "已复制"
+    search:
+      en: "Search"
+      zh-CN: "搜索"
+    search_scope:
+      en: "Search scope…"
+      zh-CN: "搜索生效范围…"
+    search_member:
+      en: "Search member…"
+      zh-CN: "搜索成员…"
+    search_role:
+      en: "Search role…"
+      zh-CN: "搜索角色…"
+    search_group:
+      en: "Search group…"
+      zh-CN: "搜索分组…"
+    none:
+      en: "None"
+      zh-CN: "无"
+    all:
+      en: "All"
+      zh-CN: "全部"
+    enabled:
+      en: "Enabled"
+      zh-CN: "已启用"
+    disabled:
+      en: "Disabled"
+      zh-CN: "已停用"
+    back:
+      en: "Back"
+      zh-CN: "返回"
+    retry:
+      en: "Try Again"
+      zh-CN: "重试"
+    reload_latest:
+      en: "Reload"
+      zh-CN: "重新加载"
+    permanent:
+      en: "Permanent"
+      zh-CN: "永久"
+    active:
+      en: "Active"
+      zh-CN: "正常"
+    banned:
+      en: "Banned"
+      zh-CN: "已封禁"
+    public:
+      en: "Public"
+      zh-CN: "公开"
+    private:
+      en: "Private"
+      zh-CN: "私密"
+    temporary:
+      en: "Temporary"
+      zh-CN: "临时"
+    pinned:
+      en: "Pinned"
+      zh-CN: "置顶"
+    ungrouped:
+      en: "Ungrouped"
+      zh-CN: "未分组"
+    version:
+      en: "Version"
+      zh-CN: "版本"
+    status:
+      en: "Status"
+      zh-CN: "状态"
+    actions:
+      en: "Actions"
+      zh-CN: "操作"
+    yes:
+      en: "Yes"
+      zh-CN: "是"
+    no:
+      en: "No"
+      zh-CN: "否"
+  status:
+    online:
+      en: "Online"
+      zh-CN: "在线"
+    dnd:
+      en: "Do Not Disturb"
+      zh-CN: "请勿打扰"
+    afk:
+      en: "Away"
+      zh-CN: "离开"
+    invisible:
+      en: "Invisible"
+      zh-CN: "隐身"
+    offline:
+      en: "Offline"
+      zh-CN: "离线"
+  banner:
+    syncing:
+      en: "Syncing server state…"
+      zh-CN: "正在同步服务器状态…"
+    reconnecting:
+      en: "Connection lost. Reconnecting…"
+      zh-CN: "连接已断开，正在重新连接…"
+    plaintext_mode:
+      en: "Unencrypted connection: Messages, controls, and voice audio are sent without encryption."
+      zh-CN: "未加密连接：此服务器的通信与语音均未加密"
+    server_shutting_down:
+      en: "The server is shutting down for maintenance. Try again shortly."
+      zh-CN: "服务器正在维护关闭，请稍后重试"
+    precondition_failed:
+      en: "These settings were updated by another administrator. Reload the latest version before saving."
+      zh-CN: "此项内容刚被其他管理员修改，请先重新加载后再保存"
+    visibility_revoked:
+      en: "Access to this channel was removed."
+      zh-CN: "已失去此频道的访问权限"
+  rail:
+    add_server:
+      en: "Add Server"
+      zh-CN: "添加服务器"
+    app_settings:
+      en: "App Settings"
+      zh-CN: "应用设置"
+    debug_panel:
+      en: "UI Debug Panel (F12)"
+      zh-CN: "UI 调试面板 (F12)"
+  title_bar:
+    toggle_theme:
+      en: "Switch Appearance"
+      zh-CN: "切换外观主题"
+    toggle_language:
+      en: "Switch Language"
+      zh-CN: "切换界面语言"
+    locale_short:
+      en: "EN"
+      zh-CN: "中文"
+    focus_voice_channel:
+      en: "Go to Active Voice Channel"
+      zh-CN: "前往当前语音频道"
+  server_menu:
+    account_settings:
+      en: "Account Settings"
+      zh-CN: "服务器账户设置"
+    server_settings:
+      en: "Server Administration"
+      zh-CN: "服务器管理"
+    copy_card:
+      en: "Copy ServerCard"
+      zh-CN: "复制服务器卡片"
+    logout:
+      en: "Sign Out"
+      zh-CN: "退出登录"
+    tls_pinned:
+      en: "TLS"
+      zh-CN: "TLS"
+    plaintext_badge:
+      en: "Unencrypted"
+      zh-CN: "未加密"
+  onboarding:
+    add_server_title:
+      en: "Connect to Server"
+      zh-CN: "连接服务器"
+    mode_card:
+      en: "ServerCard Link"
+      zh-CN: "服务器卡片链接"
+    mode_manual:
+      en: "Manual Setup"
+      zh-CN: "手动配置"
+    card_url_label:
+      en: "Join Link"
+      zh-CN: "加入链接"
+    card_url_placeholder:
+      en: "zephyrvoxs://voice.example.com:8745?v=1&fp=…"
+      zh-CN: "zephyrvoxs://voice.example.com:8745?v=1&fp=…"
+    host_label:
+      en: "Server Address"
+      zh-CN: "服务器地址"
+    host_placeholder:
+      en: "voice.example.com"
+      zh-CN: "voice.example.com"
+    port_label:
+      en: "Port"
+      zh-CN: "端口"
+    port_placeholder:
+      en: "8745"
+      zh-CN: "8745"
+    tls_label:
+      en: "Require TLS Encryption"
+      zh-CN: "启用 TLS 加密"
+    fingerprint_label:
+      en: "Certificate Fingerprint (SPKI SHA-256)"
+      zh-CN: "证书指纹（SPKI SHA-256）"
+    fingerprint_placeholder:
+      en: "Enter SHA-256 hex fingerprint"
+      zh-CN: "输入 SHA-256 十六进制指纹"
+    invite_optional_label:
+      en: "Invite Code (Optional)"
+      zh-CN: "邀请码（可选）"
+    invite_placeholder:
+      en: "8-character invite code"
+      zh-CN: "输入 8 位邀请码"
+    connect:
+      en: "Connect"
+      zh-CN: "连接"
+    card_preview_valid:
+      en: "Valid ServerCard"
+      zh-CN: "服务器卡片格式有效"
+    plaintext_warning:
+      en: "Unencrypted connection: Traffic and voice audio are not encrypted. Use only for local testing."
+      zh-CN: "未加密连接：通信与语音均不加密，仅建议用于本地测试"
+    fingerprint_mismatch_title:
+      en: "Certificate Fingerprint Mismatch"
+      zh-CN: "证书指纹不匹配"
+    fingerprint_mismatch_desc:
+      en: "This server's certificate fingerprint does not match the trusted record. The connection was blocked to keep traffic secure. Confirm the new fingerprint with the server administrator before trusting it."
+      zh-CN: "此服务器的证书指纹与本地信任记录不一致，已阻止连接以保护通信安全，请先向服务器管理员核实新指纹再决定是否信任"
+    expected_fp:
+      en: "Trusted Fingerprint"
+      zh-CN: "本地信任指纹"
+    received_fp:
+      en: "Presented Fingerprint"
+      zh-CN: "服务器当前指纹"
+    replace_trust:
+      en: "Trust New Fingerprint"
+      zh-CN: "信任新指纹并连接"
+    protocol_mismatch_title:
+      en: "Protocol Version Incompatible"
+      zh-CN: "协议版本不兼容"
+    protocol_mismatch_desc:
+      en: "This server uses an incompatible protocol version. Update ZephyrVox or contact the server administrator (client requires protocol v1)."
+      zh-CN: "此服务器的协议版本与当前客户端不兼容（客户端需要协议 v1），请更新客户端或联系管理员确认服务器版本"
+    activate_title:
+      en: "Activate Server Owner"
+      zh-CN: "激活服务器所有者"
+    activation_code_label:
+      en: "Activation Code"
+      zh-CN: "激活码"
+    activation_code_placeholder:
+      en: "16-character Base32 code"
+      zh-CN: "输入 16 位 Base32 激活码"
+    activate_submit:
+      en: "Activate and Sign In"
+      zh-CN: "激活并登录"
+    login_tab:
+      en: "Sign In"
+      zh-CN: "登录"
+    register_tab:
+      en: "Create Account"
+      zh-CN: "注册账号"
+    username_label:
+      en: "Username"
+      zh-CN: "用户名"
+    username_placeholder:
+      en: "Enter username"
+      zh-CN: "输入用户名"
+    password_label:
+      en: "Password"
+      zh-CN: "密码"
+    password_placeholder:
+      en: "Enter password"
+      zh-CN: "输入密码"
+    nickname_label:
+      en: "Nickname"
+      zh-CN: "昵称"
+    nickname_placeholder:
+      en: "Name shown to other members"
+      zh-CN: "其他成员看到的显示昵称"
+    invite_code_label:
+      en: "Invite Code"
+      zh-CN: "邀请码"
+    sign_in:
+      en: "Sign In"
+      zh-CN: "登录"
+    register_submit:
+      en: "Create Account"
+      zh-CN: "注册并登录"
+    registration_open:
+      en: "Open Registration"
+      zh-CN: "开放注册"
+    registration_invite:
+      en: "Invite Required"
+      zh-CN: "需邀请码注册"
+    banned_notice:
+      en: "This account has been banned on this server."
+      zh-CN: "此账号已被该服务器封禁"
+  channel:
+    mode_voice:
+      en: "Voice"
+      zh-CN: "语音频道"
+    mode_text:
+      en: "Text"
+      zh-CN: "文字频道"
+    mode_announcement:
+      en: "Announcement"
+      zh-CN: "公告频道"
+    join_voice:
+      en: "Join Voice"
+      zh-CN: "加入语音"
+    switch_voice:
+      en: "Switch to Channel"
+      zh-CN: "切换到此频道"
+    leave_voice:
+      en: "Disconnect"
+      zh-CN: "断开语音"
+    channel_full:
+      en: "Channel Full"
+      zh-CN: "频道已满"
+    empty_voice:
+      en: "No one is in this voice channel yet."
+      zh-CN: "此语音频道暂时还没有成员"
+    text_unavailable:
+      en: "Text and announcement messaging is not available yet on this server."
+      zh-CN: "此服务器暂未开放文字与公告消息功能"
+    overview_title:
+      en: "Community Overview"
+      zh-CN: "社区概览"
+    active_voice_channels:
+      en: "Active Voice Channels"
+      zh-CN: "活跃语音频道"
+    online_members:
+      en: "Online Members"
+      zh-CN: "在线成员"
+    total_channels:
+      en: "Visible Channels"
+      zh-CN: "可见频道"
+    double_click_hint:
+      en: "Double-click to join"
+      zh-CN: "双击加入"
+  voice:
+    connected:
+      en: "Voice Connected"
+      zh-CN: "语音已连接"
+    validating_path:
+      en: "Connecting voice audio…"
+      zh-CN: "正在建立语音连接…"
+    overloaded:
+      en: "Server Overloaded"
+      zh-CN: "服务器过载"
+    other_device_active:
+      en: "Active on another device"
+      zh-CN: "正在另一台设备通话"
+    take_over:
+      en: "Switch to This Device"
+      zh-CN: "切换到此设备"
+    mic_on:
+      en: "Mute Microphone"
+      zh-CN: "关闭麦克风"
+    mic_off:
+      en: "Unmute Microphone"
+      zh-CN: "开启麦克风"
+    deafen_on:
+      en: "Mute Speaker"
+      zh-CN: "关闭扬声器"
+    deafen_off:
+      en: "Unmute Speaker"
+      zh-CN: "开启扬声器"
+    desktop_audio_on:
+      en: "Share Desktop Audio"
+      zh-CN: "共享桌面音频"
+    desktop_audio_off:
+      en: "Stop Desktop Audio"
+      zh-CN: "停止桌面音频"
+    desktop_audio_badge:
+      en: "Desktop Audio"
+      zh-CN: "桌面音频"
+    speaking:
+      en: "Speaking"
+      zh-CN: "正在说话"
+    diagnostics_title:
+      en: "Voice Quality"
+      zh-CN: "语音连接质量"
+    latency:
+      en: "Latency"
+      zh-CN: "延迟"
+    jitter:
+      en: "Jitter"
+      zh-CN: "抖动"
+    packet_loss:
+      en: "Packet Loss"
+      zh-CN: "丢包率"
+    bitrate:
+      en: "Bitrate"
+      zh-CN: "码率"
+    congestion:
+      en: "Server Load"
+      zh-CN: "服务器负载"
+    congestion_normal:
+      en: "Normal"
+      zh-CN: "正常"
+    congestion_overloaded:
+      en: "Overloaded"
+      zh-CN: "过载"
+    encryption:
+      en: "Encryption"
+      zh-CN: "加密方式"
+    encrypted_aes:
+      en: "AES-256-GCM"
+      zh-CN: "AES-256-GCM"
+    unencrypted_plain:
+      en: "Unencrypted"
+      zh-CN: "未加密"
+    local_mic_volume:
+      en: "Microphone Volume"
+      zh-CN: "麦克风音量"
+    local_desktop_volume:
+      en: "Desktop Audio Volume"
+      zh-CN: "桌面音频音量"
+    local_mute_user:
+      en: "Mute"
+      zh-CN: "静音"
+    local_unmute_user:
+      en: "Unmute"
+      zh-CN: "取消静音"
+    input_volume:
+      en: "Input Volume"
+      zh-CN: "输入音量"
+    output_volume:
+      en: "Output Volume"
+      zh-CN: "输出音量"
+    more_audio_settings:
+      en: "More Audio Settings"
+      zh-CN: "更多声音设置"
+    audio_sources:
+      en: "Audio Sources"
+      zh-CN: "音频来源"
+    other_sources:
+      en: "Other Sources"
+      zh-CN: "其他音源"
+    system_audio:
+      en: "System Audio"
+      zh-CN: "系统声音"
+    stop_sharing:
+      en: "Stop Sharing"
+      zh-CN: "停止共享"
+  presence:
+    title:
+      en: "Online Status"
+      zh-CN: "在线状态"
+    activity_privacy:
+      en: "Activity Visibility"
+      zh-CN: "活动可见范围"
+    privacy_public:
+      en: "Public"
+      zh-CN: "公开"
+    privacy_private:
+      en: "Only Me"
+      zh-CN: "仅自己可见"
+  members:
+    search_placeholder:
+      en: "Search members…"
+      zh-CN: "搜索成员…"
+    online_section:
+      en: "Online"
+      zh-CN: "在线"
+    offline_section:
+      en: "Offline"
+      zh-CN: "离线"
+    toggle_sidebar:
+      en: "Toggle Member List"
+      zh-CN: "显示或隐藏成员列表"
+    profile_title:
+      en: "Member Profile"
+      zh-CN: "成员资料"
+    in_voice_channel:
+      en: "In Voice Channel"
+      zh-CN: "所在语音频道"
+    jump_to_channel:
+      en: "View Channel"
+      zh-CN: "前往频道"
+    mute_member:
+      en: "Server Mute"
+      zh-CN: "禁言成员"
+    mute_action:
+      en: "Server Mute…"
+      zh-CN: "禁言…"
+    mute_confirm:
+      en: "Apply Mute"
+      zh-CN: "确认禁言"
+    rename_action:
+      en: "Rename…"
+      zh-CN: "修改昵称…"
+    assign_role_action:
+      en: "Assign Role…"
+      zh-CN: "分配角色…"
+    assign_role_title:
+      en: "Assign Role"
+      zh-CN: "分配角色"
+  account_settings:
+    title:
+      en: "Account Settings"
+      zh-CN: "服务器账户设置"
+    tab_privacy:
+      en: "Privacy"
+      zh-CN: "隐私设置"
+    group_privacy:
+      en: "Activity Privacy"
+      zh-CN: "活动隐私"
+    activity_visibility_desc:
+      en: "Activity is detected automatically by the client. Choose whether other members on this server can see it."
+      zh-CN: "当前活动由客户端自动检测，可在此控制是否向该服务器的其他成员展示"
+  personal_settings:
+    title:
+      en: "App Settings"
+      zh-CN: "应用设置"
+    section_account:
+      en: "Account"
+      zh-CN: "账号"
+    section_client:
+      en: "App"
+      zh-CN: "应用"
+    group_identity:
+      en: "Profile Details"
+      zh-CN: "基本资料"
+    group_password:
+      en: "Password"
+      zh-CN: "密码"
+    group_session:
+      en: "Session"
+      zh-CN: "登录会话"
+    group_devices:
+      en: "Audio Devices"
+      zh-CN: "音频设备"
+    group_capture:
+      en: "Voice Capture"
+      zh-CN: "语音采集"
+    group_processing:
+      en: "Audio Processing"
+      zh-CN: "音频处理"
+    group_interface:
+      en: "Appearance"
+      zh-CN: "外观与语言"
+    group_shortcuts:
+      en: "Keyboard Shortcuts"
+      zh-CN: "快捷键"
+    tab_profile:
+      en: "Profile"
+      zh-CN: "个人资料"
+    tab_security:
+      en: "Account Security"
+      zh-CN: "账号安全"
+    tab_audio:
+      en: "Voice & Audio"
+      zh-CN: "语音与音频"
+    tab_appearance:
+      en: "Appearance & Language"
+      zh-CN: "外观与语言"
+    avatar_label:
+      en: "Avatar"
+      zh-CN: "头像"
+    upload_avatar:
+      en: "Upload Avatar"
+      zh-CN: "上传头像"
+    delete_avatar:
+      en: "Remove Avatar"
+      zh-CN: "移除头像"
+    avatar_constraints:
+      en: "Supports JPEG, PNG, GIF, WebP, or BMP ≤ 10 MiB, up to 2048×2048 px"
+      zh-CN: "支持 JPEG、PNG、GIF、WebP 或 BMP 格式且 ≤ 10 MiB，尺寸不超过 2048×2048 px"
+    nickname_placeholder:
+      en: "Enter display nickname"
+      zh-CN: "输入显示昵称"
+    current_password:
+      en: "Current Password"
+      zh-CN: "当前密码"
+    current_password_placeholder:
+      en: "Enter current password"
+      zh-CN: "输入当前密码"
+    new_password:
+      en: "New Password"
+      zh-CN: "新密码"
+    new_password_placeholder:
+      en: "At least 8 characters"
+      zh-CN: "至少 8 位字符"
+    change_password:
+      en: "Update Password"
+      zh-CN: "更新密码"
+    password_warning:
+      en: "Updating the password immediately signs out this device and all other active sessions."
+      zh-CN: "更新密码后，当前设备及其他所有已登录设备都会立即退出登录，需要重新登录"
+    input_device:
+      en: "Input Device"
+      zh-CN: "输入设备"
+    output_device:
+      en: "Output Device"
+      zh-CN: "输出设备"
+    input_mode:
+      en: "Input Mode"
+      zh-CN: "讲话模式"
+    mode_vad:
+      en: "Voice Activity"
+      zh-CN: "语音自动激活"
+    mode_ptt:
+      en: "Push to Talk"
+      zh-CN: "按键说话"
+    vad_threshold:
+      en: "Voice Sensitivity"
+      zh-CN: "语音触发灵敏度"
+    ptt_hotkey:
+      en: "Push to Talk Shortcut"
+      zh-CN: "按键说话快捷键"
+    opus_ptime:
+      en: "Audio Frame Duration"
+      zh-CN: "音频帧长"
+    opus_ptime_desc:
+      en: "Shorter durations lower latency; longer durations use less bandwidth."
+      zh-CN: "帧长越短延迟越低，帧长越长占用带宽越少"
+    auto_overload_downgrade:
+      en: "Reduce Frame Rate on Overload"
+      zh-CN: "过载时自动降低帧率"
+    auto_overload_downgrade_desc:
+      en: "Automatically lowers voice packet rate to keep audio steady when the server is overloaded."
+      zh-CN: "服务器过载时自动降低语音发送频率，保持通话稳定"
+    ai_ns_label:
+      en: "AI Noise Cancellation"
+      zh-CN: "AI 降噪"
+    ai_ns_desc:
+      en: "Removes background noise while keeping speech clear."
+      zh-CN: "消除背景杂音，仅保留清晰人声"
+    aec_label:
+      en: "Echo Cancellation"
+      zh-CN: "回声消除"
+    ns_label:
+      en: "Noise Suppression"
+      zh-CN: "背景降噪"
+    agc_label:
+      en: "Automatic Gain Control"
+      zh-CN: "自动增益控制"
+    theme_label:
+      en: "Appearance"
+      zh-CN: "外观主题"
+    theme_dark:
+      en: "Dark"
+      zh-CN: "深色"
+    theme_light:
+      en: "Light"
+      zh-CN: "浅色"
+    language_label:
+      en: "Language"
+      zh-CN: "界面语言"
+    lang_en:
+      en: "English"
+      zh-CN: "English"
+    lang_zh_cn:
+      en: "简体中文"
+      zh-CN: "简体中文"
+    mute_hotkey:
+      en: "Mute Microphone Shortcut"
+      zh-CN: "麦克风静音快捷键"
+    deafen_hotkey:
+      en: "Mute Speaker Shortcut"
+      zh-CN: "扬声器静音快捷键"
+  server_settings:
+    title:
+      en: "Server Administration"
+      zh-CN: "服务器管理"
+    section_general:
+      en: "General"
+      zh-CN: "常规"
+    section_community:
+      en: "Community & Access"
+      zh-CN: "社区与权限"
+    section_diagnostics:
+      en: "Monitoring"
+      zh-CN: "运行监控"
+    group_server_info:
+      en: "Server Information"
+      zh-CN: "服务器信息"
+    group_share:
+      en: "ServerCard Sharing"
+      zh-CN: "服务器卡片分享"
+    group_connections:
+      en: "Connections & Relay"
+      zh-CN: "连接与中继"
+    group_latency:
+      en: "Latency"
+      zh-CN: "延迟指标"
+    tab_overview:
+      en: "Overview"
+      zh-CN: "服务器概览"
+    tab_channels:
+      en: "Groups & Channels"
+      zh-CN: "频道与分组"
+    tab_members:
+      en: "Members"
+      zh-CN: "成员管理"
+    tab_invites:
+      en: "Invites"
+      zh-CN: "邀请码管理"
+    tab_rbac:
+      en: "Roles & Permissions"
+      zh-CN: "角色与权限"
+    tab_mutes:
+      en: "Moderation Mutes"
+      zh-CN: "禁言管理"
+    tab_metrics:
+      en: "Server Metrics"
+      zh-CN: "运行监控"
+    overview:
+      server_name:
+        en: "Server Name"
+        zh-CN: "服务器名称"
+      server_version:
+        en: "Server Version"
+        zh-CN: "服务端版本"
+      protocol_version:
+        en: "Protocol Version"
+        zh-CN: "协议版本"
+      voice_endpoint:
+        en: "Voice Endpoint (UDP)"
+        zh-CN: "语音端点（UDP）"
+      features:
+        en: "Enabled Features"
+        zh-CN: "已启用特性"
+      transport_security:
+        en: "Transport Security"
+        zh-CN: "传输加密"
+    channels:
+      groups_column:
+        en: "Groups"
+        zh-CN: "分组"
+      channels_column:
+        en: "Channels"
+        zh-CN: "频道"
+      empty_channels:
+        en: "No channels in this group"
+        zh-CN: "该分组下暂无频道"
+      select_item_hint:
+        en: "Select a group or channel to edit"
+        zh-CN: "选择左侧的分组或频道以进行编辑"
+      new_group:
+        en: "New Group"
+        zh-CN: "新建分组"
+      group_name_placeholder:
+        en: "e.g. Voice Lounge"
+        zh-CN: "例如：语音大厅"
+      new_channel:
+        en: "New Channel"
+        zh-CN: "新建频道"
+      temporary_voice:
+        en: "Temporary Voice Channel"
+        zh-CN: "临时语音频道"
+      temporary_voice_desc:
+        en: "Automatically deleted when the last voice member leaves."
+        zh-CN: "最后一位语音成员离开后自动删除"
+      tab_basic:
+        en: "General"
+        zh-CN: "基本设置"
+      tab_acl:
+        en: "Access Control"
+        zh-CN: "访问控制"
+      name:
+        en: "Name"
+        zh-CN: "名称"
+      name_placeholder:
+        en: "e.g. Squad Voice"
+        zh-CN: "例如：开黑语音"
+      position:
+        en: "Sort Order"
+        zh-CN: "排序位置"
+      visibility:
+        en: "Visibility"
+        zh-CN: "可见性"
+      parent_group:
+        en: "Parent Group"
+        zh-CN: "所属分组"
+      mode:
+        en: "Channel Type"
+        zh-CN: "频道类型"
+      capacity:
+        en: "Member Limit (1–256)"
+        zh-CN: "人数上限（1–256）"
+      move_group_warning:
+        en: "Moving a channel that inherits permissions saves its current rules as custom permissions and removes voice members who lose access."
+        zh-CN: "移动继承权限的频道时，其当前权限将保存为独立配置，失去访问权限的语音成员会被移出频道"
+      group_not_empty:
+        en: "Move or delete all channels in this group before deleting the group."
+        zh-CN: "删除分组前，请先移出或删除其下的全部频道"
+      acl_add_user:
+        en: "Grant Member"
+        zh-CN: "授权成员"
+      acl_add_role:
+        en: "Grant Role"
+        zh-CN: "授权角色"
+      acl_grant_parent:
+        en: "Also grant access to the private parent group"
+        zh-CN: "同时授予所属私密分组的访问权限"
+      acl_empty:
+        en: "No access rules yet. Grant access to a member or role above."
+        zh-CN: "暂无访问规则，可在上方为成员或角色授予访问权限"
+    members:
+      username:
+        en: "Username"
+        zh-CN: "用户名"
+      nickname:
+        en: "Nickname"
+        zh-CN: "昵称"
+      nickname_placeholder:
+        en: "Enter new nickname"
+        zh-CN: "输入新昵称"
+      roles:
+        en: "Roles"
+        zh-CN: "角色"
+      last_login:
+        en: "Last Sign-In"
+        zh-CN: "最近登录"
+      edit_nickname:
+        en: "Rename"
+        zh-CN: "修改昵称"
+      reset_password:
+        en: "Reset Password"
+        zh-CN: "重置密码"
+      kick:
+        en: "Kick"
+        zh-CN: "踢出"
+      ban:
+        en: "Ban"
+        zh-CN: "封禁"
+      unban:
+        en: "Unban"
+        zh-CN: "解除封禁"
+      delete_account:
+        en: "Delete"
+        zh-CN: "删除"
+    invites:
+      create_invite:
+        en: "Create Invite"
+        zh-CN: "新建邀请码"
+      role:
+        en: "Assigned Role"
+        zh-CN: "授予角色"
+      uses:
+        en: "Max Uses"
+        zh-CN: "可用次数"
+      uses_left:
+        en: "Uses Remaining"
+        zh-CN: "剩余次数"
+      expires_in_hours:
+        en: "Expires After (Hours)"
+        zh-CN: "有效期（小时）"
+      expires_at:
+        en: "Expires"
+        zh-CN: "过期时间"
+      once_title:
+        en: "Invite Created — Copy Now"
+        zh-CN: "邀请码已创建（仅展示一次）"
+      once_warning:
+        en: "Copy the invite code or join link now. For security, the plaintext code is not shown again after closing."
+        zh-CN: "请立即复制邀请码或加入链接，出于安全考虑，关闭后将无法再次查看明文邀请码"
+      copy_code:
+        en: "Copy Code"
+        zh-CN: "复制邀请码"
+      copy_url:
+        en: "Copy Join Link"
+        zh-CN: "复制加入链接"
+    rbac:
+      sub_roles:
+        en: "Roles"
+        zh-CN: "角色列表"
+      sub_bindings:
+        en: "Role Assignments"
+        zh-CN: "角色分配"
+      sub_config:
+        en: "Permission Matrix"
+        zh-CN: "权限矩阵"
+      sub_transfer:
+        en: "Transfer Ownership"
+        zh-CN: "所有权转让"
+      new_role:
+        en: "Create Role"
+        zh-CN: "新建角色"
+      new_role_desc:
+        en: "Define a custom server role with a unique ID and rank."
+        zh-CN: "创建一个新的自定义角色并设置标识与职级"
+      edit_role:
+        en: "Edit Role"
+        zh-CN: "编辑角色"
+      member:
+        en: "Member"
+        zh-CN: "成员"
+      role_key:
+        en: "Role ID"
+        zh-CN: "角色标识"
+      role_key_placeholder:
+        en: "e.g. moderator"
+        zh-CN: "例如：moderator"
+      display_name:
+        en: "Display Name"
+        zh-CN: "显示名称"
+      display_name_placeholder:
+        en: "e.g. Moderator"
+        zh-CN: "例如：版主"
+      rank:
+        en: "Rank"
+        zh-CN: "职级"
+      builtin:
+        en: "Built-in"
+        zh-CN: "内置"
+      rank_barrier:
+        en: "Roles at or above the current rank cannot be edited."
+        zh-CN: "职级高于或等于当前账号的角色不可编辑"
+      add_binding:
+        en: "Assign Role"
+        zh-CN: "分配角色"
+      scope_type:
+        en: "Scope"
+        zh-CN: "生效范围"
+      scope_server:
+        en: "Server"
+        zh-CN: "服务器全局"
+      scope_group:
+        en: "Group"
+        zh-CN: "分组"
+      scope_channel:
+        en: "Channel"
+        zh-CN: "频道"
+      config_inheriting:
+        en: "Inheriting permissions from the parent scope. Saving creates custom permissions for this item."
+        zh-CN: "当前继承上级权限，保存后将改为独立自定义权限"
+      config_local:
+        en: "Using custom permissions. Changes to the parent scope no longer apply here."
+        zh-CN: "当前使用独立自定义权限，上级权限变更不再同步至此"
+      reset_to_inherit:
+        en: "Restore Inheritance"
+        zh-CN: "恢复继承"
+      reset_to_default:
+        en: "Restore Defaults"
+        zh-CN: "恢复默认权限"
+      transfer_warning:
+        en: "Transferring ownership changes the current account to Member and clears all active mutes on the new Owner."
+        zh-CN: "转让所有权后，当前账号将变为普通成员，新所有者名下的所有禁言也会被清除"
+      transfer_target:
+        en: "New Owner"
+        zh-CN: "新所有者"
+      transfer_submit:
+        en: "Transfer Ownership"
+        zh-CN: "转让所有权"
+    mutes:
+      sub_muted:
+        en: "Server Mutes"
+        zh-CN: "禁言列表"
+      unmute:
+        en: "Remove Mute"
+        zh-CN: "取消禁言"
+      kind:
+        en: "Type"
+        zh-CN: "禁言类型"
+      kind_voice:
+        en: "Voice"
+        zh-CN: "语音"
+      kind_desktop_audio:
+        en: "Desktop Audio"
+        zh-CN: "桌面音频"
+      kind_text:
+        en: "Text"
+        zh-CN: "文字"
+      duration_minutes:
+        en: "Duration (Minutes, 0 for Permanent)"
+        zh-CN: "时长（分钟，填 0 表示永久）"
+      reason:
+        en: "Reason"
+        zh-CN: "原因"
+      reason_placeholder:
+        en: "Optional reason"
+        zh-CN: "填写禁言原因（可选）"
+      timed:
+        en: "Timed"
+        zh-CN: "限时"
+      empty:
+        en: "No active mutes in this scope. Right-click a member to mute them."
+        zh-CN: "当前范围内暂无生效禁言，右键点击成员可对其进行禁言"
+    metrics:
+      http_conns:
+        en: "HTTP Connections"
+        zh-CN: "HTTP 连接数"
+      ws_conns:
+        en: "WebSocket Connections"
+        zh-CN: "WebSocket 连接数"
+      udp_sessions:
+        en: "Voice Sessions (UDP)"
+        zh-CN: "语音会话数（UDP）"
+      relay_pps:
+        en: "Relay Packet Rate (PPS)"
+        zh-CN: "中继包率（PPS）"
+      relay_drop:
+        en: "Relay Drop Rate"
+        zh-CN: "中继丢包率"
+      load_status:
+        en: "Load Controller"
+        zh-CN: "负载控制器"
+      soft_hard_limits:
+        en: "Soft / Hard Limits"
+        zh-CN: "软 / 硬上限"
+      global_limit:
+        en: "Global"
+        zh-CN: "全局"
+      session_limit:
+        en: "Per Session"
+        zh-CN: "单会话"
+      shard:
+        en: "Shard"
+        zh-CN: "分片"
+      queue_utilization:
+        en: "Relay Queue Usage"
+        zh-CN: "中继队列水位"
+      queue_total_shards:
+        en: "Total · 8 Shards"
+        zh-CN: "总计 · 8 分片"
+      latencies:
+        en: "Key Latencies"
+        zh-CN: "关键延迟"
+      relay_p95:
+        en: "Relay P95"
+        zh-CN: "中继 P95"
+      pub_latency:
+        en: "State Broadcast"
+        zh-CN: "状态广播"
+      snapshot_latency:
+        en: "Snapshot Generation"
+        zh-CN: "快照构建"
+  auth_revoked:
+    title:
+      en: "Signed Out"
+      zh-CN: "会话已结束"
+    logged_out:
+      en: "This session has been signed out."
+      zh-CN: "当前会话已退出登录"
+    refresh_reused:
+      en: "This session was signed out for security after a reused sign-in token was detected. Sign in again to continue."
+      zh-CN: "检测到异常令牌复用，为保护账号安全已结束当前会话，请重新登录"
+    password_changed:
+      en: "The account password was updated. Sign in again with the new password."
+      zh-CN: "账号密码已更新，请使用新密码重新登录"
+    password_reset:
+      en: "An administrator reset this account's password. Sign in again with the new password."
+      zh-CN: "管理员已重置此账号的密码，请使用新密码重新登录"
+    kicked:
+      en: "An administrator removed this session from the server. Sign in again to reconnect."
+      zh-CN: "管理员已将此会话移出服务器，可重新登录以再次连接"
+    banned:
+      en: "This account has been banned on this server."
+      zh-CN: "此账号已被该服务器封禁"
+    account_deleted:
+      en: "This account has been deleted."
+      zh-CN: "此账号已被删除"
+    auth_revoked:
+      en: "Sign-in credentials are no longer valid. Sign in again to continue."
+      zh-CN: "登录凭证已失效，请重新登录"
+    return_login:
+      en: "Sign In Again"
+      zh-CN: "重新登录"
+  debug:
+    title:
+      en: "Mock UI Debug Panel"
+      zh-CN: "Mock UI 调试面板"
+    persona:
+      en: "Active Role"
+      zh-CN: "切换测试身份"
+    persona_owner:
+      en: "Owner"
+      zh-CN: "所有者"
+    persona_admin:
+      en: "Admin"
+      zh-CN: "管理员"
+    persona_member:
+      en: "Member"
+      zh-CN: "普通成员"
+    language:
+      en: "Language"
+      zh-CN: "快捷语言切换"
+    voice_sim:
+      en: "Voice Simulation"
+      zh-CN: "语音状态模拟"
+    toggle_speaking:
+      en: "Speaking Indicator"
+      zh-CN: "模拟成员说话"
+    toggle_remote_desktop:
+      en: "Remote Desktop Audio"
+      zh-CN: "模拟远端桌面音频"
+    simulate_other_device:
+      en: "Active on Another Device"
+      zh-CN: "模拟另一台设备通话"
+    toggle_overload:
+      en: "Server Overload"
+      zh-CN: "模拟服务器过载"
+    fault_injection:
+      en: "Edge & Error States"
+      zh-CN: "异常与边界触发"
+    toggle_syncing:
+      en: "Syncing Banner"
+      zh-CN: "同步中横幅"
+    inject_412:
+      en: "Next Save 412 Conflict"
+      zh-CN: "下次保存触发 412 冲突"
+    revoke_private_channel:
+      en: "Revoke Private Channel Access"
+      zh-CN: "实时收回私密频道权限"
+    trigger_kicked:
+      en: "Trigger Kicked Dialog"
+      zh-CN: "触发踢出下线弹窗"
+    trigger_banned:
+      en: "Trigger Banned Dialog"
+      zh-CN: "触发封禁下线弹窗"
+    reset_fixtures:
+      en: "Reset Mock Data"
+      zh-CN: "重置全部模拟数据"
+  error:
+    invalid_input:
+      en: "Check the entered fields and make sure all required values are in the expected format."
+      zh-CN: "请检查输入内容，确保必填项完整且格式正确"
+    forbidden:
+      en: "This account does not have permission to perform this action."
+      zh-CN: "当前账号没有执行此操作的权限"
+    not_found:
+      en: "This item could not be found or is no longer accessible. Refresh and try again."
+      zh-CN: "找不到该内容或已失去访问权限，请刷新后重试"
+    conflict:
+      en: "This change conflicts with the latest server state. Refresh and try again."
+      zh-CN: "此操作与服务器当前状态冲突，请刷新后重试"
+    protected_target:
+      en: "This action cannot be applied to the current account, the server Owner, or a member with an equal or higher rank."
+      zh-CN: "无法对当前账号、服务器所有者或职级不低于当前账号的成员执行此操作"
+    role_in_use:
+      en: "Remove this role from all members, channel access rules, invites, and permission settings before deleting it."
+      zh-CN: "删除前请先移除该角色在成员分配、频道访问控制、邀请码和权限矩阵中的引用"
+    private_parent_required:
+      en: "Enable parent group access as well before granting access to a channel inside a private group."
+      zh-CN: "此频道位于私密分组下，请勾选“同时授予所属私密分组的访问权限”后再保存"
+    invalid_credentials:
+      en: "The username or password is incorrect. Check both fields and try again."
+      zh-CN: "用户名或密码不正确，请核对后重试"
+    invalid_code:
+      en: "The activation or invite code is invalid or expired. Check the code or request a new one."
+      zh-CN: "激活码或邀请码无效或已过期，请核对后重试或获取新的编码"
+    owner_already_exists:
+      en: "This server has already been activated. Sign in with an existing account instead."
+      zh-CN: "此服务器已完成激活，请直接使用已有账号登录"
