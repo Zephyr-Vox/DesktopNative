@@ -1,0 +1,1129 @@
+//! Hover-triggered quick control flyouts anchored above the floating voice control bar
+//! (microphone devices & gain, speaker devices & volume, desktop audio sources with cascading
+//! window submenu, and live `voice.stats` telemetry preview).
+
+use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
+use crate::model::{LocalInputMode, VoiceStats};
+use crate::ui::channel_tree::render_voice_stats_card;
+use crate::ui::common::{IconLabel, labeled_button};
+use crate::ui::tokens::tabular_numerals;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{
+    Anchor, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Mock microphone input devices shared with App Settings (`Voice & Audio`).
+const INPUT_DEVICES: [&str; 3] = ["Default Microphone", "USB Studio Mic", "Headset Mic"];
+
+/// Mock speaker/headphone output devices shared with App Settings (`Voice & Audio`).
+const OUTPUT_DEVICES: [&str; 3] = ["Default Speakers", "Studio Headphones", "USB DAC"];
+
+/// Primary desktop audio sources listed directly inside the desktop-audio flyout.
+const PRIMARY_DESKTOP_SOURCES: [(&str, IconName); 4] = [
+    ("System Audio Loopback", IconName::Volume2),
+    ("Game Window Audio", IconName::Gamepad2),
+    ("Browser Audio", IconName::Globe),
+    ("Music Player", IconName::Music),
+];
+
+/// Mock running desktop application windows listed inside the cascading "Other Sources" submenu.
+const OTHER_DESKTOP_WINDOWS: [&str; 6] = [
+    "Counter-Strike 2",
+    "Grand Theft Auto V",
+    "Spotify",
+    "Firefox",
+    "ZephyrVox",
+    "Terminal",
+];
+
+// Persistent slider states and change subscriptions for the 3 floating-bar volume sliders.
+struct CapsuleAudioSliders {
+    input: Entity<SliderState>,
+    output: Entity<SliderState>,
+    desktop: Entity<SliderState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+// Acquires or synchronizes the persistent slider entities for input, output, and desktop audio.
+fn use_capsule_audio_sliders(
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (
+    Entity<SliderState>,
+    Entity<SliderState>,
+    Entity<SliderState>,
+) {
+    let audio = store.read(cx).local_audio().clone();
+    let sliders = window.use_keyed_state("capsule-audio-sliders", cx, |_, cx| {
+        let input = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(200.0)
+                .step(1.0)
+                .default_value(audio.input_volume)
+        });
+        let output = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(200.0)
+                .step(1.0)
+                .default_value(audio.output_volume)
+        });
+        let desktop = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(200.0)
+                .step(1.0)
+                .default_value(audio.desktop_volume)
+        });
+
+        let input_sub = cx.subscribe(&input, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_local_audio(|a| a.input_volume = volume, cx);
+                    });
+                }
+            }
+        });
+        let output_sub = cx.subscribe(&output, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_local_audio(|a| a.output_volume = volume, cx);
+                    });
+                }
+            }
+        });
+        let desktop_sub = cx.subscribe(&desktop, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_local_audio(|a| a.desktop_volume = volume, cx);
+                    });
+                }
+            }
+        });
+
+        CapsuleAudioSliders {
+            input,
+            output,
+            desktop,
+            _subscriptions: vec![input_sub, output_sub, desktop_sub],
+        }
+    });
+
+    let (input_slider, output_slider, desktop_slider) = {
+        let s = sliders.read(cx);
+        (s.input.clone(), s.output.clone(), s.desktop.clone())
+    };
+    if (input_slider.read(cx).value().end() - audio.input_volume).abs() > 0.5 {
+        input_slider.update(cx, |s, cx| s.set_value(audio.input_volume, window, cx));
+    }
+    if (output_slider.read(cx).value().end() - audio.output_volume).abs() > 0.5 {
+        output_slider.update(cx, |s, cx| s.set_value(audio.output_volume, window, cx));
+    }
+    if (desktop_slider.read(cx).value().end() - audio.desktop_volume).abs() > 0.5 {
+        desktop_slider.update(cx, |s, cx| s.set_value(audio.desktop_volume, window, cx));
+    }
+    (input_slider, output_slider, desktop_slider)
+}
+
+/// Wraps a floating voice bar button with a hover-triggered flyout anchored cleanly above it.
+///
+/// Uses an invisible `pb_2` (`8px`) hover bridge directly below the floating card combined with
+/// `AppStore`'s `180ms` grace timer so moving the pointer from the trigger up into the flyout or
+/// across into a nested submenu never flickers closed.
+pub fn render_capsule_hover_slot<T: IntoElement>(
+    slot_id: &'static str,
+    kind: CapsuleFlyout,
+    anchor: Anchor,
+    store: &Entity<AppStore>,
+    trigger: T,
+    flyout_body: Option<AnyElement>,
+    cx: &App,
+) -> impl IntoElement + use<T> {
+    let is_open = store.read(cx).capsule_flyout() == Some(kind);
+    let align_right = matches!(anchor, Anchor::BottomRight | Anchor::TopRight);
+
+    div()
+        .id(slot_id)
+        .relative()
+        .on_hover({
+            let store = store.clone();
+            move |hovered, _, cx| {
+                with_store(&store, cx, |s, cx| {
+                    s.set_capsule_trigger_hovered(kind, *hovered, cx);
+                });
+            }
+        })
+        .child(trigger)
+        .when(is_open, |slot| {
+            slot.when_some(flyout_body, |slot, body| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .map(|d| if align_right { d.right_0() } else { d.left_0() })
+                        .child(
+                            deferred(
+                                anchored()
+                                    .anchor(anchor)
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        // Place `.occlude()` on the SAME element as `.on_hover`
+                                        // (never on a child inside it) because GPUI's `BlockMouse`
+                                        // hitbox stops hover hit-testing from reaching ancestors.
+                                        div()
+                                            .id((slot_id, 1_u64))
+                                            .pb_2()
+                                            .occlude()
+                                            .on_hover({
+                                                let store = store.clone();
+                                                move |hovered, _, cx| {
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.set_capsule_panel_hovered(*hovered, cx);
+                                                    });
+                                                }
+                                            })
+                                            .child(body),
+                                    ),
+                            )
+                            .with_priority(1),
+                        ),
+                )
+            })
+        })
+}
+
+/// Wraps a floating voice bar button with a click-opened flyout anchored cleanly above it.
+///
+/// Unlike hover-triggered slots, the popup opens only on explicit click and dismisses when
+/// clicking outside the popup/submenu, clicking the trigger again, or pressing Escape.
+pub fn render_capsule_click_slot<T: IntoElement>(
+    slot_id: &'static str,
+    kind: CapsuleFlyout,
+    anchor: Anchor,
+    store: &Entity<AppStore>,
+    trigger: T,
+    flyout_body: Option<AnyElement>,
+    cx: &App,
+) -> impl IntoElement + use<T> {
+    let is_open = store.read(cx).capsule_flyout() == Some(kind);
+    let align_right = matches!(anchor, Anchor::BottomRight | Anchor::TopRight);
+
+    div()
+        .id(slot_id)
+        .relative()
+        .on_hover({
+            let store = store.clone();
+            move |hovered, _, cx| {
+                with_store(&store, cx, |s, _| {
+                    s.set_desktop_trigger_hovered(*hovered);
+                });
+            }
+        })
+        .child(trigger)
+        .when(is_open, |slot| {
+            slot.when_some(flyout_body, |slot, body| {
+                let store_out = store.clone();
+                slot.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .map(|d| if align_right { d.right_0() } else { d.left_0() })
+                        .child(
+                            deferred(
+                                anchored()
+                                    .anchor(anchor)
+                                    .snap_to_window_with_margin(px(8.))
+                                    .child(
+                                        div()
+                                            .id((slot_id, 1_u64))
+                                            .pb_2()
+                                            .occlude()
+                                            .on_mouse_down_out(move |_, _, cx| {
+                                                let state = store_out.read(cx);
+                                                if state.is_desktop_trigger_hovered()
+                                                    || state.is_capsule_submenu_hovered()
+                                                {
+                                                    return;
+                                                }
+                                                with_store(&store_out, cx, |s, cx| {
+                                                    s.close_capsule_flyout(cx);
+                                                });
+                                            })
+                                            .child(body),
+                                    ),
+                            )
+                            .with_priority(1),
+                        ),
+                )
+            })
+        })
+}
+
+/// Renders the microphone hover flyout: input device radio list, push-to-talk switch,
+/// audio settings jump button, and input gain slider.
+pub fn render_mic_flyout(
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (input_slider, _, _) = use_capsule_audio_sliders(store, window, cx);
+    let audio = store.read(cx).local_audio().clone();
+    let is_ptt = audio.input_mode == LocalInputMode::PushToTalk;
+
+    v_flex()
+        .id("capsule-mic-flyout")
+        .w(px(244.))
+        .popover_style(cx)
+        .p_3()
+        .gap_2()
+        .child(flyout_section_heading(
+            t!("app.personal_settings.input_device"),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .children(INPUT_DEVICES.into_iter().enumerate().map(|(idx, dev)| {
+                    let selected = audio.input_device == dev;
+                    let store = store.clone();
+                    render_device_radio_row(
+                        ("mic-dev-opt", idx),
+                        dev,
+                        selected,
+                        move |_, _, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.update_local_audio(|a| a.input_device = dev.to_string(), cx);
+                            });
+                        },
+                        cx,
+                    )
+                })),
+        )
+        .child(flyout_divider(cx))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .h_8()
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(20.))
+                                        .truncate()
+                                        .text_sm()
+                                        .child(t!("app.personal_settings.mode_ptt")),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("({})", audio.ptt_hotkey)),
+                                ),
+                        )
+                        .child(
+                            Switch::new("flyout-ptt-switch")
+                                .small()
+                                .checked(is_ptt)
+                                .on_change({
+                                    let store = store.clone();
+                                    move |checked, _, cx| {
+                                        let mode = if *checked {
+                                            LocalInputMode::PushToTalk
+                                        } else {
+                                            LocalInputMode::Vad
+                                        };
+                                        with_store(&store, cx, |s, cx| {
+                                            s.update_local_audio(|a| a.input_mode = mode, cx);
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+                .child(render_more_audio_settings_row(
+                    "mic-more-audio-settings",
+                    store,
+                    cx,
+                )),
+        )
+        .child(flyout_divider(cx))
+        .child(render_volume_slider_section(
+            "flyout-mic-mute-toggle",
+            t!("app.voice.input_volume"),
+            audio.input_volume,
+            &input_slider,
+            if audio.local_mic_muted {
+                IconName::MicOff
+            } else {
+                IconName::Mic
+            },
+            audio.local_mic_muted,
+            {
+                let store = store.clone();
+                move |_, _, cx| {
+                    with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
+                }
+            },
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// Renders the speaker hover flyout: output device radio list, audio settings jump button,
+/// and playback volume slider.
+pub fn render_speaker_flyout(
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (_, output_slider, _) = use_capsule_audio_sliders(store, window, cx);
+    let audio = store.read(cx).local_audio().clone();
+
+    v_flex()
+        .id("capsule-speaker-flyout")
+        .w(px(244.))
+        .popover_style(cx)
+        .p_3()
+        .gap_2()
+        .child(flyout_section_heading(
+            t!("app.personal_settings.output_device"),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .children(OUTPUT_DEVICES.into_iter().enumerate().map(|(idx, dev)| {
+                    let selected = audio.output_device == dev;
+                    let store = store.clone();
+                    render_device_radio_row(
+                        ("spk-dev-opt", idx),
+                        dev,
+                        selected,
+                        move |_, _, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.update_local_audio(|a| a.output_device = dev.to_string(), cx);
+                            });
+                        },
+                        cx,
+                    )
+                })),
+        )
+        .child(flyout_divider(cx))
+        .child(render_more_audio_settings_row(
+            "spk-more-audio-settings",
+            store,
+            cx,
+        ))
+        .child(flyout_divider(cx))
+        .child(render_volume_slider_section(
+            "flyout-spk-mute-toggle",
+            t!("app.voice.output_volume"),
+            audio.output_volume,
+            &output_slider,
+            if audio.local_deafened {
+                IconName::VolumeOff
+            } else {
+                IconName::Volume2
+            },
+            audio.local_deafened,
+            {
+                let store = store.clone();
+                move |_, _, cx| {
+                    with_store(&store, cx, |s, cx| s.toggle_local_deafen(cx));
+                }
+            },
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// Renders the click-triggered desktop audio source picker: selectable audio sources with icons,
+/// cascading "Other Sources" running-window submenu, volume slider, and a Stop Sharing button
+/// whenever sharing is active.
+pub fn render_desktop_audio_flyout(
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let (_, _, desktop_slider) = use_capsule_audio_sliders(store, window, cx);
+    let audio = store.read(cx).local_audio().clone();
+    let other_open = store.read(cx).desktop_other_sources_open();
+    let active_source = audio
+        .local_desktop_audio_sharing
+        .then_some(audio.desktop_source.as_deref())
+        .flatten();
+    let custom_window_selected =
+        active_source.is_some_and(|src| OTHER_DESKTOP_WINDOWS.contains(&src));
+
+    v_flex()
+        .id("capsule-desktop-flyout")
+        .w(px(244.))
+        .popover_style(cx)
+        .p_3()
+        .gap_2()
+        .child(flyout_section_heading(t!("app.voice.audio_sources"), cx))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .children(
+                    PRIMARY_DESKTOP_SOURCES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (source_id, icon))| {
+                            let selected = active_source == Some(source_id);
+                            let display_label: SharedString = if source_id == "System Audio Loopback"
+                            {
+                                t!("app.voice.system_audio").into()
+                            } else {
+                                source_id.into()
+                            };
+                            let store_hover = store.clone();
+                            let store_click = store.clone();
+
+                            h_flex()
+                                .id(("desk-src-opt", idx))
+                                .w_full()
+                                .h_8()
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .justify_between()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(cx.theme().sidebar_accent))
+                                .on_hover(move |hovered, _, cx| {
+                                    if *hovered {
+                                        with_store(&store_hover, cx, |s, cx| {
+                                            s.set_desktop_other_sources_open(false, cx);
+                                        });
+                                    }
+                                })
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store_click, cx, |s, cx| {
+                                        s.start_local_desktop_audio(source_id, cx);
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(icon)
+                                                .small()
+                                                .flex_shrink_0()
+                                                .text_color(if selected {
+                                                    cx.theme().success
+                                                } else {
+                                                    cx.theme().muted_foreground
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .line_height(px(20.))
+                                                .truncate()
+                                                .text_sm()
+                                                .child(display_label),
+                                        ),
+                                )
+                                .when(selected, |row| {
+                                    row.child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().success),
+                                    )
+                                })
+                        }),
+                )
+                .child(
+                    div()
+                        .id("desk-other-sources-wrap")
+                        .relative()
+                        .on_hover({
+                            let store = store.clone();
+                            move |hovered, _, cx| {
+                                if *hovered {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_desktop_other_sources_open(true, cx);
+                                    });
+                                }
+                            }
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h_8()
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .justify_between()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(if other_open || custom_window_selected {
+                                    cx.theme().sidebar_accent
+                                } else {
+                                    cx.theme().transparent
+                                })
+                                .hover(|s| s.bg(cx.theme().sidebar_accent))
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(IconName::AppWindow)
+                                                .small()
+                                                .flex_shrink_0()
+                                                .text_color(if custom_window_selected {
+                                                    cx.theme().success
+                                                } else {
+                                                    cx.theme().muted_foreground
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .line_height(px(20.))
+                                                .truncate()
+                                                .text_sm()
+                                                .child(t!("app.voice.other_sources")),
+                                        ),
+                                )
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().muted_foreground),
+                                ),
+                        )
+                        .when(other_open, |wrap| {
+                            wrap.child(
+                                div().absolute().bottom_0().right(px(-12.)).child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Anchor::BottomLeft)
+                                            .snap_to_window_with_margin(px(8.))
+                                            .child(
+                                                div()
+                                                    .id("desk-other-submenu-bridge")
+                                                    .pl_2()
+                                                    .occlude()
+                                                    .on_hover({
+                                                        let store = store.clone();
+                                                        move |hovered, _, cx| {
+                                                            with_store(&store, cx, |s, cx| {
+                                                                s.set_capsule_submenu_hovered(
+                                                                    *hovered, cx,
+                                                                );
+                                                            });
+                                                        }
+                                                    })
+                                                    .child(
+                                                        v_flex()
+                                                            .w(px(216.))
+                                                            .popover_style(cx)
+                                                            .p_2()
+                                                            .gap_0p5()
+                                                            .children(
+                                                                OTHER_DESKTOP_WINDOWS
+                                                                    .into_iter()
+                                                                    .enumerate()
+                                                                    .map(|(idx, app_name)| {
+                                                                        let selected = active_source
+                                                                            == Some(app_name);
+                                                                        let store = store.clone();
+                                                                        h_flex()
+                                                                            .id((
+                                                                                "desk-win-opt",
+                                                                                idx,
+                                                                            ))
+                                                                            .w_full()
+                                                                            .h_8()
+                                                                            .px_2()
+                                                                            .gap_2()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .rounded_md()
+                                                                            .cursor_pointer()
+                                                                            .hover(|s| {
+                                                                                s.bg(cx
+                                                                                    .theme()
+                                                                                    .sidebar_accent)
+                                                                            })
+                                                                            .on_click(
+                                                                                move |_, _, cx| {
+                                                                                    with_store(
+                                                                                        &store,
+                                                                                        cx,
+                                                                                        |s, cx| {
+                                                                                            s.start_local_desktop_audio(
+                                                                                                app_name,
+                                                                                                cx,
+                                                                                            );
+                                                                                            s.set_desktop_other_sources_open(
+                                                                                                false,
+                                                                                                cx,
+                                                                                            );
+                                                                                        },
+                                                                                    );
+                                                                                },
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                                    .line_height(
+                                                                                        px(20.),
+                                                                                    )
+                                                                                    .truncate()
+                                                                                    .text_sm()
+                                                                                    .child(
+                                                                                        app_name,
+                                                                                    ),
+                                                                            )
+                                                                            .when(
+                                                                                selected,
+                                                                                |row| {
+                                                                                    row.child(
+                                                                                        Icon::new(
+                                                                                            IconName::Check,
+                                                                                        )
+                                                                                        .xsmall()
+                                                                                        .flex_shrink_0()
+                                                                                        .text_color(
+                                                                                            cx.theme()
+                                                                                                .success,
+                                                                                        ),
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                    }),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    .with_priority(2),
+                                ),
+                            )
+                        }),
+                ),
+        )
+        .child(flyout_divider(cx))
+        .child(render_plain_volume_slider_section(
+            t!("app.voice.local_desktop_volume"),
+            audio.desktop_volume,
+            &desktop_slider,
+            cx,
+        ))
+        .when(audio.local_desktop_audio_sharing, |panel| {
+            let store = store.clone();
+            panel.child(flyout_divider(cx)).child(
+                labeled_button(
+                    "flyout-desk-stop-sharing",
+                    IconName::MonitorOff,
+                    t!("app.voice.stop_sharing"),
+                    Size::Small,
+                )
+                .danger()
+                .w_full()
+                .on_click(move |_, _, cx| {
+                    with_store(&store, cx, |s, cx| {
+                        s.stop_local_desktop_audio(cx);
+                        s.close_capsule_flyout(cx);
+                    });
+                }),
+            )
+        })
+        .into_any_element()
+}
+
+/// Renders the live `voice.stats` telemetry diagnostics hover preview card.
+pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> AnyElement {
+    v_flex()
+        .id("capsule-signal-flyout")
+        .popover_style(cx)
+        .p_3()
+        .child(render_voice_stats_card(stats, encrypted, cx))
+        .into_any_element()
+}
+
+// Renders a muted section heading inside a voice bar flyout.
+fn flyout_section_heading(title: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+    div()
+        .px_2()
+        .text_xs()
+        .line_height(px(16.))
+        .font_medium()
+        .text_color(cx.theme().muted_foreground)
+        .child(title.into())
+}
+
+// Renders a subtle 1px horizontal divider separating sections inside a voice bar flyout.
+fn flyout_divider(cx: &App) -> impl IntoElement {
+    div().w_full().h(px(1.)).bg(cx.theme().border)
+}
+
+// Renders a selectable device row with a right-aligned circular radio indicator.
+fn render_device_radio_row(
+    id: (&'static str, usize),
+    label: &'static str,
+    selected: bool,
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .w_full()
+        .h_8()
+        .px_2()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(cx.theme().sidebar_accent))
+        .on_click(on_click)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_height(px(20.))
+                .truncate()
+                .text_sm()
+                .child(label),
+        )
+        .child(
+            div()
+                .size(px(16.))
+                .flex_shrink_0()
+                .rounded_full()
+                .border_2()
+                .border_color(if selected {
+                    cx.theme().success
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |ring| {
+                    ring.child(div().size(px(8.)).rounded_full().bg(cx.theme().success))
+                }),
+        )
+}
+
+// Renders the "More Audio Settings" navigation row jumping directly to App Settings -> Audio.
+fn render_more_audio_settings_row(
+    id: &'static str,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .w_full()
+        .h_8()
+        .px_2()
+        .items_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(|s| s.bg(cx.theme().sidebar_accent))
+        .on_click({
+            let store = store.clone();
+            move |_, _, cx| {
+                with_store(&store, cx, |s, cx| {
+                    s.close_capsule_flyout(cx);
+                    s.set_overlay(ActiveOverlay::AppSettings(AppSettingsTab::Audio), cx);
+                });
+            }
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_height(px(20.))
+                .truncate()
+                .text_sm()
+                .child(t!("app.voice.more_audio_settings")),
+        )
+}
+
+/// Renders the audio enhancement hover flyout: AI noise cancellation featured block,
+/// echo cancellation / AGC / noise suppression switches, and More Audio Settings shortcut.
+pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
+    let audio = store.read(cx).local_audio().clone();
+
+    v_flex()
+        .id("capsule-audio-proc-flyout")
+        .w(px(244.))
+        .popover_style(cx)
+        .p_2p5()
+        .gap_2()
+        .child(
+            v_flex()
+                .gap_1p5()
+                .px_2()
+                .py_1()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            IconLabel::new(
+                                IconName::AudioLines,
+                                t!("app.personal_settings.ai_ns_label"),
+                            )
+                            .small()
+                            .font_semibold(),
+                        )
+                        .child(
+                            Switch::new("flyout-ai-ns-switch")
+                                .small()
+                                .checked(audio.ai_noise_suppression)
+                                .on_change({
+                                    let store = store.clone();
+                                    move |checked, _, cx| {
+                                        let enabled = *checked;
+                                        with_store(&store, cx, |s, cx| {
+                                            s.update_local_audio(
+                                                |a| a.ai_noise_suppression = enabled,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(16.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("app.personal_settings.ai_ns_desc")),
+                ),
+        )
+        .child(flyout_divider(cx))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(render_audio_proc_switch_row(
+                    "flyout-aec-switch",
+                    t!("app.personal_settings.aec_label"),
+                    audio.aec_enabled,
+                    {
+                        let store = store.clone();
+                        move |checked, _, cx| {
+                            let enabled = *checked;
+                            with_store(&store, cx, |s, cx| {
+                                s.update_local_audio(|a| a.aec_enabled = enabled, cx);
+                            });
+                        }
+                    },
+                ))
+                .child(render_audio_proc_switch_row(
+                    "flyout-agc-switch",
+                    t!("app.personal_settings.agc_label"),
+                    audio.agc_enabled,
+                    {
+                        let store = store.clone();
+                        move |checked, _, cx| {
+                            let enabled = *checked;
+                            with_store(&store, cx, |s, cx| {
+                                s.update_local_audio(|a| a.agc_enabled = enabled, cx);
+                            });
+                        }
+                    },
+                ))
+                .child(render_audio_proc_switch_row(
+                    "flyout-ns-switch",
+                    t!("app.personal_settings.ns_label"),
+                    audio.ns_enabled,
+                    {
+                        let store = store.clone();
+                        move |checked, _, cx| {
+                            let enabled = *checked;
+                            with_store(&store, cx, |s, cx| {
+                                s.update_local_audio(|a| a.ns_enabled = enabled, cx);
+                            });
+                        }
+                    },
+                )),
+        )
+        .child(flyout_divider(cx))
+        .child(render_more_audio_settings_row(
+            "audio-proc-more-settings",
+            store,
+            cx,
+        ))
+        .into_any_element()
+}
+
+// Renders one 32px switch row inside the audio enhancement flyout.
+fn render_audio_proc_switch_row(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    checked: bool,
+    on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .h_8()
+        .px_2()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_height(px(20.))
+                .truncate()
+                .text_sm()
+                .child(label.into()),
+        )
+        .child(
+            Switch::new(id)
+                .small()
+                .checked(checked)
+                .on_change(on_change),
+        )
+}
+
+// Renders a labeled volume slider block with live percentage readout and quick mute icon toggle.
+#[allow(clippy::too_many_arguments)]
+fn render_volume_slider_section(
+    toggle_id: &'static str,
+    label: impl Into<SharedString>,
+    volume: f32,
+    slider: &Entity<SliderState>,
+    icon: IconName,
+    muted: bool,
+    on_toggle_mute: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let pct = format!("{}%", volume.round() as i32);
+
+    v_flex()
+        .w_full()
+        .px_2()
+        .gap_2()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .line_height(px(20.))
+                        .truncate()
+                        .text_sm()
+                        .child(label.into()),
+                )
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .font_features(tabular_numerals())
+                                .text_color(cx.theme().muted_foreground)
+                                .child(pct),
+                        )
+                        .child(
+                            Button::new(toggle_id)
+                                .ghost()
+                                .xsmall()
+                                .map(|b| if muted { b.danger() } else { b })
+                                .icon(Icon::new(icon))
+                                .on_click(on_toggle_mute),
+                        ),
+                ),
+        )
+        .child(Slider::new(slider).horizontal())
+}
+
+// Renders a labeled volume slider block with live percentage readout and no quick toggle button.
+fn render_plain_volume_slider_section(
+    label: impl Into<SharedString>,
+    volume: f32,
+    slider: &Entity<SliderState>,
+    cx: &App,
+) -> impl IntoElement {
+    let pct = format!("{}%", volume.round() as i32);
+
+    v_flex()
+        .w_full()
+        .px_2()
+        .gap_2()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .line_height(px(20.))
+                        .truncate()
+                        .text_sm()
+                        .child(label.into()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_features(tabular_numerals())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(pct),
+                ),
+        )
+        .child(Slider::new(slider).horizontal())
+}
