@@ -1,0 +1,903 @@
+//! Center main stage: active voice participant grid, preview room, text/announcement
+//! placeholder, and community overview landing view.
+
+use crate::app::{
+    ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, MemberContextMenu, with_store,
+};
+use crate::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
+use crate::ui::common::{
+    IconLabel, accent_tag, avatar_with_status, labeled_button, signal_status_button,
+};
+use crate::ui::tokens::{
+    CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
+    SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
+    meta_text, modal_heading, panel_card, section_heading,
+};
+use crate::ui::voice_flyouts::{
+    render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
+    render_desktop_audio_flyout, render_mic_flyout, render_signal_flyout, render_speaker_flyout,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    scroll::ScrollableElement as _,
+    tag::Tag,
+    v_flex, window_paddings,
+};
+use gpui_kit::{
+    Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Renders the adaptive center stage column.
+pub fn render_main_stage(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let selected = store
+        .read(cx)
+        .selected_channel_id()
+        .and_then(|id| snap.channel_by_id(id));
+    let right_open = store.read(cx).right_sidebar_open();
+    let header = render_stage_header(store, snap, selected, right_open, cx);
+    let body = match selected {
+        Some(channel) if channel.mode == ChannelMode::Voice => {
+            render_voice_stage(store, snap, channel, window, cx).into_any_element()
+        }
+        Some(channel) => render_non_voice_placeholder(channel, cx).into_any_element(),
+        None => render_community_overview(store, snap, window, cx).into_any_element(),
+    };
+    let capsule = if snap.self_state.voice_authority.is_some() {
+        Some(render_floating_voice_capsule(store, snap, window, cx))
+    } else {
+        None
+    };
+
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .bg(cx.theme().background)
+        .child(header)
+        .child(body)
+        .when_some(capsule, |this, bar| this.child(bar))
+}
+
+// Computes the usable inner width of the center stage after subtracting window shadow paddings,
+// sidebars, and `p_6` horizontal padding.
+fn stage_inner_width(window: &Window, store: &Entity<AppStore>, cx: &App) -> f32 {
+    let wp = window_paddings(window);
+    let viewport_w =
+        f32::from(window.viewport_size().width) - f32::from(wp.left) - f32::from(wp.right);
+    let state = store.read(cx);
+    let mut reserved = f32::from(SERVER_RAIL_WIDTH) + f32::from(CHANNEL_SIDEBAR_WIDTH);
+    if state.right_sidebar_open() {
+        reserved += f32::from(MEMBER_SIDEBAR_WIDTH);
+    }
+    if state.debug_panel_open() {
+        reserved += f32::from(DEBUG_PANEL_WIDTH);
+    }
+    // Subtract the stage's `p_6` (`24px * 2`) horizontal padding.
+    (viewport_w - reserved - 48.0).max(1.0)
+}
+
+// Computes the responsive `auto-fill` column count for the center stage grid so cards stretch
+// evenly across leftover horizontal space whenever the remaining width cannot fit another card.
+fn stage_grid_cols(
+    window: &Window,
+    store: &Entity<AppStore>,
+    min_card_width: f32,
+    gap: f32,
+    cx: &App,
+) -> u16 {
+    let inner_w = stage_inner_width(window, store, cx).max(min_card_width);
+    (((inner_w + gap) / (min_card_width + gap)).floor() as u16).max(1)
+}
+
+// Renders the 48px stage header with channel metadata, preview CTA, and right-sidebar toggle.
+fn render_stage_header(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    selected: Option<&Channel>,
+    right_open: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let local_voice_ch = snap.local_voice_channel_id();
+
+    h_flex()
+        .h(HEADER_HEIGHT)
+        .px_4()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .child(match selected {
+            Some(channel) => {
+                let icon = match channel.mode {
+                    ChannelMode::Voice => IconName::Volume2,
+                    ChannelMode::Text => IconName::Hash,
+                    ChannelMode::Announcement => IconName::Megaphone,
+                };
+                let count = snap.members_in_channel(channel.id).len();
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        IconLabel::new(icon, channel.name.clone())
+                            .small()
+                            .icon_color(cx.theme().muted_foreground)
+                            .font_semibold(),
+                    )
+                    .child(Tag::secondary().small().flex_shrink_0().child(
+                        if channel.visibility == Visibility::Private {
+                            t!("app.common.private")
+                        } else {
+                            t!("app.common.public")
+                        },
+                    ))
+                    .when(channel.temporary, |this| {
+                        this.child(
+                            Tag::secondary()
+                                .small()
+                                .flex_shrink_0()
+                                .child(t!("app.common.temporary")),
+                        )
+                    })
+                    .when(channel.mode == ChannelMode::Voice, |this| {
+                        this.child(
+                            Tag::secondary()
+                                .small()
+                                .flex_shrink_0()
+                                .child(format!("{count}/{}", channel.capacity)),
+                        )
+                    })
+                    .into_any_element()
+            }
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    IconLabel::new(IconName::Server, t!("app.channel.overview_title"))
+                        .small()
+                        .icon_color(cx.theme().muted_foreground)
+                        .font_semibold(),
+                )
+                .into_any_element(),
+        })
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .when_some(selected, |this, channel| {
+                    if channel.mode != ChannelMode::Voice || local_voice_ch == Some(channel.id) {
+                        return this;
+                    }
+                    let count = snap.members_in_channel(channel.id).len();
+                    let full = count >= usize::from(channel.capacity);
+                    let ch_id = channel.id;
+                    let label = if full {
+                        t!("app.channel.channel_full")
+                    } else if local_voice_ch.is_some() {
+                        t!("app.channel.switch_voice")
+                    } else {
+                        t!("app.channel.join_voice")
+                    };
+                    this.child(
+                        labeled_button(
+                            "stage-header-join-voice",
+                            IconName::Volume2,
+                            label,
+                            Size::Small,
+                        )
+                        .primary()
+                        .disabled(full)
+                        .on_click({
+                            let store = store.clone();
+                            move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.join_voice_channel(ch_id, window, cx);
+                                });
+                            }
+                        }),
+                    )
+                })
+                .child(
+                    Button::new("stage-toggle-right-sidebar")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(if right_open {
+                            IconName::PanelRightClose
+                        } else {
+                            IconName::PanelRightOpen
+                        }))
+                        .tooltip(t!("app.members.toggle_sidebar"))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| s.toggle_right_sidebar(cx));
+                            }
+                        }),
+                ),
+        )
+}
+
+// Renders either the active joined voice stage or a preview of another voice channel.
+fn render_voice_stage(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    channel: &Channel,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let local_joined = snap.local_voice_channel_id() == Some(channel.id);
+    let members = snap.members_in_channel(channel.id);
+    let ch_id = channel.id;
+    let full = members.len() >= usize::from(channel.capacity);
+    let local_audio = store.read(cx).local_audio().clone();
+    let gap = 16.0_f32;
+    let min_card_w = f32::from(VOICE_CARD_MIN_WIDTH);
+    let inner_w = stage_inner_width(window, store, cx).max(min_card_w);
+    let cols = stage_grid_cols(window, store, min_card_w, gap, cx);
+    let partial_single_row = !members.is_empty() && members.len() < usize::from(cols);
+    let cell_w =
+        ((inner_w - gap * f32::from(cols.saturating_sub(1))) / f32::from(cols)).max(min_card_w);
+
+    let rows = members.len().div_ceil(usize::from(cols));
+    let content_h =
+        rows as f32 * f32::from(VOICE_CARD_HEIGHT) + rows.saturating_sub(1) as f32 * gap + 48.0;
+    let wp = window_paddings(window);
+    let capsule_h = if snap.self_state.voice_authority.is_some() {
+        76.0
+    } else {
+        0.0
+    };
+    let stage_h = f32::from(window.viewport_size().height)
+        - f32::from(wp.top)
+        - f32::from(wp.bottom)
+        - f32::from(TITLE_BAR_HEIGHT)
+        - f32::from(HEADER_HEIGHT)
+        - capsule_h;
+    let fits_stage_vertically = content_h <= stage_h;
+
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .justify_between()
+        .child(if members.is_empty() {
+            v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_4()
+                .child(
+                    Icon::new(IconName::Volume2)
+                        .large()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("app.channel.empty_voice")),
+                )
+                .when(!local_joined, |this| {
+                    this.child(
+                        labeled_button(
+                            "stage-empty-join",
+                            IconName::Volume2,
+                            if snap.local_voice_channel_id().is_some() {
+                                t!("app.channel.switch_voice").to_string()
+                            } else {
+                                t!("app.channel.join_voice").to_string()
+                            },
+                            Size::Medium,
+                        )
+                        .primary()
+                        .disabled(full)
+                        .on_click({
+                            let store = store.clone();
+                            move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.join_voice_channel(ch_id, window, cx);
+                                });
+                            }
+                        }),
+                    )
+                })
+                .into_any_element()
+        } else {
+            let cards = members.into_iter().map(|membership| {
+                let uid = membership.user_id;
+                let user = snap.user_by_id(uid);
+                let nick = user
+                    .map(|u| u.nickname.clone())
+                    .unwrap_or_else(|| uid.to_string());
+                let is_self = uid == snap.self_state.id;
+                let speaking = local_joined
+                    && (snap.speaking_users.contains(&uid)
+                        || (is_self && !local_audio.local_mic_muted));
+                let desktop = local_joined
+                    && (snap.desktop_audio_users.contains(&uid)
+                        || (is_self && local_audio.local_desktop_audio_sharing));
+                let mix = store.read(cx).user_audio(uid);
+
+                v_flex()
+                    .id(("voice-card", uid.raw() as u64))
+                    .relative()
+                    .map(|card| {
+                        if partial_single_row {
+                            card.w(px(cell_w)).flex_shrink_0()
+                        } else {
+                            card.w_full()
+                        }
+                    })
+                    .min_w_0()
+                    .h(VOICE_CARD_HEIGHT)
+                    .p_4()
+                    .gap_3()
+                    .rounded_xl()
+                    .bg(cx.theme().secondary)
+                    .border_2()
+                    .border_color(if speaking {
+                        cx.theme().success
+                    } else {
+                        cx.theme().border
+                    })
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Right, {
+                        let store = store.clone();
+                        move |event, _, cx| {
+                            cx.stop_propagation();
+                            with_store(&store, cx, |s, cx| {
+                                s.open_member_menu(
+                                    MemberContextMenu {
+                                        user_id: uid,
+                                        position: event.position,
+                                        show_directory_details: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                    // Pin optional desktop-audio tag outside flex flow so every card's
+                    // avatar and name stay locked on the exact same horizontal line.
+                    .when(desktop, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_3()
+                                .left_3()
+                                .child(accent_tag(t!("app.voice.desktop_audio_badge"))),
+                        )
+                    })
+                    .child(avatar_with_status(&nick, Size::Medium, None, speaking, cx))
+                    .child(
+                        h_flex()
+                            .max_w_full()
+                            .min_w_0()
+                            .justify_center()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .line_height(px(20.))
+                                    .truncate()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child(nick),
+                            )
+                            .when(!is_self && mix.locally_muted, |this| {
+                                this.child(
+                                    Icon::new(IconName::VolumeX)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().danger),
+                                )
+                            }),
+                    )
+            });
+
+            // When fewer cards than one full row exist, center them horizontally as a cohesive
+            // row at responsive cell width; when all rows fit vertically, center the whole grid
+            // inside the voice panel without scrollbars.
+            let grid_content = if partial_single_row {
+                h_flex()
+                    .w_full()
+                    .justify_center()
+                    .items_center()
+                    .gap_4()
+                    .children(cards)
+                    .into_any_element()
+            } else {
+                div()
+                    .grid()
+                    .grid_cols(cols)
+                    .w_full()
+                    .gap_4()
+                    .children(cards)
+                    .into_any_element()
+            };
+
+            if fits_stage_vertically {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p_6()
+                    .items_center()
+                    .justify_center()
+                    .child(grid_content)
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p_6()
+                    .overflow_y_scrollbar()
+                    .child(grid_content)
+                    .into_any_element()
+            }
+        })
+}
+
+// Renders the persistent floating voice control bar at the bottom of the main stage
+// whenever the user has an active voice session (either on this device or another device).
+fn render_floating_voice_capsule(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let Some(auth) = &snap.self_state.voice_authority else {
+        return div().into_any_element();
+    };
+    let channel_id = auth.channel_id;
+    let channel_name = snap
+        .channel_by_id(channel_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| channel_id.to_string());
+
+    if snap.other_device_owns_voice() {
+        return h_flex()
+            .w_full()
+            .px_4()
+            .pb_5()
+            .justify_center()
+            .child(
+                h_flex()
+                    .max_w_full()
+                    .min_w_0()
+                    .p_2()
+                    .gap_2p5()
+                    .items_center()
+                    .rounded_xl()
+                    .bg(cx.theme().popover)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div().min_w_0().pl_1().child(
+                            IconLabel::new(
+                                IconName::Radio,
+                                format!("{} · {channel_name}", t!("app.voice.other_device_active")),
+                            )
+                            .small()
+                            .color(cx.theme().info)
+                            .font_medium(),
+                        ),
+                    )
+                    .child(
+                        Button::new("capsule-takeover-voice")
+                            .primary()
+                            .small()
+                            .flex_shrink_0()
+                            .label(t!("app.voice.take_over"))
+                            .on_click({
+                                let store = store.clone();
+                                move |_, window, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.join_voice_channel(channel_id, window, cx);
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    let local_audio = store.read(cx).local_audio().clone();
+    let stats = snap.voice_stats.clone();
+    let encrypted = auth.encrypted;
+    let active_flyout = store.read(cx).capsule_flyout();
+
+    // Build only the currently hovered flyout panel so idle frames allocate nothing.
+    let mic_flyout =
+        (active_flyout == Some(CapsuleFlyout::Mic)).then(|| render_mic_flyout(store, window, cx));
+    let speaker_flyout = (active_flyout == Some(CapsuleFlyout::Speaker))
+        .then(|| render_speaker_flyout(store, window, cx));
+    let desktop_flyout = (active_flyout == Some(CapsuleFlyout::DesktopAudio))
+        .then(|| render_desktop_audio_flyout(store, window, cx));
+    let audio_proc_flyout = (active_flyout == Some(CapsuleFlyout::AudioProcessing))
+        .then(|| render_audio_processing_flyout(store, cx));
+    let signal_flyout = (active_flyout == Some(CapsuleFlyout::Signal))
+        .then(|| render_signal_flyout(&stats, encrypted, cx));
+
+    h_flex()
+        .w_full()
+        .pb_5()
+        .justify_center()
+        .child(
+            h_flex()
+                .p_2()
+                .gap_2()
+                .items_center()
+                .rounded_xl()
+                .bg(cx.theme().popover)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Button::new("capsule-active-room")
+                        .ghost()
+                        .px_2()
+                        .tooltip(t!("app.title_bar.focus_voice_channel"))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.select_channel(Some(channel_id), cx);
+                                });
+                            }
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .max_w(px(164.))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .size(px(8.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(cx.theme().success),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(20.))
+                                        .text_sm()
+                                        .font_medium()
+                                        .truncate()
+                                        .child(channel_name),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h(px(20.))
+                        .flex_shrink_0()
+                        .bg(cx.theme().border),
+                )
+                .child(render_capsule_hover_slot(
+                    "capsule-mic-slot",
+                    CapsuleFlyout::Mic,
+                    Anchor::BottomLeft,
+                    store,
+                    Button::new("capsule-mic")
+                        .map(|btn| {
+                            if local_audio.local_mic_muted {
+                                btn.danger()
+                            } else {
+                                btn.secondary()
+                            }
+                        })
+                        .icon(Icon::new(if local_audio.local_mic_muted {
+                            IconName::MicOff
+                        } else {
+                            IconName::Mic
+                        }))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
+                            }
+                        }),
+                    mic_flyout,
+                    cx,
+                ))
+                .child(render_capsule_hover_slot(
+                    "capsule-speaker-slot",
+                    CapsuleFlyout::Speaker,
+                    Anchor::BottomLeft,
+                    store,
+                    Button::new("capsule-deafen")
+                        .map(|btn| {
+                            if local_audio.local_deafened {
+                                btn.danger()
+                            } else {
+                                btn.secondary()
+                            }
+                        })
+                        .icon(Icon::new(if local_audio.local_deafened {
+                            IconName::VolumeOff
+                        } else {
+                            IconName::Volume2
+                        }))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| s.toggle_local_deafen(cx));
+                            }
+                        }),
+                    speaker_flyout,
+                    cx,
+                ))
+                .child(render_capsule_hover_slot(
+                    "capsule-audio-proc-slot",
+                    CapsuleFlyout::AudioProcessing,
+                    Anchor::BottomLeft,
+                    store,
+                    Button::new("capsule-audio-proc")
+                        .secondary()
+                        .icon(Icon::new(IconName::AudioLines))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.close_capsule_flyout(cx);
+                                    s.set_overlay(
+                                        ActiveOverlay::AppSettings(AppSettingsTab::Audio),
+                                        cx,
+                                    );
+                                });
+                            }
+                        }),
+                    audio_proc_flyout,
+                    cx,
+                ))
+                .child(render_capsule_click_slot(
+                    "capsule-desktop-slot",
+                    CapsuleFlyout::DesktopAudio,
+                    Anchor::BottomLeft,
+                    store,
+                    Button::new("capsule-desktop-audio")
+                        .map(|btn| {
+                            if local_audio.local_desktop_audio_sharing {
+                                btn.primary()
+                            } else {
+                                btn.secondary()
+                            }
+                        })
+                        .icon(Icon::new(if local_audio.local_desktop_audio_sharing {
+                            IconName::Monitor
+                        } else {
+                            IconName::MonitorOff
+                        }))
+                        .on_click({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| s.toggle_desktop_audio_flyout(cx));
+                            }
+                        }),
+                    desktop_flyout,
+                    cx,
+                ))
+                .child(render_capsule_hover_slot(
+                    "capsule-signal-slot",
+                    CapsuleFlyout::Signal,
+                    Anchor::BottomRight,
+                    store,
+                    signal_status_button(
+                        "capsule-stats-btn",
+                        stats.congestion_level,
+                        format!("{}ms", stats.latency_ms),
+                        Size::Medium,
+                        cx,
+                    )
+                    .w(VOICE_LATENCY_BUTTON_WIDTH)
+                    .outline(),
+                    signal_flyout,
+                    cx,
+                ))
+                .child(
+                    labeled_button(
+                        "capsule-leave",
+                        IconName::PhoneOff,
+                        t!("app.channel.leave_voice"),
+                        Size::Medium,
+                    )
+                    .danger()
+                    .on_click({
+                        let store = store.clone();
+                        move |_, window, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.close_capsule_flyout(cx);
+                                s.leave_voice_channel(window, cx);
+                            });
+                        }
+                    }),
+                ),
+        )
+        .into_any_element()
+}
+
+// Renders the honest empty placeholder for `text` and `announcement` channels.
+fn render_non_voice_placeholder(channel: &Channel, cx: &App) -> impl IntoElement {
+    let icon = match channel.mode {
+        ChannelMode::Announcement => IconName::Megaphone,
+        _ => IconName::Hash,
+    };
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap_3()
+        .p_6()
+        .child(
+            Icon::new(icon)
+                .large()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(modal_heading(channel.name.clone()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("app.channel.text_unavailable")),
+        )
+}
+
+// Renders the community landing overview when no specific channel is selected.
+fn render_community_overview(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let (online, _) = snap.partition_members("");
+    let voice_channels = snap.voice_channels();
+    let cols = stage_grid_cols(window, store, 230.0, 12.0, cx);
+
+    v_flex()
+        .flex_1()
+        .w_full()
+        .p_6()
+        .gap_6()
+        .overflow_y_scrollbar()
+        .child(
+            div()
+                .grid()
+                .grid_cols(3)
+                .w_full()
+                .gap_3()
+                .child(overview_stat_card(
+                    t!("app.channel.online_members").into(),
+                    online.len().to_string(),
+                    cx,
+                ))
+                .child(overview_stat_card(
+                    t!("app.channel.total_channels").into(),
+                    snap.channels.len().to_string(),
+                    cx,
+                ))
+                .child(overview_stat_card(
+                    t!("app.common.version").into(),
+                    snap.server_version.clone(),
+                    cx,
+                )),
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_3()
+                .child(section_heading(t!("app.channel.active_voice_channels")))
+                .child(div().grid().grid_cols(cols).w_full().gap_3().children(
+                    voice_channels.into_iter().map(|ch| {
+                        let ch_id = ch.id;
+                        let count = snap.members_in_channel(ch_id).len();
+                        let full = count >= usize::from(ch.capacity);
+
+                        panel_card(cx)
+                            .id(("overview-voice-card", ch_id.raw() as u64))
+                            .w_full()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(cx.theme().primary))
+                            .on_click({
+                                let store = store.clone();
+                                move |event, window, cx| {
+                                    if event.click_count() >= 2 {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.join_voice_channel(ch_id, window, cx);
+                                        });
+                                    } else {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.select_channel(Some(ch_id), cx);
+                                        });
+                                    }
+                                }
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            IconLabel::new(IconName::Volume2, ch.name.clone())
+                                                .small()
+                                                .icon_color(cx.theme().muted_foreground)
+                                                .font_semibold(),
+                                        ),
+                                    )
+                                    .child(
+                                        Tag::secondary()
+                                            .small()
+                                            .flex_shrink_0()
+                                            .child(format!("{count}/{}", ch.capacity)),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(t!("app.channel.double_click_hint")),
+                                    )
+                                    .child(
+                                        Button::new(("overview-join-btn", ch_id.raw() as u64))
+                                            .primary()
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .disabled(full)
+                                            .label(t!("app.channel.join_voice"))
+                                            .on_click({
+                                                let store = store.clone();
+                                                move |_, window, cx| {
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.join_voice_channel(ch_id, window, cx);
+                                                    });
+                                                }
+                                            }),
+                                    ),
+                            )
+                    }),
+                )),
+        )
+}
+
+// Renders one responsive KPI card on the community overview screen.
+fn overview_stat_card(label: gpui_kit::SharedString, value: String, cx: &App) -> impl IntoElement {
+    panel_card(cx)
+        .w_full()
+        .min_w_0()
+        .gap_1()
+        .child(meta_text(label, cx))
+        .child(modal_heading(value))
+}
