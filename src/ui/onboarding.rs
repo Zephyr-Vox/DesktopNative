@@ -1,0 +1,685 @@
+//! Onboarding, server connection, security block, activation, and auth views.
+
+use crate::app::{ActiveOverlay, AppStore, with_store};
+use crate::i18n::AppLocale;
+use crate::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
+use crate::ui::common::{IconLabel, success_tag, warning_tag};
+use crate::ui::tokens::{
+    MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputState},
+    switch::Switch,
+    tab::{Tab, TabBar},
+    tag::Tag,
+    v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Dedicated stateful view owning input entities for add-server, activation, and auth forms.
+pub struct OnboardingView {
+    store: Entity<AppStore>,
+    add_manual_mode: bool,
+    manual_tls: bool,
+    card_url_input: Entity<InputState>,
+    host_input: Entity<InputState>,
+    port_input: Entity<InputState>,
+    fp_input: Entity<InputState>,
+    card_invite_input: Entity<InputState>,
+    register_mode: bool,
+    activation_code_input: Entity<InputState>,
+    username_input: Entity<InputState>,
+    password_input: Entity<InputState>,
+    nickname_input: Entity<InputState>,
+    invite_input: Entity<InputState>,
+    last_invite_server_id: String,
+    last_locale: AppLocale,
+}
+
+impl OnboardingView {
+    /// Creates a new [`OnboardingView`] bound to `store`.
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let locale = store.read(cx).locale();
+        Self {
+            store,
+            add_manual_mode: false,
+            manual_tls: true,
+            card_url_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.card_url_placeholder").to_string())
+            }),
+            host_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("localhost")
+                    .placeholder(t!("app.onboarding.host_placeholder").to_string())
+            }),
+            port_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("8745")
+                    .placeholder(t!("app.onboarding.port_placeholder").to_string())
+            }),
+            fp_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.fingerprint_placeholder").to_string())
+            }),
+            card_invite_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.invite_placeholder").to_string())
+            }),
+            register_mode: false,
+            activation_code_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.activation_code_placeholder").to_string())
+            }),
+            username_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("alice")
+                    .placeholder(t!("app.onboarding.username_placeholder").to_string())
+            }),
+            password_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value("Secret123")
+                    .placeholder(t!("app.onboarding.password_placeholder").to_string())
+                    .masked(true)
+            }),
+            nickname_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.nickname_placeholder").to_string())
+            }),
+            invite_input: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(t!("app.onboarding.invite_placeholder").to_string())
+            }),
+            last_invite_server_id: String::new(),
+            last_locale: locale,
+        }
+    }
+
+    // Updates all form placeholders when the active UI locale changes.
+    fn sync_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.store.read(cx).locale();
+        if locale == self.last_locale {
+            return;
+        }
+        self.last_locale = locale;
+        let updates: [(&Entity<InputState>, String); 10] = [
+            (
+                &self.card_url_input,
+                t!("app.onboarding.card_url_placeholder").to_string(),
+            ),
+            (
+                &self.host_input,
+                t!("app.onboarding.host_placeholder").to_string(),
+            ),
+            (
+                &self.port_input,
+                t!("app.onboarding.port_placeholder").to_string(),
+            ),
+            (
+                &self.fp_input,
+                t!("app.onboarding.fingerprint_placeholder").to_string(),
+            ),
+            (
+                &self.card_invite_input,
+                t!("app.onboarding.invite_placeholder").to_string(),
+            ),
+            (
+                &self.activation_code_input,
+                t!("app.onboarding.activation_code_placeholder").to_string(),
+            ),
+            (
+                &self.username_input,
+                t!("app.onboarding.username_placeholder").to_string(),
+            ),
+            (
+                &self.password_input,
+                t!("app.onboarding.password_placeholder").to_string(),
+            ),
+            (
+                &self.nickname_input,
+                t!("app.onboarding.nickname_placeholder").to_string(),
+            ),
+            (
+                &self.invite_input,
+                t!("app.onboarding.invite_placeholder").to_string(),
+            ),
+        ];
+        for (entity, placeholder) in updates {
+            entity.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
+    }
+
+    // Syncs any prefilled ServerCard invite code into the register form when switching servers.
+    fn sync_prefilled_invite(
+        &mut self,
+        profile: &ServerProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.last_invite_server_id == profile.id {
+            return;
+        }
+        self.last_invite_server_id = profile.id.clone();
+        if let Some(invite) = &profile.card.invite {
+            let invite = invite.clone();
+            self.invite_input
+                .update(cx, |input, cx| input.set_value(invite, window, cx));
+        } else {
+            self.invite_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    // Renders the centered Add Server card supporting ServerCard paste or manual input.
+    fn render_add_server(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let parsed_preview = if !self.add_manual_mode {
+            let raw = self.card_url_input.read(cx).value();
+            if raw.trim().is_empty() {
+                None
+            } else {
+                Some(ServerCard::parse(&raw))
+            }
+        } else {
+            None
+        };
+
+        modal_card(MODAL_WIDTH_SM, cx)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(modal_heading(t!("app.onboarding.add_server_title")))
+                    .child(
+                        Button::new("add-server-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click({
+                                let store = self.store.clone();
+                                move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::None, cx);
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .child(
+                TabBar::new("add-server-mode-tabs")
+                    .segmented()
+                    .selected_index(if self.add_manual_mode { 1 } else { 0 })
+                    .on_click(cx.listener(|this, idx, _, cx| {
+                        this.add_manual_mode = *idx == 1;
+                        cx.notify();
+                    }))
+                    .child(Tab::new().label(t!("app.onboarding.mode_card")))
+                    .child(Tab::new().label(t!("app.onboarding.mode_manual"))),
+            )
+            .when(!self.add_manual_mode, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1p5()
+                        .child(field_label(t!("app.onboarding.card_url_label")))
+                        .child(Input::new(&self.card_url_input).cleanable(true)),
+                )
+                .when_some(parsed_preview, |card, result| match result {
+                    Ok(parsed) => card
+                        .child(
+                            v_flex()
+                                .p_3()
+                                .gap_1p5()
+                                .rounded_lg()
+                                .bg(cx.theme().secondary)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(success_tag(t!("app.onboarding.card_preview_valid")))
+                                        .child(if parsed.tls {
+                                            Tag::secondary()
+                                                .small()
+                                                .child(t!("app.server_menu.tls_pinned"))
+                                        } else {
+                                            warning_tag(t!("app.server_menu.plaintext_badge"))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .child(format!("{}:{}", parsed.host, parsed.port)),
+                                )
+                                .when_some(parsed.short_fingerprint(), |box_el, fp| {
+                                    box_el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("SPKI: {fp}")),
+                                    )
+                                }),
+                        )
+                        .when(!parsed.tls, |box_el| {
+                            box_el.child(Alert::warning(
+                                "card-plain-warn",
+                                t!("app.onboarding.plaintext_warning").to_string(),
+                            ))
+                        }),
+                    Err(err) => card.child(Alert::error("card-parse-err", err.to_string())),
+                })
+            })
+            .when(self.add_manual_mode, |this| {
+                this.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(field_label(t!("app.onboarding.host_label")))
+                                .child(Input::new(&self.host_input)),
+                        )
+                        .child(
+                            v_flex()
+                                .w(px(100.))
+                                .gap_1()
+                                .child(field_label(t!("app.onboarding.port_label")))
+                                .child(Input::new(&self.port_input)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(field_label(t!("app.onboarding.tls_label")))
+                        .child(
+                            Switch::new("manual-tls-switch")
+                                .checked(self.manual_tls)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    this.manual_tls = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(self.manual_tls, |box_el| {
+                    box_el.child(
+                        v_flex()
+                            .gap_1()
+                            .child(field_label(t!("app.onboarding.fingerprint_label")))
+                            .child(Input::new(&self.fp_input)),
+                    )
+                })
+                .when(!self.manual_tls, |box_el| {
+                    box_el.child(Alert::warning(
+                        "manual-plain-warn",
+                        t!("app.onboarding.plaintext_warning").to_string(),
+                    ))
+                })
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(field_label(t!("app.onboarding.invite_optional_label")))
+                        .child(Input::new(&self.card_invite_input)),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("add-server-cancel")
+                            .ghost()
+                            .label(t!("app.common.cancel"))
+                            .on_click({
+                                let store = self.store.clone();
+                                move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::None, cx);
+                                    });
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("add-server-submit")
+                            .primary()
+                            .label(t!("app.onboarding.connect"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_add_server(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    // Validates and submits either the ServerCard URL or manual connection inputs.
+    fn submit_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let card = if !self.add_manual_mode {
+            let raw = self.card_url_input.read(cx).value();
+            ServerCard::parse(&raw).ok()
+        } else {
+            let host = self.host_input.read(cx).value().trim().to_string();
+            let port = self.port_input.read(cx).value().trim().parse::<u16>().ok();
+            let invite = {
+                let v = self.card_invite_input.read(cx).value().trim().to_string();
+                (!v.is_empty()).then_some(v)
+            };
+            let fp = if self.manual_tls {
+                crate::model::server_card::normalize_fingerprint(&self.fp_input.read(cx).value())
+                    .ok()
+            } else {
+                None
+            };
+            match (host.is_empty(), port, self.manual_tls, fp) {
+                (false, Some(p), true, Some(fingerprint)) if p > 0 => Some(ServerCard {
+                    tls: true,
+                    host,
+                    port: p,
+                    fingerprint: Some(fingerprint),
+                    invite,
+                }),
+                (false, Some(p), false, None) if p > 0 => Some(ServerCard {
+                    tls: false,
+                    host,
+                    port: p,
+                    fingerprint: None,
+                    invite,
+                }),
+                _ => None,
+            }
+        };
+
+        let Some(card) = card else {
+            use gpui_kit::component::{WindowExt as _, notification::Notification};
+            window.push_notification(Notification::error(t!("app.error.invalid_input")), cx);
+            return;
+        };
+
+        let store = self.store.clone();
+        with_store(&store, cx, |s, cx| {
+            s.add_server(card, window, cx);
+        });
+    }
+
+    // Renders the hard-blocking TLS SPKI fingerprint mismatch security screen.
+    fn render_fingerprint_mismatch(
+        &self,
+        expected: &str,
+        received: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        modal_card(MODAL_WIDTH_LG, cx)
+            .border_color(cx.theme().danger)
+            .child(
+                IconLabel::new(
+                    IconName::ShieldAlert,
+                    t!("app.onboarding.fingerprint_mismatch_title"),
+                )
+                .large()
+                .color(cx.theme().danger)
+                .font_semibold()
+                .no_truncate(),
+            )
+            .child(Alert::error(
+                "fp-mismatch-desc",
+                t!("app.onboarding.fingerprint_mismatch_desc").to_string(),
+            ))
+            .child(
+                compact_card(cx)
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("app.onboarding.expected_fp")),
+                            )
+                            .child(div().text_xs().child(expected.to_string())),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("app.onboarding.received_fp")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().danger)
+                                    .child(received.to_string()),
+                            ),
+                    ),
+            )
+            .child(
+                h_flex().justify_end().gap_2().child(
+                    Button::new("fp-replace-trust")
+                        .danger()
+                        .label(t!("app.onboarding.replace_trust"))
+                        .on_click({
+                            let store = self.store.clone();
+                            move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.accept_presented_fingerprint(window, cx);
+                                });
+                            }
+                        }),
+                ),
+            )
+    }
+
+    // Renders the blocking protocol version mismatch screen.
+    fn render_protocol_mismatch(&self, server_version: u32, cx: &App) -> impl IntoElement {
+        modal_card(MODAL_WIDTH_SM, cx)
+            .border_color(cx.theme().danger)
+            .child(modal_heading(t!("app.onboarding.protocol_mismatch_title")))
+            .child(Alert::error(
+                "proto-mismatch-alert",
+                format!(
+                    "{} (v{server_version})",
+                    t!("app.onboarding.protocol_mismatch_desc")
+                ),
+            ))
+    }
+
+    // Renders the first-owner activation form when `activation_required == true`.
+    fn render_activation(
+        &mut self,
+        profile: &ServerProfile,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        modal_card(MODAL_WIDTH_SM, cx)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(modal_heading(t!("app.onboarding.activate_title")))
+                    .child(warning_tag(profile.display_name.clone())),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.activation_code_label")))
+                    .child(Input::new(&self.activation_code_input)),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.username_label")))
+                    .child(Input::new(&self.username_input)),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.password_label")))
+                    .child(Input::new(&self.password_input).mask_toggle()),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.nickname_label")))
+                    .child(Input::new(&self.nickname_input)),
+            )
+            .child(
+                Button::new("activate-owner-submit")
+                    .primary()
+                    .w_full()
+                    .label(t!("app.onboarding.activate_submit"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let code = this.activation_code_input.read(cx).value();
+                        let username = this.username_input.read(cx).value();
+                        let password = this.password_input.read(cx).value();
+                        let nickname = this.nickname_input.read(cx).value();
+                        let nick_opt = (!nickname.trim().is_empty()).then_some(nickname.as_ref());
+                        let store = this.store.clone();
+                        with_store(&store, cx, |s, cx| {
+                            s.activate_owner(&code, &username, &password, nick_opt, window, cx);
+                        });
+                    })),
+            )
+    }
+
+    // Renders the Sign In / Register card adapting to open vs invite registration mode.
+    fn render_auth_card(
+        &mut self,
+        profile: &ServerProfile,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let invite_required = profile.auth_status.registration_mode == RegistrationMode::Invite;
+
+        modal_card(MODAL_WIDTH_SM, cx)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .child(modal_heading(profile.display_name.clone()))
+                    .child(Tag::secondary().small().child(if invite_required {
+                        t!("app.onboarding.registration_invite")
+                    } else {
+                        t!("app.onboarding.registration_open")
+                    })),
+            )
+            .when(!profile.card.tls, |this| {
+                this.child(Alert::warning(
+                    "auth-plain-warn",
+                    t!("app.onboarding.plaintext_warning").to_string(),
+                ))
+            })
+            .child(
+                TabBar::new("auth-mode-tabs")
+                    .segmented()
+                    .selected_index(if self.register_mode { 1 } else { 0 })
+                    .on_click(cx.listener(|this, idx, _, cx| {
+                        this.register_mode = *idx == 1;
+                        cx.notify();
+                    }))
+                    .child(Tab::new().label(t!("app.onboarding.login_tab")))
+                    .child(Tab::new().label(t!("app.onboarding.register_tab"))),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.username_label")))
+                    .child(Input::new(&self.username_input)),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(field_label(t!("app.onboarding.password_label")))
+                    .child(Input::new(&self.password_input).mask_toggle()),
+            )
+            .when(self.register_mode, |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .child(field_label(t!("app.onboarding.nickname_label")))
+                        .child(Input::new(&self.nickname_input)),
+                )
+                .when(invite_required, |form| {
+                    form.child(
+                        v_flex()
+                            .gap_1()
+                            .child(field_label(t!("app.onboarding.invite_code_label")))
+                            .child(Input::new(&self.invite_input)),
+                    )
+                })
+            })
+            .child(
+                Button::new("auth-submit")
+                    .primary()
+                    .w_full()
+                    .label(if self.register_mode {
+                        t!("app.onboarding.register_submit")
+                    } else {
+                        t!("app.onboarding.sign_in")
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let username = this.username_input.read(cx).value();
+                        let password = this.password_input.read(cx).value();
+                        let store = this.store.clone();
+                        if this.register_mode {
+                            let nick = this.nickname_input.read(cx).value();
+                            let invite = this.invite_input.read(cx).value();
+                            let nick_opt = (!nick.trim().is_empty()).then_some(nick.as_ref());
+                            let inv_opt = (!invite.trim().is_empty()).then_some(invite.as_ref());
+                            with_store(&store, cx, |s, cx| {
+                                s.register(&username, &password, nick_opt, inv_opt, window, cx);
+                            });
+                        } else {
+                            with_store(&store, cx, |s, cx| {
+                                s.login(&username, &password, window, cx);
+                            });
+                        }
+                    })),
+            )
+    }
+}
+
+impl Render for OnboardingView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_localized_placeholders(window, cx);
+        let overlay = self.store.read(cx).active_overlay();
+        let active_profile = self.store.read(cx).active_server().cloned();
+
+        let card = if overlay == ActiveOverlay::AddServer {
+            self.render_add_server(cx).into_any_element()
+        } else if let Some(profile) = active_profile {
+            self.sync_prefilled_invite(&profile, window, cx);
+            match &profile.connection {
+                ServerConnectionState::FingerprintMismatch { expected, received } => self
+                    .render_fingerprint_mismatch(expected, received, cx)
+                    .into_any_element(),
+                ServerConnectionState::ProtocolMismatch { server_version } => self
+                    .render_protocol_mismatch(*server_version, cx)
+                    .into_any_element(),
+                ServerConnectionState::ActivationRequired => {
+                    self.render_activation(&profile, cx).into_any_element()
+                }
+                _ => self.render_auth_card(&profile, cx).into_any_element(),
+            }
+        } else {
+            self.render_add_server(cx).into_any_element()
+        };
+
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.theme().background)
+            .child(card)
+    }
+}
