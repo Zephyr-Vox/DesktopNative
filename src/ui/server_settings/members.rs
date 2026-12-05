@@ -1,0 +1,652 @@
+//! Members management table and Invites management panels inside Server Settings.
+
+use crate::app::{AppStore, with_store};
+use crate::model::*;
+use crate::ui::common::{accent_tag, danger_tag, labeled_button, user_avatar};
+use crate::ui::dialogs::open_rename_member_dialog;
+use crate::ui::select_items::{RoleOption, build_role_options};
+use crate::ui::server_settings::ServerSettingsView;
+use crate::ui::tokens::{modal_heading, tabular_numerals};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    group_box::{GroupBox, GroupBoxVariants as _},
+    h_flex,
+    input::{Input, InputState},
+    select::{SearchableVec, Select, SelectEvent, SelectState},
+    tab::{Tab, TabBar},
+    tag::Tag,
+    v_flex,
+};
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Persistent form inputs for the Members and Invites tabs.
+pub struct MembersInvitesState {
+    /// Active sub-tab inside Members (`0 = Members`, `1 = Server Mutes`).
+    pub sub_tab: usize,
+    /// Selected non-owner role key for new invites.
+    pub invite_role_key: String,
+    /// Searchable role dropdown for new invites.
+    pub invite_role_select: Entity<SelectState<SearchableVec<RoleOption>>>,
+    /// Last synced key for `invite_role_select`.
+    invite_role_sync_key: String,
+    /// Redemption count input for new invites.
+    pub invite_uses_input: Entity<InputState>,
+    /// Expiration hours input for new invites.
+    pub invite_hours_input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+impl MembersInvitesState {
+    /// Initializes member/invite form inputs and searchable role dropdown state.
+    pub fn new(window: &mut Window, cx: &mut Context<ServerSettingsView>) -> Self {
+        let invite_role_select = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
+        let sub = cx.subscribe_in(
+            &invite_role_select,
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<RoleOption>>, _, cx| {
+                if let SelectEvent::Confirm(Some(key)) = event {
+                    this.members.invite_role_key = key.clone();
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            sub_tab: 0,
+            invite_role_key: "member".to_string(),
+            invite_role_select,
+            invite_role_sync_key: String::new(),
+            invite_uses_input: cx.new(|cx| InputState::new(window, cx).default_value("1")),
+            invite_hours_input: cx.new(|cx| InputState::new(window, cx).default_value("24")),
+            _sub: sub,
+        }
+    }
+
+    // Rebuilds invite role dropdown options when server roles change.
+    fn sync_invite_roles(
+        &mut self,
+        snap: &ServerSnapshot,
+        window: &mut Window,
+        cx: &mut Context<ServerSettingsView>,
+    ) {
+        let non_owner: Vec<&Role> = snap
+            .sorted_roles()
+            .into_iter()
+            .filter(|r| r.key != "owner")
+            .collect();
+        let mut sync_key = String::new();
+        for role in &non_owner {
+            sync_key.push_str(&role.key);
+            sync_key.push(':');
+            sync_key.push_str(&role.display_name);
+            sync_key.push('|');
+        }
+        if self.invite_role_sync_key == sync_key {
+            return;
+        }
+        self.invite_role_sync_key = sync_key;
+        if !non_owner.iter().any(|r| r.key == self.invite_role_key)
+            && let Some(first) = non_owner.first()
+        {
+            self.invite_role_key = first.key.clone();
+        }
+        let selected = self.invite_role_key.clone();
+        let options = build_role_options(non_owner);
+        self.invite_role_select.update(cx, |state, cx| {
+            state.set_items(options, window, cx);
+            state.set_selected_value(&selected, window, cx);
+        });
+    }
+}
+
+impl ServerSettingsView {
+    /// Renders the Members page (`user:read` member directory and `member.mute` active mutes list).
+    pub(crate) fn render_members_tab(
+        &mut self,
+        snap: &ServerSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let can_read_users = snap.has_server_perm(Permission::UserRead);
+        let can_mute = snap.has_server_perm(Permission::MemberMute);
+
+        if can_read_users && can_mute {
+            let active = self.members.sub_tab.min(1);
+            return v_flex()
+                .w_full()
+                .gap_4()
+                .child(
+                    TabBar::new("members-sub-tabs")
+                        .underline()
+                        .selected_index(active)
+                        .on_click(cx.listener(|this, idx, _, cx| {
+                            this.members.sub_tab = *idx;
+                            cx.notify();
+                        }))
+                        .child(Tab::new().label(t!("app.server_settings.tab_members")))
+                        .child(Tab::new().label(t!("app.server_settings.mutes.sub_muted"))),
+                )
+                .child(if active == 0 {
+                    self.render_members_list(snap, cx).into_any_element()
+                } else {
+                    self.render_mutes_tab(snap, window, cx).into_any_element()
+                })
+                .into_any_element();
+        }
+
+        if can_read_users {
+            return self.render_members_list(snap, cx).into_any_element();
+        }
+
+        self.render_mutes_tab(snap, window, cx).into_any_element()
+    }
+
+    // Renders the server member management table (`user:read` / `user:update` / `user:kick` / `user:delete`).
+    fn render_members_list(
+        &self,
+        snap: &ServerSnapshot,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let store = self.store.clone();
+        let users = store.read(cx).list_users();
+        let can_update = snap.has_server_perm(Permission::UserUpdate);
+        let can_kick = snap.has_server_perm(Permission::UserKick);
+        let can_delete = snap.has_server_perm(Permission::UserDelete);
+
+        GroupBox::new()
+            .id("members-list-box")
+            .outline()
+            .child(
+                v_flex()
+                    .w_full()
+                    .children(users.into_iter().enumerate().map(|(idx, user)| {
+                        let uid = user.id;
+                        let current_nick = user.nickname.clone();
+                        let is_self = uid == snap.self_state.id;
+                        let is_owner = user.roles.iter().any(|r| r == "owner");
+                        let destructive_protected = is_self || is_owner;
+
+                        h_flex()
+                            .w_full()
+                            .gap_4()
+                            .items_center()
+                            .justify_between()
+                            .when(idx > 0, |row| {
+                                row.mt_3()
+                                    .pt_3()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(user_avatar(&user.nickname, Size::Size(px(32.)), cx))
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(20.))
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(user.nickname.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(16.))
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!("@{}", user.username)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                // Dedicated role/status column with fixed width so badges align
+                                // vertically across every row regardless of action button counts.
+                                h_flex()
+                                    .w(px(196.))
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap_1p5()
+                                    .children(user.roles.iter().map(|role| {
+                                        Tag::secondary()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .child(role.clone())
+                                    }))
+                                    .when(user.banned, |r| {
+                                        r.child(
+                                            danger_tag(t!("app.common.banned"))
+                                                .text_xs()
+                                                .px_2()
+                                                .py_0p5(),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                // Fixed-width right-aligned actions column keeps the middle role
+                                // column pinned vertically while keeping actions flush to the
+                                // right edge in both English and Chinese.
+                                h_flex()
+                                    .w(px(348.))
+                                    .flex_shrink_0()
+                                    .justify_end()
+                                    .gap_2()
+                                    .items_center()
+                                    .when(can_update, |row| {
+                                        let store = store.clone();
+                                        let current_nick = current_nick.clone();
+                                        row.child(
+                                            Button::new(("usr-rename", uid.raw() as u64))
+                                                .outline()
+                                                .small()
+                                                .label(t!(
+                                                    "app.server_settings.members.edit_nickname"
+                                                ))
+                                                .on_click(move |_, window, cx| {
+                                                    open_rename_member_dialog(
+                                                        store.clone(),
+                                                        uid,
+                                                        current_nick.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                        )
+                                    })
+                                    .when(can_update && !is_owner, |row| {
+                                        row.child(
+                                            Button::new(("usr-reset-pw", uid.raw() as u64))
+                                                .outline()
+                                                .small()
+                                                .label(t!(
+                                                    "app.server_settings.members.reset_password"
+                                                ))
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.admin_reset_password(
+                                                                uid,
+                                                                "ResetPass123",
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    })
+                                    .when(can_kick && !destructive_protected, |row| {
+                                        row.child(
+                                            Button::new(("usr-kick", uid.raw() as u64))
+                                                .outline()
+                                                .small()
+                                                .label(t!("app.server_settings.members.kick"))
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.admin_kick_user(uid, window, cx);
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    })
+                                    .when(can_update && !destructive_protected, |row| {
+                                        let banned = user.banned;
+                                        row.child(
+                                            Button::new(("usr-ban", uid.raw() as u64))
+                                                .map(|b| {
+                                                    if banned {
+                                                        b.outline()
+                                                    } else {
+                                                        b.danger().outline()
+                                                    }
+                                                })
+                                                .small()
+                                                .w(px(74.))
+                                                .label(if banned {
+                                                    t!("app.server_settings.members.unban")
+                                                } else {
+                                                    t!("app.server_settings.members.ban")
+                                                })
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.admin_set_banned(
+                                                                uid, !banned, window, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    })
+                                    .when(can_delete && !destructive_protected, |row| {
+                                        row.child(
+                                            Button::new(("usr-del", uid.raw() as u64))
+                                                .danger()
+                                                .outline()
+                                                .small()
+                                                .icon(Icon::new(IconName::Trash))
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.admin_delete_user(uid, window, cx);
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                    }),
+                            )
+                    })),
+            )
+    }
+
+    /// Renders the Registration Invites management tab (`invite.manage`).
+    pub(crate) fn render_invites_tab(
+        &mut self,
+        profile: &ServerProfile,
+        snap: &ServerSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let store = self.store.clone();
+        self.members.sync_invite_roles(snap, window, cx);
+        let invites = store.read(cx).list_invites();
+        let reveal = store.read(cx).created_invite_reveal().cloned();
+
+        v_flex()
+            .w_full()
+            .gap_4()
+            .when_some(reveal, |this, created| {
+                let join_url = profile
+                    .card
+                    .with_invite(created.code.clone())
+                    .to_canonical_url();
+                let code = created.code.clone();
+                this.child(
+                    v_flex()
+                        .p_4()
+                        .gap_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().warning)
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(t!("app.server_settings.invites.once_title")),
+                                )
+                                .child(
+                                    Button::new("inv-reveal-close")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::X))
+                                        .on_click({
+                                            let store = store.clone();
+                                            move |_, _, cx| {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.clear_created_invite_reveal(cx);
+                                                });
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(Alert::warning(
+                            "inv-once-warn",
+                            t!("app.server_settings.invites.once_warning").to_string(),
+                        ))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .child(modal_heading(code.clone()))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            labeled_button(
+                                                "inv-copy-code",
+                                                IconName::Copy,
+                                                t!("app.server_settings.invites.copy_code"),
+                                                Size::Medium,
+                                            )
+                                            .outline()
+                                            .on_click(
+                                                move |_, window, cx| {
+                                                    AppStore::copy_text(code.clone(), window, cx);
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            labeled_button(
+                                                "inv-copy-url",
+                                                IconName::Copy,
+                                                t!("app.server_settings.invites.copy_url"),
+                                                Size::Medium,
+                                            )
+                                            .primary()
+                                            .on_click(
+                                                move |_, window, cx| {
+                                                    AppStore::copy_text(
+                                                        join_url.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        ),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                GroupBox::new().id("invites-create-box").outline().child(
+                    v_flex()
+                        .w_full()
+                        .gap_4()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .flex_shrink_0()
+                                        .child(t!("app.server_settings.invites.role")),
+                                )
+                                .child(
+                                    div().w_64().flex_shrink_0().child(
+                                        Select::new(&self.members.invite_role_select)
+                                            .w_full()
+                                            .highlight_matches(true)
+                                            .search_placeholder(
+                                                t!("app.common.search_role").to_string(),
+                                            ),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .flex_shrink_0()
+                                        .child(t!("app.server_settings.invites.uses")),
+                                )
+                                .child(Input::new(&self.members.invite_uses_input).w_64()),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .flex_shrink_0()
+                                        .child(t!("app.server_settings.invites.expires_in_hours")),
+                                )
+                                .child(Input::new(&self.members.invite_hours_input).w_64()),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .pt_4()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    labeled_button(
+                                        "inv-create-btn",
+                                        IconName::Plus,
+                                        t!("app.server_settings.invites.create_invite"),
+                                        Size::Medium,
+                                    )
+                                    .primary()
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            let uses = this
+                                                .members
+                                                .invite_uses_input
+                                                .read(cx)
+                                                .value()
+                                                .parse::<u32>()
+                                                .unwrap_or(1);
+                                            let hours = this
+                                                .members
+                                                .invite_hours_input
+                                                .read(cx)
+                                                .value()
+                                                .parse::<u32>()
+                                                .ok();
+                                            let role_key = this.members.invite_role_key.clone();
+                                            let store = this.store.clone();
+                                            with_store(&store, cx, |s, cx| {
+                                                s.create_invite(
+                                                    CreateInviteInput {
+                                                        role_key,
+                                                        uses,
+                                                        expires_in_hours: hours,
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    )),
+                                ),
+                        ),
+                ),
+            )
+            .child(
+                GroupBox::new()
+                    .id("invites-list-box")
+                    .outline()
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .children(invites.into_iter().enumerate().map(|(idx, inv)| {
+                                let inv_id = inv.id;
+                                h_flex()
+                                    .w_full()
+                                    .gap_4()
+                                    .justify_between()
+                                    .items_center()
+                                    .when(idx > 0, |row| {
+                                        row.mt_3()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        h_flex().w(px(124.)).flex_shrink_0().items_center().child(
+                                            accent_tag(inv.role_key.clone())
+                                                .text_xs()
+                                                .px_2()
+                                                .py_0p5(),
+                                        ),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(156.))
+                                            .flex_shrink_0()
+                                            .text_sm()
+                                            .font_features(tabular_numerals())
+                                            .child(format!(
+                                                "{}: {}",
+                                                t!("app.server_settings.invites.uses_left"),
+                                                inv.uses_left
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_xs()
+                                            .font_features(tabular_numerals())
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("#{}", inv.id)),
+                                    )
+                                    .child(
+                                        labeled_button(
+                                            ("inv-del", inv_id.raw() as u64),
+                                            IconName::Trash,
+                                            t!("app.common.delete"),
+                                            Size::Small,
+                                        )
+                                        .danger()
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .on_click({
+                                            let store = store.clone();
+                                            move |_, window, cx| {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.delete_invite(inv_id, window, cx);
+                                                });
+                                            }
+                                        }),
+                                    )
+                            })),
+                    ),
+            )
+    }
+}
