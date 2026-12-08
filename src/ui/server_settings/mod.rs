@@ -1,0 +1,849 @@
+//! Unified full-screen Server Settings overlay built on `gpui-kit`'s native `Settings` component,
+//! consolidating all community administration modules behind permission-gated pages.
+
+pub mod channels;
+pub mod members;
+pub mod mutes;
+pub mod rbac;
+
+use crate::app::{ActiveOverlay, AppStore, ServerSettingsTab, with_store};
+use crate::i18n::AppLocale;
+use crate::model::{Permission, ServerProfile, ServerSnapshot};
+use crate::ui::common::{labeled_button, success_tag, warning_tag};
+use crate::ui::server_settings::channels::ChannelsTabState;
+use crate::ui::server_settings::members::MembersInvitesState;
+use crate::ui::server_settings::mutes::MutesTabState;
+use crate::ui::server_settings::rbac::RbacTabState;
+use crate::ui::tokens::{
+    SETTINGS_SIDEBAR_WIDTH, compact_card, header_bar, meta_text, modal_heading, section_heading,
+    tabular_numerals,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    group_box::GroupBoxVariant,
+    h_flex,
+    progress::Progress,
+    setting::{
+        SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
+        Settings, SettingsState,
+    },
+    tag::Tag,
+    v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Full-screen unified Server Settings overlay view backed by `gpui-kit`'s [`Settings`].
+pub struct ServerSettingsView {
+    pub(crate) store: Entity<AppStore>,
+    settings_state: Entity<SettingsState>,
+    pub(crate) channels: ChannelsTabState,
+    pub(crate) members: MembersInvitesState,
+    pub(crate) rbac: RbacTabState,
+    pub(crate) mutes: MutesTabState,
+    last_synced_tab: Option<ServerSettingsTab>,
+    last_visible_tabs: Vec<ServerSettingsTab>,
+    last_locale: AppLocale,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ServerSettingsView {
+    /// Creates a new [`ServerSettingsView`] bound to `store`.
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let locale = store.read(cx).locale();
+        let settings_state = cx.new(|cx| SettingsState::new(window, cx));
+        let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
+
+        Self {
+            store,
+            settings_state,
+            channels: ChannelsTabState::new(window, cx),
+            members: MembersInvitesState::new(window, cx),
+            rbac: RbacTabState::new(window, cx),
+            mutes: MutesTabState::new(window, cx),
+            last_synced_tab: None,
+            last_visible_tabs: Vec::new(),
+            last_locale: locale,
+            _subscriptions: vec![settings_sub],
+        }
+    }
+
+    // Updates localized input placeholders across all child settings tabs on locale change.
+    fn sync_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.store.read(cx).locale();
+        if locale == self.last_locale {
+            return;
+        }
+        self.last_locale = locale;
+        self.channels.sync_placeholders(window, cx);
+    }
+
+    // Synchronizes externally requested server settings tabs and dynamic RBAC tab visibility.
+    fn sync_selected_page(
+        &mut self,
+        requested_tab: ServerSettingsTab,
+        visible_tabs: &[ServerSettingsTab],
+        cx: &mut Context<Self>,
+    ) {
+        if self.last_synced_tab == Some(requested_tab)
+            && self.last_visible_tabs.as_slice() == visible_tabs
+        {
+            return;
+        }
+        self.last_synced_tab = Some(requested_tab);
+        self.last_visible_tabs = visible_tabs.to_vec();
+
+        let page_ix = visible_tabs
+            .iter()
+            .position(|tab| *tab == requested_tab)
+            .unwrap_or(0);
+        self.settings_state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix,
+                    group_ix: None,
+                },
+                cx,
+            );
+        });
+    }
+
+    // Builds the Overview `SettingPage` (metadata, security fingerprint, ServerCard copy).
+    fn build_overview_page(&self, profile: &ServerProfile, snap: &ServerSnapshot) -> SettingPage {
+        let card_url = profile.card.without_invite().to_canonical_url();
+        let endpoint = format!(
+            "{}:{}",
+            profile.metadata.voice_endpoint.host, profile.metadata.voice_endpoint.port
+        );
+        let server_name = snap.server_name.clone();
+        let server_version = snap.server_version.clone();
+        let protocol_version = format!("v{}", profile.metadata.protocol_version);
+        let features = profile.metadata.features.clone();
+        let is_tls = profile.card.tls;
+        let full_fingerprint = profile.card.fingerprint.clone();
+        let display_fingerprint = full_fingerprint
+            .as_deref()
+            .map(format_middle_ellipsized_fingerprint)
+            .unwrap_or_else(|| "TLS".into());
+
+        let mut info_group =
+            SettingGroup::new().title(t!("app.server_settings.group_server_info").to_string());
+
+        if !is_tls {
+            info_group = info_group.item(
+                SettingItem::render(|_, _, _| {
+                    Alert::warning(
+                        "overview-plain-warn",
+                        t!("app.banner.plaintext_mode").to_string(),
+                    )
+                })
+                .id("overview-plaintext-alert")
+                .keywords([t!("app.server_menu.plaintext_badge").to_string()]),
+            );
+        }
+
+        info_group = info_group
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.server_name").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        div()
+                            .max_w_64()
+                            .line_height(px(20.))
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .child(server_name.clone())
+                    }),
+                )
+                .id("overview-server-name"),
+            )
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.server_version").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(server_version.clone())
+                    }),
+                )
+                .id("overview-server-version"),
+            )
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.protocol_version").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(protocol_version.clone())
+                    }),
+                )
+                .id("overview-protocol-version"),
+            )
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.voice_endpoint").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        div()
+                            .max_w_64()
+                            .line_height(px(20.))
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .child(endpoint.clone())
+                    }),
+                )
+                .id("overview-voice-endpoint"),
+            )
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.features").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        h_flex()
+                            .flex_wrap()
+                            .gap_1p5()
+                            .children(features.iter().map(|feat| {
+                                Tag::secondary()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .child(feat.clone())
+                            }))
+                    }),
+                )
+                .id("overview-features"),
+            )
+            .item(
+                SettingItem::new(
+                    t!("app.server_settings.overview.transport_security").to_string(),
+                    SettingField::render(move |_, _, _| {
+                        if is_tls {
+                            let full_fp = full_fingerprint.clone();
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .font_features(tabular_numerals())
+                                        .child(display_fingerprint.clone()),
+                                )
+                                .when_some(full_fp, |row, fp| {
+                                    row.child(
+                                        Button::new("overview-copy-fp")
+                                            .ghost()
+                                            .small()
+                                            .icon(Icon::new(IconName::Copy))
+                                            .tooltip(t!("app.common.copy"))
+                                            .on_click(move |_, window, cx| {
+                                                AppStore::copy_text(fp.clone(), window, cx);
+                                            }),
+                                    )
+                                })
+                                .into_any_element()
+                        } else {
+                            warning_tag(t!("app.server_menu.plaintext_badge")).into_any_element()
+                        }
+                    }),
+                )
+                .id("overview-transport-security"),
+            );
+
+        SettingPage::new(t!("app.server_settings.tab_overview").to_string())
+            .icon(IconName::Server)
+            .default_open(true)
+            .resettable(false)
+            .group(info_group)
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.server_settings.group_share").to_string())
+                    .item(
+                        SettingItem::new(
+                            t!("app.server_menu.copy_card").to_string(),
+                            SettingField::render(move |options, _, _| {
+                                let url = card_url.clone();
+                                labeled_button(
+                                    "overview-copy-card",
+                                    IconName::Copy,
+                                    t!("app.server_menu.copy_card"),
+                                    options.size(),
+                                )
+                                .primary()
+                                .on_click(move |_, window, cx| {
+                                    AppStore::copy_text(url.clone(), window, cx);
+                                })
+                            }),
+                        )
+                        .id("overview-copy-card-item")
+                        .keywords(["ServerCard".to_string(), "URL".to_string()]),
+                    ),
+            )
+    }
+
+    // Builds the Channels & Groups `SettingPage` wrapping the two-pane tree + Basic/ACL workspace.
+    fn build_channels_page(&self, view: Entity<Self>) -> SettingPage {
+        SettingPage::new(t!("app.server_settings.tab_channels").to_string())
+            .icon(IconName::Volume2)
+            .resettable(false)
+            .group(
+                SettingGroup::new().variant(GroupBoxVariant::Normal).item(
+                    SettingItem::render(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            let Some(snap) = this.store.read(cx).snapshot().cloned() else {
+                                return div().into_any_element();
+                            };
+                            this.render_channels_tab(&snap, window, cx)
+                                .into_any_element()
+                        })
+                    })
+                    .id("srv-channels-workspace")
+                    .keywords([
+                        t!("app.server_settings.tab_channels").to_string(),
+                        t!("app.server_settings.channels.tab_basic").to_string(),
+                        t!("app.server_settings.channels.tab_acl").to_string(),
+                        "ACL".to_string(),
+                    ]),
+                ),
+            )
+    }
+
+    // Builds the Members management `SettingPage`.
+    fn build_members_page(&self, view: Entity<Self>) -> SettingPage {
+        SettingPage::new(t!("app.server_settings.tab_members").to_string())
+            .icon(IconName::Users)
+            .resettable(false)
+            .group(
+                SettingGroup::new().variant(GroupBoxVariant::Normal).item(
+                    SettingItem::render(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            let Some(snap) = this.store.read(cx).snapshot().cloned() else {
+                                return div().into_any_element();
+                            };
+                            this.render_members_tab(&snap, window, cx)
+                                .into_any_element()
+                        })
+                    })
+                    .id("srv-members-workspace")
+                    .keywords([
+                        t!("app.server_settings.tab_members").to_string(),
+                        t!("app.server_settings.members.kick").to_string(),
+                        t!("app.server_settings.members.ban").to_string(),
+                        t!("app.server_settings.mutes.sub_muted").to_string(),
+                        t!("app.server_settings.tab_mutes").to_string(),
+                    ]),
+                ),
+            )
+    }
+
+    // Builds the Invites management `SettingPage`.
+    fn build_invites_page(&self, view: Entity<Self>) -> SettingPage {
+        SettingPage::new(t!("app.server_settings.tab_invites").to_string())
+            .icon(IconName::KeyRound)
+            .resettable(false)
+            .group(
+                SettingGroup::new().variant(GroupBoxVariant::Normal).item(
+                    SettingItem::render(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            let Some(profile) = this.store.read(cx).active_server().cloned() else {
+                                return div().into_any_element();
+                            };
+                            let Some(snap) = this.store.read(cx).snapshot().cloned() else {
+                                return div().into_any_element();
+                            };
+                            this.render_invites_tab(&profile, &snap, window, cx)
+                                .into_any_element()
+                        })
+                    })
+                    .id("srv-invites-workspace")
+                    .keywords([
+                        t!("app.server_settings.tab_invites").to_string(),
+                        t!("app.server_settings.invites.create_invite").to_string(),
+                    ]),
+                ),
+            )
+    }
+
+    // Builds the Roles, Bindings, Permission Matrix, and Owner Transfer `SettingPage`.
+    fn build_rbac_page(&self, view: Entity<Self>) -> SettingPage {
+        SettingPage::new(t!("app.server_settings.tab_rbac").to_string())
+            .icon(IconName::Shield)
+            .resettable(false)
+            .group(
+                SettingGroup::new().variant(GroupBoxVariant::Normal).item(
+                    SettingItem::render(move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            let Some(snap) = this.store.read(cx).snapshot().cloned() else {
+                                return div().into_any_element();
+                            };
+                            this.render_rbac_tab(&snap, window, cx).into_any_element()
+                        })
+                    })
+                    .id("srv-rbac-workspace")
+                    .keywords([
+                        t!("app.server_settings.tab_rbac").to_string(),
+                        t!("app.server_settings.rbac.sub_roles").to_string(),
+                        t!("app.server_settings.rbac.sub_bindings").to_string(),
+                        t!("app.server_settings.rbac.sub_config").to_string(),
+                        t!("app.server_settings.rbac.sub_transfer").to_string(),
+                        "RBAC".to_string(),
+                    ]),
+                ),
+            )
+    }
+
+    // Builds the Server Runtime Metrics `SettingPage` (`server.metrics`).
+    fn build_metrics_page(&self, view: Entity<Self>) -> SettingPage {
+        let store = self.store.clone();
+
+        let header_style = StyleRefinement::default().relative();
+
+        SettingPage::new(t!("app.server_settings.tab_metrics").to_string())
+            .icon(IconName::Activity)
+            .default_open(true)
+            .resettable(false)
+            .header_style(&header_style)
+            .title_suffix(move |_, _| {
+                let view = view.clone();
+                div()
+                    .absolute()
+                    .right_4()
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(
+                        labeled_button(
+                            "metrics-refresh",
+                            IconName::RefreshCw,
+                            t!("app.common.refresh"),
+                            Size::Small,
+                        )
+                        .outline()
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |_, cx| cx.notify());
+                        }),
+                    )
+            })
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.server_settings.group_connections").to_string())
+                    .item(
+                        SettingItem::render({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                let Some(metrics) = store.read(cx).get_metrics() else {
+                                    return div().into_any_element();
+                                };
+                                h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_3()
+                                    .child(metric_kpi(
+                                        t!("app.server_settings.metrics.http_conns").into(),
+                                        metrics.http_connections.to_string(),
+                                        cx,
+                                    ))
+                                    .child(metric_kpi(
+                                        t!("app.server_settings.metrics.ws_conns").into(),
+                                        metrics.websocket_connections.to_string(),
+                                        cx,
+                                    ))
+                                    .child(metric_kpi(
+                                        t!("app.server_settings.metrics.udp_sessions").into(),
+                                        metrics.udp_sessions.to_string(),
+                                        cx,
+                                    ))
+                                    .child(metric_kpi(
+                                        t!("app.server_settings.metrics.relay_pps").into(),
+                                        format!("{:.0}", metrics.relay_packets_per_second),
+                                        cx,
+                                    ))
+                                    .child(metric_kpi(
+                                        t!("app.server_settings.metrics.relay_drop").into(),
+                                        format!("{:.2}%", metrics.relay_drop_ratio * 100.0),
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            }
+                        })
+                        .id("metrics-connections")
+                        .keywords([
+                            t!("app.server_settings.metrics.http_conns").to_string(),
+                            t!("app.server_settings.metrics.ws_conns").to_string(),
+                            t!("app.server_settings.metrics.udp_sessions").to_string(),
+                        ]),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.server_settings.metrics.load_status").to_string())
+                    .item(
+                        SettingItem::new(
+                            t!("app.server_settings.metrics.load_status").to_string(),
+                            SettingField::render({
+                                let store = store.clone();
+                                move |_, _, cx| {
+                                    let Some(metrics) = store.read(cx).get_metrics() else {
+                                        return div().into_any_element();
+                                    };
+                                    if metrics.load.overloaded {
+                                        warning_tag(t!("app.voice.congestion_overloaded"))
+                                            .into_any_element()
+                                    } else {
+                                        success_tag(t!("app.voice.congestion_normal"))
+                                            .into_any_element()
+                                    }
+                                }
+                            }),
+                        )
+                        .id("metrics-load-state"),
+                    )
+                    .item(
+                        SettingItem::new(
+                            t!("app.server_settings.metrics.soft_hard_limits").to_string(),
+                            SettingField::render({
+                                let store = store.clone();
+                                move |_, _, cx| {
+                                    let Some(metrics) = store.read(cx).get_metrics() else {
+                                        return div().into_any_element();
+                                    };
+                                    div()
+                                        .text_xs()
+                                        .font_medium()
+                                        .font_features(tabular_numerals())
+                                        .child(format!(
+                                            "{} {}/{} pps · {} {}/{} pps",
+                                            t!("app.server_settings.metrics.global_limit"),
+                                            metrics.load.soft_global_pps,
+                                            metrics.load.hard_global_pps,
+                                            t!("app.server_settings.metrics.session_limit"),
+                                            metrics.load.soft_session_pps,
+                                            metrics.load.hard_session_pps
+                                        ))
+                                        .into_any_element()
+                                }
+                            }),
+                        )
+                        .id("metrics-load-limits"),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.server_settings.metrics.queue_utilization").to_string())
+                    .item(
+                        SettingItem::render({
+                            let store = store.clone();
+                            move |_, _, cx| {
+                                let Some(metrics) = store.read(cx).get_metrics() else {
+                                    return div().into_any_element();
+                                };
+                                v_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_medium()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(t!(
+                                                        "app.server_settings.metrics.queue_total_shards"
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_features(tabular_numerals())
+                                                    .child(format!(
+                                                        "{}/{} ({:.0}%)",
+                                                        metrics.queue.items,
+                                                        metrics.queue.item_capacity,
+                                                        metrics.queue.utilization * 100.0
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        Progress::new("queue-total-bar")
+                                            .value((metrics.queue.utilization * 100.0) as f32)
+                                            .color(if metrics.queue.utilization >= 0.75 {
+                                                cx.theme().warning
+                                            } else {
+                                                cx.theme().primary
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .pt_2()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                            .grid()
+                                            .grid_cols(4)
+                                            .gap_x_4()
+                                            .gap_y_3()
+                                            .children(
+                                                metrics
+                                                    .queue
+                                                    .shard_utilization
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(idx, util)| {
+                                                        v_flex()
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .gap_1p5()
+                                                            .child(
+                                                                h_flex()
+                                                                    .justify_between()
+                                                                    .text_xs()
+                                                                    .child(
+                                                                        div()
+                                                                            .text_color(
+                                                                                cx.theme()
+                                                                                    .muted_foreground,
+                                                                            )
+                                                                            .child(format!(
+                                                                                "{} {idx}",
+                                                                                t!(
+                                                                                    "app.server_settings.metrics.shard"
+                                                                                )
+                                                                            )),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .font_features(
+                                                                                tabular_numerals(),
+                                                                            )
+                                                                            .child(format!(
+                                                                                "{:.0}%",
+                                                                                util * 100.0
+                                                                            )),
+                                                                    ),
+                                                            )
+                                                            .child(
+                                                                Progress::new(("shard-bar", idx))
+                                                                    .xsmall()
+                                                                    .value((*util * 100.0) as f32),
+                                                            )
+                                                    }),
+                                            ),
+                                    )
+                                    .into_any_element()
+                            }
+                        })
+                        .id("metrics-queue")
+                        .keywords([
+                            t!("app.server_settings.metrics.queue_utilization").to_string(),
+                            t!("app.server_settings.metrics.shard").to_string(),
+                        ]),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.server_settings.group_latency").to_string())
+                    .item(
+                        SettingItem::render(move |_, _, cx| {
+                            let Some(metrics) = store.read(cx).get_metrics() else {
+                                return div().into_any_element();
+                            };
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(metric_kpi(
+                                    t!("app.server_settings.metrics.relay_p95").into(),
+                                    format!("{} ms", metrics.relay_p95_latency_ms),
+                                    cx,
+                                ))
+                                .child(metric_kpi(
+                                    t!("app.server_settings.metrics.pub_latency").into(),
+                                    format!("{} ms", metrics.state_publication_latency_ms),
+                                    cx,
+                                ))
+                                .child(metric_kpi(
+                                    t!("app.server_settings.metrics.snapshot_latency").into(),
+                                    format!("{} ms", metrics.snapshot_latency_ms),
+                                    cx,
+                                ))
+                                .into_any_element()
+                        })
+                        .id("metrics-latency")
+                        .keywords([
+                            t!("app.server_settings.metrics.relay_p95").to_string(),
+                            t!("app.server_settings.metrics.pub_latency").to_string(),
+                        ]),
+                    ),
+            )
+    }
+}
+
+impl Render for ServerSettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_localized_placeholders(window, cx);
+        let Some(profile) = self.store.read(cx).active_server().cloned() else {
+            return div().into_any_element();
+        };
+        let Some(snap) = self.store.read(cx).snapshot().cloned() else {
+            return div().into_any_element();
+        };
+        let requested_tab = match self.store.read(cx).active_overlay() {
+            ActiveOverlay::ServerSettings(tab) => tab,
+            _ => ServerSettingsTab::Overview,
+        };
+        let conflict = self.store.read(cx).precondition_conflict();
+        let view = cx.entity().clone();
+
+        // Collect permission-gated sections and matching ordered tab list.
+        let mut visible_tabs = Vec::new();
+        let mut general_section =
+            SettingSection::new(t!("app.server_settings.section_general").to_string())
+                .page(self.build_overview_page(&profile, &snap));
+        visible_tabs.push(ServerSettingsTab::Overview);
+
+        if snap.can_open_channel_management() {
+            general_section = general_section.page(self.build_channels_page(view.clone()));
+            visible_tabs.push(ServerSettingsTab::Channels);
+        }
+
+        let mut community_pages = Vec::new();
+        if snap.has_server_perm(Permission::UserRead)
+            || snap.has_server_perm(Permission::MemberMute)
+        {
+            community_pages.push(self.build_members_page(view.clone()));
+            visible_tabs.push(ServerSettingsTab::Members);
+        }
+        if snap.has_server_perm(Permission::InviteManage) {
+            community_pages.push(self.build_invites_page(view.clone()));
+            visible_tabs.push(ServerSettingsTab::Invites);
+        }
+        if snap.has_server_perm(Permission::RoleManage) || snap.is_owner() {
+            community_pages.push(self.build_rbac_page(view.clone()));
+            visible_tabs.push(ServerSettingsTab::Rbac);
+        }
+
+        let show_metrics = snap.has_server_perm(Permission::ServerMetrics);
+        if show_metrics {
+            visible_tabs.push(ServerSettingsTab::Metrics);
+        }
+
+        self.sync_selected_page(requested_tab, &visible_tabs, cx);
+
+        let mut settings = Settings::new("server-admin-settings")
+            .state(&self.settings_state)
+            .with_group_variant(GroupBoxVariant::Outline)
+            .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
+            .section(general_section);
+
+        if !community_pages.is_empty() {
+            settings = settings.section(
+                SettingSection::new(t!("app.server_settings.section_community").to_string())
+                    .pages(community_pages),
+            );
+        }
+
+        if show_metrics {
+            settings = settings.section(
+                SettingSection::new(t!("app.server_settings.section_diagnostics").to_string())
+                    .page(self.build_metrics_page(view)),
+            );
+        }
+
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(
+                header_bar(cx)
+                    .child(section_heading(format!(
+                        "{} · {}",
+                        t!("app.server_settings.title"),
+                        snap.server_name
+                    )))
+                    .child(
+                        labeled_button(
+                            "srv-settings-close",
+                            IconName::X,
+                            t!("app.common.close"),
+                            Size::Small,
+                        )
+                        .outline()
+                        .on_click({
+                            let store = self.store.clone();
+                            move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.set_overlay(ActiveOverlay::None, cx);
+                                });
+                            }
+                        }),
+                    ),
+            )
+            .when(conflict, |col| {
+                col.child(
+                    h_flex()
+                        .px_4()
+                        .py_2()
+                        .gap_3()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_between()
+                        .bg(cx.theme().secondary)
+                        .border_b_1()
+                        .border_color(cx.theme().warning)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(t!("app.banner.precondition_failed")),
+                        )
+                        .child(
+                            Button::new("conflict-reload-btn")
+                                .primary()
+                                .small()
+                                .label(t!("app.common.reload_latest"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.channels.hydrated_key.clear();
+                                    this.rbac.config_hydrated_key.clear();
+                                    let store = this.store.clone();
+                                    with_store(&store, cx, |s, cx| {
+                                        s.reload_after_conflict(cx);
+                                    });
+                                })),
+                        ),
+                )
+            })
+            .child(div().flex_1().min_h_0().w_full().child(settings))
+            .into_any_element()
+    }
+}
+
+// Formats an SPKI SHA-256 fingerprint as plain text with middle ellipsis when longer than 30 chars.
+fn format_middle_ellipsized_fingerprint(fp: &str) -> String {
+    let chars: Vec<char> = fp.chars().collect();
+    if chars.len() <= 30 {
+        return fp.to_string();
+    }
+    let head: String = chars.iter().take(14).collect();
+    let tail: String = chars.iter().skip(chars.len() - 14).collect();
+    format!("{head}…{tail}")
+}
+
+// Renders a responsive metrics KPI box that stretches evenly across available row width.
+fn metric_kpi(label: SharedString, value: String, cx: &App) -> impl IntoElement {
+    compact_card(cx)
+        .flex_1()
+        .min_w(px(136.))
+        .gap_1()
+        .child(meta_text(label, cx))
+        .child(modal_heading(value).font_features(tabular_numerals()))
+}
