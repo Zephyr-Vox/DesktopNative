@@ -1,0 +1,376 @@
+//! Top-level GPUI desktop UI shell and view modules.
+
+pub mod account_settings;
+pub mod channel_tree;
+pub mod common;
+pub mod debug_panel;
+pub mod dialogs;
+pub mod member_list;
+pub mod onboarding;
+pub mod personal_settings;
+pub mod select_items;
+pub mod server_rail;
+pub mod server_settings;
+pub mod stage;
+pub mod title_bar;
+pub mod tokens;
+pub mod voice_flyouts;
+
+use crate::app::{ActiveOverlay, AppStore, with_store};
+use crate::fonts::app_root_font;
+use crate::i18n::AppLocale;
+use crate::model::{AuthRevokedReason, ServerConnectionState};
+use crate::ui::account_settings::AccountSettingsView;
+use crate::ui::channel_tree::render_channel_sidebar;
+use crate::ui::common::{IconLabel, auth_revoked_message, render_member_context_menu};
+use crate::ui::debug_panel::render_debug_panel;
+use crate::ui::member_list::render_member_directory;
+use crate::ui::onboarding::OnboardingView;
+use crate::ui::personal_settings::AppSettingsView;
+use crate::ui::server_rail::render_server_rail;
+use crate::ui::server_settings::ServerSettingsView;
+use crate::ui::stage::render_main_stage;
+use crate::ui::title_bar::render_title_bar;
+use crate::ui::tokens::{MODAL_WIDTH_SM, modal_card};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Sizable as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{InputEvent, InputState},
+    v_flex, window_corner_radii,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription, Window,
+    actions, div, prelude::FluentBuilder as _,
+};
+use rust_i18n::t;
+
+actions!(zephyr_ui, [CloseOverlay, ToggleDebugPanel]);
+
+/// Registers global UI keybindings (`Escape` and `F12`) on the GPUI application.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseOverlay, None),
+        KeyBinding::new("f12", ToggleDebugPanel, None),
+    ]);
+}
+
+/// Root desktop window view coordinating overlays, onboarding, 3-column workspace,
+/// status banners, and the Stage-1 Debug Panel.
+pub struct RootView {
+    store: Entity<AppStore>,
+    focus_handle: FocusHandle,
+    onboarding: Entity<OnboardingView>,
+    app_settings: Entity<AppSettingsView>,
+    account_settings: Entity<AccountSettingsView>,
+    server_settings: Entity<ServerSettingsView>,
+    member_search_input: Entity<InputState>,
+    last_locale: AppLocale,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl RootView {
+    /// Constructs the [`RootView`] and binds all child subviews and input subscriptions.
+    pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        let locale = store.read(cx).locale();
+        let onboarding = cx.new(|cx| OnboardingView::new(store.clone(), window, cx));
+        let app_settings = cx.new(|cx| AppSettingsView::new(store.clone(), window, cx));
+        let account_settings = cx.new(|cx| AccountSettingsView::new(store.clone(), window, cx));
+        let server_settings = cx.new(|cx| ServerSettingsView::new(store.clone(), window, cx));
+        let member_search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.members.search_placeholder").to_string())
+        });
+
+        // Propagate store notifications and live search text changes to RootView.
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let search_sub = cx.subscribe(&member_search_input, {
+            let store = store.clone();
+            move |_, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = input.read(cx).value().to_string();
+                    with_store(&store, cx, |s, cx| s.set_member_search_query(query, cx));
+                }
+            }
+        });
+
+        Self {
+            store,
+            focus_handle,
+            onboarding,
+            app_settings,
+            account_settings,
+            server_settings,
+            member_search_input,
+            last_locale: locale,
+            _subscriptions: vec![store_sub, search_sub],
+        }
+    }
+
+    // Refreshes persistent input placeholders whenever the UI locale changes.
+    fn sync_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.store.read(cx).locale();
+        if locale == self.last_locale {
+            return;
+        }
+        self.last_locale = locale;
+        self.member_search_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("app.members.search_placeholder").to_string(), window, cx);
+        });
+    }
+
+    // Renders the blocking terminal dialog when the server terminates the session (`4002`).
+    fn render_revoked_view(&self, reason: AuthRevokedReason, cx: &App) -> impl IntoElement {
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(cx.theme().background)
+            .child(
+                modal_card(MODAL_WIDTH_SM, cx)
+                    .border_color(cx.theme().danger)
+                    .child(
+                        IconLabel::new(IconName::ShieldOff, t!("app.auth_revoked.title"))
+                            .large()
+                            .icon_color(cx.theme().danger)
+                            .font_semibold()
+                            .no_truncate(),
+                    )
+                    .child(Alert::error(
+                        "auth-revoked-reason",
+                        auth_revoked_message(reason),
+                    ))
+                    .child(
+                        Button::new("auth-revoked-return")
+                            .primary()
+                            .w_full()
+                            .label(t!("app.auth_revoked.return_login"))
+                            .on_click({
+                                let store = self.store.clone();
+                                move |_, window, cx| {
+                                    with_store(&store, cx, |s, cx| s.logout(window, cx));
+                                }
+                            }),
+                    ),
+            )
+    }
+}
+
+impl Focusable for RootView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for RootView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_localized_placeholders(window, cx);
+        let radii = window_corner_radii(window, cx);
+        let store_ref = self.store.read(cx);
+        let overlay = store_ref.active_overlay();
+        let active_profile = store_ref.active_server().cloned();
+        let snapshot = store_ref.snapshot().cloned();
+        let right_open = store_ref.right_sidebar_open();
+        let debug_open = store_ref.debug_panel_open();
+
+        let is_syncing = active_profile.as_ref().is_some_and(|p| {
+            matches!(
+                p.connection,
+                ServerConnectionState::Syncing | ServerConnectionState::Reconnecting
+            )
+        });
+        let show_plaintext_banner = active_profile.as_ref().is_some_and(|p| {
+            !p.card.tls
+                && matches!(
+                    p.connection,
+                    ServerConnectionState::Ready
+                        | ServerConnectionState::Syncing
+                        | ServerConnectionState::Reconnecting
+                )
+        });
+
+        v_flex()
+            .size_full()
+            .overflow_hidden()
+            .rounded_tl(radii.top_left)
+            .rounded_tr(radii.top_right)
+            .rounded_bl(radii.bottom_left)
+            .rounded_br(radii.bottom_right)
+            .font(app_root_font())
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+                let current = this.store.read(cx).active_overlay();
+                if this.store.read(cx).member_menu().is_some()
+                    || this.store.read(cx).capsule_flyout().is_some()
+                {
+                    let store = this.store.clone();
+                    with_store(&store, cx, |s, cx| {
+                        s.close_member_menu(cx);
+                        s.close_capsule_flyout(cx);
+                    });
+                } else if current != ActiveOverlay::None {
+                    let store = this.store.clone();
+                    with_store(&store, cx, |s, cx| s.set_overlay(ActiveOverlay::None, cx));
+                } else if this.store.read(cx).debug_panel_open() {
+                    let store = this.store.clone();
+                    with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleDebugPanel, _, cx| {
+                let store = this.store.clone();
+                with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
+            }))
+            .child(render_title_bar(&self.store, cx))
+            .when(is_syncing, |col| {
+                let msg = match active_profile.as_ref().map(|p| &p.connection) {
+                    Some(ServerConnectionState::Reconnecting) => t!("app.banner.reconnecting"),
+                    _ => t!("app.banner.syncing"),
+                };
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .px_4()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .justify_center()
+                        .bg(cx.theme().secondary)
+                        .border_b_1()
+                        .border_color(cx.theme().warning)
+                        .child(
+                            IconLabel::new(IconName::RefreshCw, msg)
+                                .xsmall()
+                                .color(cx.theme().warning)
+                                .no_truncate(),
+                        ),
+                )
+            })
+            .when(show_plaintext_banner, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .px_4()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .justify_center()
+                        .bg(cx.theme().secondary)
+                        .border_b_1()
+                        .border_color(cx.theme().warning)
+                        .child(
+                            IconLabel::new(
+                                IconName::TriangleAlert,
+                                t!("app.banner.plaintext_mode"),
+                            )
+                            .xsmall()
+                            .color(cx.theme().warning)
+                            .no_truncate(),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(match overlay {
+                        ActiveOverlay::AppSettings(_) => {
+                            self.app_settings.clone().into_any_element()
+                        }
+                        ActiveOverlay::AccountSettings(_) => {
+                            self.account_settings.clone().into_any_element()
+                        }
+                        ActiveOverlay::ServerSettings(_) => {
+                            self.server_settings.clone().into_any_element()
+                        }
+                        ActiveOverlay::AddServer => h_flex()
+                            .flex_1()
+                            .h_full()
+                            .child(render_server_rail(&self.store, cx))
+                            .child(self.onboarding.clone())
+                            .into_any_element(),
+                        ActiveOverlay::None => {
+                            let body = match (&active_profile, &snapshot) {
+                                (Some(profile), _)
+                                    if matches!(
+                                        profile.connection,
+                                        ServerConnectionState::Revoked(_)
+                                    ) =>
+                                {
+                                    let ServerConnectionState::Revoked(reason) = profile.connection
+                                    else {
+                                        unreachable!()
+                                    };
+                                    self.render_revoked_view(reason, cx).into_any_element()
+                                }
+                                (Some(profile), Some(snap))
+                                    if matches!(
+                                        profile.connection,
+                                        ServerConnectionState::Ready
+                                            | ServerConnectionState::Syncing
+                                            | ServerConnectionState::Reconnecting
+                                    ) =>
+                                {
+                                    h_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .h_full()
+                                        .child(render_channel_sidebar(
+                                            &self.store,
+                                            profile,
+                                            snap,
+                                            cx,
+                                        ))
+                                        .child(render_main_stage(&self.store, snap, window, cx))
+                                        .when(right_open, |row| {
+                                            row.child(render_member_directory(
+                                                &self.store,
+                                                snap,
+                                                &self.member_search_input,
+                                                cx,
+                                            ))
+                                        })
+                                        .into_any_element()
+                                }
+                                _ => self.onboarding.clone().into_any_element(),
+                            };
+
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(render_server_rail(&self.store, cx))
+                                .child(body)
+                                .into_any_element()
+                        }
+                    })
+                    .when(debug_open, |row| {
+                        row.child(render_debug_panel(&self.store, cx))
+                    }),
+            )
+            .when_some(
+                self.store
+                    .read(cx)
+                    .member_menu()
+                    .zip(snapshot.as_ref())
+                    .filter(|_| overlay == ActiveOverlay::None),
+                |root, (menu, snap)| {
+                    root.child(render_member_context_menu(
+                        &self.store,
+                        snap,
+                        menu,
+                        window,
+                        cx,
+                    ))
+                },
+            )
+    }
+}
