@@ -394,38 +394,15 @@ impl ServerSettingsView {
     }
 
     // Builds the Server Runtime Metrics `SettingPage` (`server.metrics`).
-    fn build_metrics_page(&self, view: Entity<Self>) -> SettingPage {
+    fn build_metrics_page(&self) -> SettingPage {
         let store = self.store.clone();
-
-        let header_style = StyleRefinement::default().relative();
+        let header_style = StyleRefinement::default().h(px(56.)).justify_center();
 
         SettingPage::new(t!("app.server_settings.tab_metrics").to_string())
             .icon(IconName::Activity)
             .default_open(true)
             .resettable(false)
             .header_style(&header_style)
-            .title_suffix(move |_, _| {
-                let view = view.clone();
-                div()
-                    .absolute()
-                    .right_4()
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .child(
-                        labeled_button(
-                            "metrics-refresh",
-                            IconName::RefreshCw,
-                            t!("app.common.refresh"),
-                            Size::Small,
-                        )
-                        .outline()
-                        .on_click(move |_, _, cx| {
-                            view.update(cx, |_, cx| cx.notify());
-                        }),
-                    )
-            })
             .group(
                 SettingGroup::new()
                     .title(t!("app.server_settings.group_connections").to_string())
@@ -749,9 +726,13 @@ impl Render for ServerSettingsView {
         if show_metrics {
             settings = settings.section(
                 SettingSection::new(t!("app.server_settings.section_diagnostics").to_string())
-                    .page(self.build_metrics_page(view)),
+                    .page(self.build_metrics_page()),
             );
         }
+
+        let active_page_ix = self.settings_state.read(cx).selected_index().page_ix;
+        let is_metrics_active =
+            visible_tabs.get(active_page_ix) == Some(&ServerSettingsTab::Metrics);
 
         v_flex()
             .size_full()
@@ -817,7 +798,43 @@ impl Render for ServerSettingsView {
                         ),
                 )
             })
-            .child(div().flex_1().min_h_0().w_full().child(settings))
+            .child(
+                // Anchor the Metrics refresh action against the full settings pane rather than
+                // `SettingPage::title_suffix`, because Taffy scopes absolute children to the
+                // shrink-wrapped title flex box rather than the full-width page header.
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(settings)
+                    .when(is_metrics_active, |pane| {
+                        let view = view.clone();
+                        pane.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_4()
+                                .h(px(56.))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    labeled_button(
+                                        "metrics-refresh",
+                                        IconName::RefreshCw,
+                                        t!("app.common.refresh"),
+                                        Size::Small,
+                                    )
+                                    .outline()
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            view.update(cx, |_, cx| cx.notify());
+                                        },
+                                    ),
+                                ),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 }
