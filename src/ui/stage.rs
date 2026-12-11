@@ -6,7 +6,7 @@ use crate::app::{
 };
 use crate::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
 use crate::ui::common::{
-    IconLabel, accent_tag, avatar_with_status, labeled_button, signal_status_button,
+    IconLabel, accent_tag, avatar_with_status, labeled_button, secondary_tag, signal_status_button,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -23,7 +23,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
-    tag::Tag,
     v_flex, window_paddings,
 };
 use gpui_kit::{
@@ -136,27 +135,20 @@ fn render_stage_header(
                             .icon_color(cx.theme().muted_foreground)
                             .font_semibold(),
                     )
-                    .child(Tag::secondary().small().flex_shrink_0().child(
-                        if channel.visibility == Visibility::Private {
+                    .child(
+                        secondary_tag(if channel.visibility == Visibility::Private {
                             t!("app.common.private")
                         } else {
                             t!("app.common.public")
-                        },
-                    ))
+                        })
+                        .flex_shrink_0(),
+                    )
                     .when(channel.temporary, |this| {
-                        this.child(
-                            Tag::secondary()
-                                .small()
-                                .flex_shrink_0()
-                                .child(t!("app.common.temporary")),
-                        )
+                        this.child(secondary_tag(t!("app.common.temporary")).flex_shrink_0())
                     })
                     .when(channel.mode == ChannelMode::Voice, |this| {
                         this.child(
-                            Tag::secondary()
-                                .small()
-                                .flex_shrink_0()
-                                .child(format!("{count}/{}", channel.capacity)),
+                            secondary_tag(format!("{count}/{}", channel.capacity)).flex_shrink_0(),
                         )
                     })
                     .into_any_element()
@@ -847,10 +839,8 @@ fn render_community_overview(
                                         ),
                                     )
                                     .child(
-                                        Tag::secondary()
-                                            .small()
-                                            .flex_shrink_0()
-                                            .child(format!("{count}/{}", ch.capacity)),
+                                        secondary_tag(format!("{count}/{}", ch.capacity))
+                                            .flex_shrink_0(),
                                     ),
                             )
                             .child(
@@ -873,7 +863,7 @@ fn render_community_overview(
                                     .child(
                                         Button::new(("overview-join-btn", ch_id.raw() as u64))
                                             .primary()
-                                            .xsmall()
+                                            .small()
                                             .flex_shrink_0()
                                             .disabled(full)
                                             .label(t!("app.channel.join_voice"))

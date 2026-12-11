@@ -3,8 +3,10 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{LocalAudioSettings, LocalInputMode};
-use crate::ui::common::labeled_button;
-use crate::ui::tokens::{SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, tabular_numerals};
+use crate::ui::common::{labeled_button, setting_dropdown_button};
+use crate::ui::tokens::{
+    SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row, tabular_numerals,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Size, ThemeMode,
@@ -15,6 +17,7 @@ use gpui_kit::component::{
         Settings, SettingsState,
     },
     slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::{
@@ -233,37 +236,64 @@ impl AppSettingsView {
             );
         }
 
+        let opus_title: SharedString = t!("app.personal_settings.opus_ptime").into();
+        let opus_desc: SharedString = t!("app.personal_settings.opus_ptime_desc").into();
+        let default_ptime = defaults.opus_ptime_ms;
         capture_group = capture_group.item(
-            SettingItem::new(
-                t!("app.personal_settings.opus_ptime").to_string(),
-                SettingField::dropdown(
-                    ptime_options,
-                    {
-                        let store = store.clone();
-                        move |cx| {
-                            store
-                                .read(cx)
-                                .local_audio()
-                                .opus_ptime_ms
-                                .to_string()
-                                .into()
-                        }
-                    },
-                    {
-                        let store = store.clone();
-                        move |val, cx| {
-                            if let Ok(ms) = val.parse::<u16>() {
-                                with_store(&store, cx, |s, cx| {
-                                    s.update_local_audio(|a| a.opus_ptime_ms = ms, cx);
-                                });
-                            }
-                        }
-                    },
-                )
-                .default_value(defaults.opus_ptime_ms.to_string()),
+            SettingItem::render({
+                let store = store.clone();
+                let title = opus_title.clone();
+                let desc = opus_desc.clone();
+                move |options, _, cx| {
+                    let current: SharedString = store
+                        .read(cx)
+                        .local_audio()
+                        .opus_ptime_ms
+                        .to_string()
+                        .into();
+                    let store = store.clone();
+                    setting_item_row(
+                        title.clone(),
+                        Some(desc.clone()),
+                        false,
+                        setting_dropdown_button(
+                            "audio-opus-ptime-btn",
+                            title.clone(),
+                            ptime_options.clone(),
+                            current,
+                            options.size(),
+                            move |val, cx| {
+                                if let Ok(ms) = val.parse::<u16>() {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(|a| a.opus_ptime_ms = ms, cx);
+                                    });
+                                }
+                            },
+                        ),
+                        cx,
+                    )
+                }
+            })
+            .on_reset(
+                {
+                    let store = store.clone();
+                    move |cx| store.read(cx).local_audio().opus_ptime_ms != default_ptime
+                },
+                {
+                    let store = store.clone();
+                    move |_, cx| {
+                        with_store(&store, cx, |s, cx| {
+                            s.update_local_audio(|a| a.opus_ptime_ms = default_ptime, cx);
+                        });
+                    }
+                },
             )
-            .description(t!("app.personal_settings.opus_ptime_desc").to_string())
-            .id("audio-opus-ptime"),
+            .id("audio-opus-ptime")
+            .keywords([
+                opus_title.to_string(),
+                opus_desc.to_string(),
+                "Opus".to_string(),
+            ]),
         );
 
         SettingPage::new(t!("app.personal_settings.tab_audio").to_string())
@@ -331,58 +361,117 @@ impl AppSettingsView {
             .group(
                 SettingGroup::new()
                     .title(t!("app.personal_settings.group_processing").to_string())
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.auto_overload_downgrade").to_string(),
-                            SettingField::switch(
-                                {
-                                    let store = store.clone();
-                                    move |cx| store.read(cx).local_audio().auto_overload_downgrade
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.update_local_audio(
-                                                |a| a.auto_overload_downgrade = val,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(defaults.auto_overload_downgrade),
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.auto_overload_downgrade").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.auto_overload_downgrade_desc").into();
+                        let default_val = defaults.auto_overload_downgrade;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let checked = store.read(cx).local_audio().auto_overload_downgrade;
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    Switch::new("audio-overload-downgrade-sw")
+                                        .checked(checked)
+                                        .on_change(move |val, _, cx| {
+                                            let val = *val;
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_local_audio(
+                                                    |a| a.auto_overload_downgrade = val,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).local_audio().auto_overload_downgrade
+                                        != default_val
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(
+                                            |a| a.auto_overload_downgrade = default_val,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
                         )
-                        .description(
-                            t!("app.personal_settings.auto_overload_downgrade_desc").to_string(),
+                        .id("audio-overload-downgrade")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
+                    .item({
+                        let title: SharedString = t!("app.personal_settings.ai_ns_label").into();
+                        let desc: SharedString = t!("app.personal_settings.ai_ns_desc").into();
+                        let default_val = defaults.ai_noise_suppression;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let checked = store.read(cx).local_audio().ai_noise_suppression;
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    Switch::new("audio-ai-ns-sw").checked(checked).on_change(
+                                        move |val, _, cx| {
+                                            let val = *val;
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_local_audio(
+                                                    |a| a.ai_noise_suppression = val,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).local_audio().ai_noise_suppression != default_val
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(
+                                            |a| a.ai_noise_suppression = default_val,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
                         )
-                        .id("audio-overload-downgrade"),
-                    )
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.ai_ns_label").to_string(),
-                            SettingField::switch(
-                                {
-                                    let store = store.clone();
-                                    move |cx| store.read(cx).local_audio().ai_noise_suppression
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.update_local_audio(
-                                                |a| a.ai_noise_suppression = val,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(defaults.ai_noise_suppression),
-                        )
-                        .description(t!("app.personal_settings.ai_ns_desc").to_string())
-                        .id("audio-ai-ns"),
-                    )
+                        .id("audio-ai-ns")
+                        .keywords([
+                            title.to_string(),
+                            desc.to_string(),
+                            "AI".to_string(),
+                        ])
+                    })
                     .item(
                         SettingItem::new(
                             t!("app.personal_settings.aec_label").to_string(),

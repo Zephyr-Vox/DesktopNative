@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
-use crate::ui::common::{IconLabel, success_tag, warning_tag};
+use crate::ui::common::{IconLabel, secondary_tag, success_tag, warning_tag};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
 };
@@ -16,7 +16,6 @@ use gpui_kit::component::{
     input::{Input, InputState},
     switch::Switch,
     tab::{Tab, TabBar},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -229,7 +228,7 @@ impl OnboardingView {
             .when(!self.add_manual_mode, |this| {
                 this.child(
                     v_flex()
-                        .gap_1p5()
+                        .gap_2()
                         .child(field_label(t!("app.onboarding.card_url_label")))
                         .child(Input::new(&self.card_url_input).cleanable(true)),
                 )
@@ -249,9 +248,7 @@ impl OnboardingView {
                                         .items_center()
                                         .child(success_tag(t!("app.onboarding.card_preview_valid")))
                                         .child(if parsed.tls {
-                                            Tag::secondary()
-                                                .small()
-                                                .child(t!("app.server_menu.tls_pinned"))
+                                            secondary_tag(t!("app.server_menu.tls_pinned"))
                                         } else {
                                             warning_tag(t!("app.server_menu.plaintext_badge"))
                                         }),
@@ -286,14 +283,14 @@ impl OnboardingView {
                         .child(
                             v_flex()
                                 .flex_1()
-                                .gap_1()
+                                .gap_2()
                                 .child(field_label(t!("app.onboarding.host_label")))
                                 .child(Input::new(&self.host_input)),
                         )
                         .child(
                             v_flex()
                                 .w(px(100.))
-                                .gap_1()
+                                .gap_2()
                                 .child(field_label(t!("app.onboarding.port_label")))
                                 .child(Input::new(&self.port_input)),
                         ),
@@ -315,7 +312,7 @@ impl OnboardingView {
                 .when(self.manual_tls, |box_el| {
                     box_el.child(
                         v_flex()
-                            .gap_1()
+                            .gap_2()
                             .child(field_label(t!("app.onboarding.fingerprint_label")))
                             .child(Input::new(&self.fp_input)),
                     )
@@ -328,7 +325,7 @@ impl OnboardingView {
                 })
                 .child(
                     v_flex()
-                        .gap_1()
+                        .gap_2()
                         .child(field_label(t!("app.onboarding.invite_optional_label")))
                         .child(Input::new(&self.card_invite_input)),
                 )
@@ -339,7 +336,7 @@ impl OnboardingView {
                     .gap_2()
                     .child(
                         Button::new("add-server-cancel")
-                            .ghost()
+                            .outline()
                             .label(t!("app.common.cancel"))
                             .on_click({
                                 let store = self.store.clone();
@@ -510,25 +507,25 @@ impl OnboardingView {
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.activation_code_label")))
                     .child(Input::new(&self.activation_code_input)),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.username_label")))
                     .child(Input::new(&self.username_input)),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.password_label")))
                     .child(Input::new(&self.password_input).mask_toggle()),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.nickname_label")))
                     .child(Input::new(&self.nickname_input)),
             )
@@ -565,7 +562,7 @@ impl OnboardingView {
                     .justify_between()
                     .items_center()
                     .child(modal_heading(profile.display_name.clone()))
-                    .child(Tag::secondary().small().child(if invite_required {
+                    .child(secondary_tag(if invite_required {
                         t!("app.onboarding.registration_invite")
                     } else {
                         t!("app.onboarding.registration_open")
@@ -590,27 +587,27 @@ impl OnboardingView {
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.username_label")))
                     .child(Input::new(&self.username_input)),
             )
             .child(
                 v_flex()
-                    .gap_1()
+                    .gap_2()
                     .child(field_label(t!("app.onboarding.password_label")))
                     .child(Input::new(&self.password_input).mask_toggle()),
             )
             .when(self.register_mode, |this| {
                 this.child(
                     v_flex()
-                        .gap_1()
+                        .gap_2()
                         .child(field_label(t!("app.onboarding.nickname_label")))
                         .child(Input::new(&self.nickname_input)),
                 )
                 .when(invite_required, |form| {
                     form.child(
                         v_flex()
-                            .gap_1()
+                            .gap_2()
                             .child(field_label(t!("app.onboarding.invite_code_label")))
                             .child(Input::new(&self.invite_input)),
                     )

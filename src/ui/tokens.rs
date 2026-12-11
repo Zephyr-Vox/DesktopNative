@@ -42,6 +42,9 @@ pub const DEBUG_PANEL_WIDTH: Pixels = px(276.);
 /// Standard width for regular authentication, activation, and action modal cards.
 pub const MODAL_WIDTH_SM: Pixels = px(440.);
 
+/// Unified width for right-click member context menus and floating voice bar flyouts.
+pub const POPOVER_WIDTH: Pixels = px(236.);
+
 /// Wider width for information-dense security block and comparison modal cards.
 pub const MODAL_WIDTH_LG: Pixels = px(520.);
 
@@ -75,9 +78,13 @@ pub fn meta_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-/// Renders a `text_xs` (`12px`, `500`) form field label.
+/// Renders a `text_sm` (`14px`, `500`) stacked form field label shared by modals and onboarding cards.
 pub fn field_label(text: impl Into<SharedString>) -> Div {
-    div().text_xs().font_medium().child(text.into())
+    div()
+        .text_sm()
+        .font_medium()
+        .line_height(px(20.))
+        .child(text.into())
 }
 
 /// Renders a muted `text_xs` (`12px`, `500`) section or list-group heading.
@@ -153,4 +160,42 @@ pub fn modal_card(width: Pixels, cx: &App) -> Div {
         .bg(cx.theme().popover)
         .border_1()
         .border_color(cx.theme().border)
+}
+
+/// Renders a unified two-column settings row with a `text_sm` (`14px`, weight `400`) title,
+/// an optional `text_xs` (`12px`, `muted_foreground`) description, and a right-aligned control.
+///
+/// Matches `gpui-kit`'s native `SettingItem` title typography while keeping every setting
+/// description across the application locked to a single `12px` secondary scale.
+pub fn setting_item_row(
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    single_line_desc: bool,
+    control: impl gpui_kit::IntoElement,
+    cx: &App,
+) -> Div {
+    let mut header = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_0p5()
+        .child(div().text_sm().line_height(px(20.)).child(title.into()));
+    if let Some(desc) = description {
+        let mut desc_el = div()
+            .text_xs()
+            .line_height(px(16.))
+            .text_color(cx.theme().muted_foreground)
+            .child(desc);
+        if single_line_desc {
+            desc_el = desc_el.whitespace_nowrap().truncate();
+        }
+        header = header.child(desc_el);
+    }
+
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(header)
+        .child(control)
 }

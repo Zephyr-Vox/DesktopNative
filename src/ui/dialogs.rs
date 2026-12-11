@@ -5,8 +5,9 @@ use crate::app::{AppStore, with_store};
 use crate::model::{CreateMuteInput, MuteKind, ScopeRef, SnowflakeId};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
+use crate::ui::tokens::field_label;
 use gpui_kit::component::{
-    Sizable as _, StyledExt as _, WindowExt as _,
+    WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{Dialog, DialogDescription, DialogFooter},
     input::{Input, InputState},
@@ -16,7 +17,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, Styled as _, Window, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -61,7 +62,7 @@ pub fn dialog_field(label: impl Into<SharedString>, control: impl IntoElement) -
     v_flex()
         .w_full()
         .gap_2()
-        .child(div().text_sm().font_medium().child(label.into()))
+        .child(field_label(label))
         .child(control)
 }
 
@@ -258,9 +259,7 @@ impl Render for MuteDialogBody {
                         }
                     }))
                     .children(MUTE_KINDS.into_iter().enumerate().map(|(idx, kind)| {
-                        Radio::new(("mute-dlg-kind", idx))
-                            .small()
-                            .label(mute_kind_label(kind))
+                        Radio::new(("mute-dlg-kind", idx)).label(mute_kind_label(kind))
                     })),
             ))
             .child(dialog_field(

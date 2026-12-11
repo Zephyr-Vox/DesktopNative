@@ -5,11 +5,11 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::model::{LocalInputMode, VoiceStats};
 use crate::ui::channel_tree::render_voice_stats_card;
-use crate::ui::common::{IconLabel, labeled_button};
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::common::IconLabel;
+use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     slider::{Slider, SliderEvent, SliderState},
@@ -294,7 +294,7 @@ pub fn render_mic_flyout(
 
     v_flex()
         .id("capsule-mic-flyout")
-        .w(px(244.))
+        .w(POPOVER_WIDTH)
         .popover_style(cx)
         .p_3()
         .gap_2()
@@ -342,9 +342,9 @@ pub fn render_mic_flyout(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .line_height(px(20.))
+                                        .line_height(px(16.))
                                         .truncate()
-                                        .text_sm()
+                                        .text_xs()
                                         .child(t!("app.personal_settings.mode_ptt")),
                                 )
                                 .child(
@@ -415,7 +415,7 @@ pub fn render_speaker_flyout(
 
     v_flex()
         .id("capsule-speaker-flyout")
-        .w(px(244.))
+        .w(POPOVER_WIDTH)
         .popover_style(cx)
         .p_3()
         .gap_2()
@@ -491,7 +491,7 @@ pub fn render_desktop_audio_flyout(
 
     v_flex()
         .id("capsule-desktop-flyout")
-        .w(px(244.))
+        .w(POPOVER_WIDTH)
         .popover_style(cx)
         .p_3()
         .gap_2()
@@ -557,9 +557,9 @@ pub fn render_desktop_audio_flyout(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .line_height(px(20.))
+                                                .line_height(px(16.))
                                                 .truncate()
-                                                .text_sm()
+                                                .text_xs()
                                                 .child(display_label),
                                         ),
                                 )
@@ -623,9 +623,9 @@ pub fn render_desktop_audio_flyout(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .line_height(px(20.))
+                                                .line_height(px(16.))
                                                 .truncate()
-                                                .text_sm()
+                                                .text_xs()
                                                 .child(t!("app.voice.other_sources")),
                                         ),
                                 )
@@ -713,10 +713,10 @@ pub fn render_desktop_audio_flyout(
                                                                                     .flex_1()
                                                                                     .min_w_0()
                                                                                     .line_height(
-                                                                                        px(20.),
+                                                                                        px(16.),
                                                                                     )
                                                                                     .truncate()
-                                                                                    .text_sm()
+                                                                                    .text_xs()
                                                                                     .child(
                                                                                         app_name,
                                                                                     ),
@@ -758,20 +758,31 @@ pub fn render_desktop_audio_flyout(
         .when(audio.local_desktop_audio_sharing, |panel| {
             let store = store.clone();
             panel.child(flyout_divider(cx)).child(
-                labeled_button(
-                    "flyout-desk-stop-sharing",
-                    IconName::MonitorOff,
-                    t!("app.voice.stop_sharing"),
-                    Size::Small,
-                )
-                .danger()
-                .w_full()
-                .on_click(move |_, _, cx| {
-                    with_store(&store, cx, |s, cx| {
-                        s.stop_local_desktop_audio(cx);
-                        s.close_capsule_flyout(cx);
-                    });
-                }),
+                Button::new("flyout-desk-stop-sharing")
+                    .danger()
+                    .w_full()
+                    .h_8()
+                    .px_2p5()
+                    .accessibility_label(t!("app.voice.stop_sharing"))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(Icon::new(IconName::MonitorOff).small().flex_shrink_0())
+                            .child(
+                                div()
+                                    .line_height(px(16.))
+                                    .text_xs()
+                                    .child(t!("app.voice.stop_sharing")),
+                            ),
+                    )
+                    .on_click(move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| {
+                            s.stop_local_desktop_audio(cx);
+                            s.close_capsule_flyout(cx);
+                        });
+                    }),
             )
         })
         .into_any_element()
@@ -827,9 +838,9 @@ fn render_device_radio_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .line_height(px(20.))
+                .line_height(px(16.))
                 .truncate()
-                .text_sm()
+                .text_xs()
                 .child(label),
         )
         .child(
@@ -880,9 +891,9 @@ fn render_more_audio_settings_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .line_height(px(20.))
+                .line_height(px(16.))
                 .truncate()
-                .text_sm()
+                .text_xs()
                 .child(t!("app.voice.more_audio_settings")),
         )
 }
@@ -894,9 +905,9 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
 
     v_flex()
         .id("capsule-audio-proc-flyout")
-        .w(px(244.))
+        .w(POPOVER_WIDTH)
         .popover_style(cx)
-        .p_2p5()
+        .p_3()
         .gap_2()
         .child(
             v_flex()
@@ -914,7 +925,7 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
                                 IconName::AudioLines,
                                 t!("app.personal_settings.ai_ns_label"),
                             )
-                            .small()
+                            .xsmall()
                             .font_semibold(),
                         )
                         .child(
@@ -1017,9 +1028,9 @@ fn render_audio_proc_switch_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .line_height(px(20.))
+                .line_height(px(16.))
                 .truncate()
-                .text_sm()
+                .text_xs()
                 .child(label.into()),
         )
         .child(
@@ -1057,9 +1068,9 @@ fn render_volume_slider_section(
                 .child(
                     div()
                         .min_w_0()
-                        .line_height(px(20.))
+                        .line_height(px(16.))
                         .truncate()
-                        .text_sm()
+                        .text_xs()
                         .child(label.into()),
                 )
                 .child(
@@ -1110,9 +1121,9 @@ fn render_plain_volume_slider_section(
                 .child(
                     div()
                         .min_w_0()
-                        .line_height(px(20.))
+                        .line_height(px(16.))
                         .truncate()
-                        .text_sm()
+                        .text_xs()
                         .child(label.into()),
                 )
                 .child(

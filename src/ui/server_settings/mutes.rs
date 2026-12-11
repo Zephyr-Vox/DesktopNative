@@ -4,7 +4,7 @@
 
 use crate::app::with_store;
 use crate::model::*;
-use crate::ui::common::{labeled_button, warning_tag};
+use crate::ui::common::{labeled_button, secondary_tag, warning_tag};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
 use gpui_kit::assets::IconName;
@@ -14,7 +14,6 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -125,7 +124,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.rbac.scope_type")),
                                 )
@@ -152,7 +151,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.mutes.kind")),
                                 )
@@ -161,7 +160,6 @@ impl ServerSettingsView {
                                         .outline()
                                         .segmented()
                                         .single()
-                                        .small()
                                         .children(FILTER_OPTIONS.into_iter().enumerate().map(
                                             |(idx, opt)| {
                                                 let label: SharedString = match opt {
@@ -253,19 +251,12 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(
-                                            warning_tag(mute_kind_label(mute.kind))
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5(),
-                                        )
-                                        .child(Tag::secondary().text_xs().px_2().py_0p5().child(
-                                            if is_permanent {
-                                                t!("app.common.permanent").to_string()
-                                            } else {
-                                                t!("app.server_settings.mutes.timed").to_string()
-                                            },
-                                        )),
+                                        .child(warning_tag(mute_kind_label(mute.kind)))
+                                        .child(secondary_tag(if is_permanent {
+                                            t!("app.common.permanent").to_string()
+                                        } else {
+                                            t!("app.server_settings.mutes.timed").to_string()
+                                        })),
                                 )
                                 .child(
                                     h_flex()

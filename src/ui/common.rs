@@ -8,12 +8,13 @@ use crate::model::{
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_member_mute_dialog, open_rename_member_dialog,
 };
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, ColorName, Icon, Sizable, Size, StyledExt as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
     slider::{Slider, SliderEvent, SliderState},
     tag::Tag,
     theme::oklch,
@@ -566,16 +567,17 @@ pub fn render_local_user_audio_controls(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
-                                .line_height(px(20.))
+                                .text_xs()
+                                .line_height(px(16.))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(t!("app.voice.local_mic_volume")),
                         )
                         .child(
                             div()
-                                .text_sm()
-                                .line_height(px(20.))
+                                .text_xs()
+                                .line_height(px(16.))
                                 .font_features(tabular_numerals())
+                                .text_color(cx.theme().muted_foreground)
                                 .child(mic_pct),
                         ),
                 )
@@ -591,16 +593,17 @@ pub fn render_local_user_audio_controls(
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
-                                .line_height(px(20.))
+                                .text_xs()
+                                .line_height(px(16.))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(t!("app.voice.local_desktop_volume")),
                         )
                         .child(
                             div()
-                                .text_sm()
-                                .line_height(px(20.))
+                                .text_xs()
+                                .line_height(px(16.))
                                 .font_features(tabular_numerals())
+                                .text_color(cx.theme().muted_foreground)
                                 .child(desk_pct),
                         ),
                 )
@@ -639,8 +642,8 @@ pub fn render_local_user_audio_controls(
                         )
                         .child(
                             div()
-                                .line_height(px(20.))
-                                .text_sm()
+                                .line_height(px(16.))
+                                .text_xs()
                                 .child(if mix.locally_muted {
                                     t!("app.voice.local_unmute_user")
                                 } else {
@@ -779,7 +782,7 @@ pub fn render_member_context_menu(
             .child(
                 v_flex()
                     .id("member-context-menu")
-                    .w(px(236.))
+                    .w(POPOVER_WIDTH)
                     .popover_style(cx)
                     .p_3()
                     .gap_2p5()
@@ -890,14 +893,10 @@ pub fn render_member_context_menu(
                                                         ch_id.raw() as u64,
                                                     ))
                                                     .outline()
-                                                    .flex_shrink_0()
-                                                    .h_7()
+                                                    .xsmall()
                                                     .px_2()
-                                                    .child(
-                                                        div().line_height(px(16.)).text_xs().child(
-                                                            t!("app.members.jump_to_channel"),
-                                                        ),
-                                                    )
+                                                    .flex_shrink_0()
+                                                    .label(t!("app.members.jump_to_channel"))
                                                     .on_click(move |_, _, cx| {
                                                         with_store(&store_jump, cx, |s, cx| {
                                                             s.close_member_menu(cx);
@@ -1067,28 +1066,88 @@ pub fn render_member_context_menu(
     .with_priority(1)
 }
 
+/// Renders a neutral secondary status pill at the unified `text_xs` (`12px`) badge scale.
+pub fn secondary_tag(label: impl IntoElement) -> Tag {
+    Tag::secondary().text_xs().px_2().py_0p5().child(label)
+}
+
 /// Renders a high-contrast warning status pill (`Amber` scale) readable in both Dark and Light themes.
 ///
 /// Uses `gpui-kit`'s color-scale `Tag::color` surface (`scale(950)@50%` bg / `scale(300)` text in
 /// Dark mode, `scale(50)` bg / `scale(600)` text in Light mode) instead of solid `Tag::warning()`
 /// whose bright yellow fill has poor foreground contrast.
 pub fn warning_tag(label: impl IntoElement) -> Tag {
-    Tag::color(ColorName::Amber).small().child(label)
+    Tag::color(ColorName::Amber)
+        .text_xs()
+        .px_2()
+        .py_0p5()
+        .child(label)
 }
 
 /// Renders a high-contrast success status pill (`Green` scale) readable in both Dark and Light themes.
 pub fn success_tag(label: impl IntoElement) -> Tag {
-    Tag::color(ColorName::Green).small().child(label)
+    Tag::color(ColorName::Green)
+        .text_xs()
+        .px_2()
+        .py_0p5()
+        .child(label)
 }
 
 /// Renders a high-contrast danger status pill (`Red` scale) readable in both Dark and Light themes.
 pub fn danger_tag(label: impl IntoElement) -> Tag {
-    Tag::color(ColorName::Red).small().child(label)
+    Tag::color(ColorName::Red)
+        .text_xs()
+        .px_2()
+        .py_0p5()
+        .child(label)
 }
 
 /// Renders a high-contrast accent pill (`Blue` scale) for active stream and role highlights.
 pub fn accent_tag(label: impl IntoElement) -> Tag {
-    Tag::color(ColorName::Blue).small().child(label)
+    Tag::color(ColorName::Blue)
+        .text_xs()
+        .px_2()
+        .py_0p5()
+        .child(label)
+}
+
+/// Renders a native `gpui-kit` dropdown button matching `SettingField::dropdown` identically,
+/// allowing custom `SettingItem::render` rows with `12px` descriptions to preserve native
+/// dropdown appearance and menu alignment.
+pub fn setting_dropdown_button(
+    id: impl Into<ElementId>,
+    accessible_title: impl Into<SharedString>,
+    options: Vec<(SharedString, SharedString)>,
+    current_value: SharedString,
+    size: Size,
+    on_select: impl Fn(SharedString, &mut App) + Clone + 'static,
+) -> impl IntoElement {
+    let selected_label = options
+        .iter()
+        .find(|(value, _)| *value == current_value)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| current_value.clone());
+    let title = accessible_title.into();
+
+    Button::new(id)
+        .accessibility_label(format!("{title}: {selected_label}"))
+        .label(selected_label)
+        .dropdown_caret(true)
+        .outline()
+        .with_size(size)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let on_select = on_select.clone();
+            options.iter().fold(menu, |menu, (value, label)| {
+                let checked = *value == current_value;
+                let value = value.clone();
+                let on_select = on_select.clone();
+                menu.item(PopupMenuItem::new(label.clone()).checked(checked).on_click(
+                    move |_, _, cx| {
+                        on_select(value.clone(), cx);
+                    },
+                ))
+            })
+        })
 }
 
 /// Returns up to 2 uppercase monogram letters for a server display name.

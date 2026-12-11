@@ -2,14 +2,14 @@
 
 use crate::app::{AppStore, with_store};
 use crate::model::*;
-use crate::ui::common::{IconLabel, accent_tag, labeled_button, warning_tag};
+use crate::ui::common::{IconLabel, accent_tag, labeled_button, secondary_tag, warning_tag};
 use crate::ui::dialogs::{dialog_field, dialog_form, standard_dialog, standard_dialog_footer};
 use crate::ui::select_items::{
     MemberOption, RoleOption, ScopeOption, build_member_options_from_details,
     build_member_options_from_summaries, build_role_options, build_scope_groups, scope_sync_key,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::tokens::{setting_item_row, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
@@ -20,7 +20,6 @@ use gpui_kit::component::{
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
     tab::{Tab, TabBar},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -424,13 +423,7 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(
-                                            Tag::secondary()
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5()
-                                                .child(key.clone()),
-                                        ),
+                                        .child(secondary_tag(key.clone())),
                                 )
                                 .child(
                                     div()
@@ -521,21 +514,11 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap_1p5()
-                                        .child(
-                                            Tag::secondary()
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5()
-                                                .child(key.clone()),
-                                        )
+                                        .child(secondary_tag(key.clone()))
                                         .when(builtin, |r| {
-                                            r.child(
-                                                Tag::secondary()
-                                                    .text_xs()
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .child(t!("app.server_settings.rbac.builtin")),
-                                            )
+                                            r.child(secondary_tag(t!(
+                                                "app.server_settings.rbac.builtin"
+                                            )))
                                         }),
                                 )
                                 .child(
@@ -752,7 +735,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.rbac.member")),
                                 )
@@ -779,7 +762,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.role")),
                                 )
@@ -806,7 +789,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.rbac.scope_type")),
                                 )
@@ -888,21 +871,18 @@ impl ServerSettingsView {
                                         .child(user_name),
                                 )
                                 .child(
-                                    h_flex().w(px(136.)).flex_shrink_0().items_center().child(
-                                        accent_tag(binding.role_key.clone())
-                                            .text_xs()
-                                            .px_2()
-                                            .py_0p5(),
-                                    ),
+                                    h_flex()
+                                        .w(px(136.))
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .child(accent_tag(binding.role_key.clone())),
                                 )
                                 .child(
-                                    h_flex().w(px(184.)).flex_shrink_0().items_center().child(
-                                        Tag::secondary()
-                                            .text_xs()
-                                            .px_2()
-                                            .py_0p5()
-                                            .child(scope_label),
-                                    ),
+                                    h_flex()
+                                        .w(px(184.))
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .child(secondary_tag(scope_label)),
                                 )
                                 .child(
                                     Button::new(("bind-del", bid.raw() as u64))
@@ -971,7 +951,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.rbac.scope_type")),
                                 )
@@ -1091,16 +1071,8 @@ impl ServerSettingsView {
                                                 .font_semibold()
                                                 .child(role.display_name.clone()),
                                         )
-                                        .child(
-                                            Tag::secondary()
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5()
-                                                .child(role_key.clone()),
-                                        )
-                                        .when(is_owner_row, |r| {
-                                            r.child(warning_tag("*").text_xs().px_2().py_0p5())
-                                        }),
+                                        .child(secondary_tag(role_key.clone()))
+                                        .when(is_owner_row, |r| r.child(warning_tag("*"))),
                                 )
                                 .when(!is_owner_row, |card| {
                                     card.child(h_flex().flex_wrap().gap_x_4().gap_y_2().children(
@@ -1161,7 +1133,7 @@ impl ServerSettingsView {
                         .child(
                             div()
                                 .text_sm()
-                                .font_medium()
+                                .line_height(px(20.))
                                 .flex_shrink_0()
                                 .child(t!("app.server_settings.rbac.transfer_target")),
                         )
@@ -1175,33 +1147,15 @@ impl ServerSettingsView {
                         ),
                 )
                 .child(
-                    h_flex()
+                    div()
                         .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap_4()
                         .pt_4()
                         .border_t_1()
                         .border_color(cx.theme().border)
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_medium()
-                                        .child(t!("app.server_settings.rbac.transfer_submit")),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!("app.server_settings.rbac.transfer_warning")),
-                                ),
-                        )
-                        .child(
+                        .child(setting_item_row(
+                            t!("app.server_settings.rbac.transfer_submit"),
+                            Some(t!("app.server_settings.rbac.transfer_warning").into()),
+                            false,
                             Button::new("owner-transfer-confirm")
                                 .danger()
                                 .flex_shrink_0()
@@ -1216,7 +1170,8 @@ impl ServerSettingsView {
                                         s.transfer_ownership(target, window, cx);
                                     });
                                 })),
-                        ),
+                            cx,
+                        )),
                 ),
         )
     }

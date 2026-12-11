@@ -9,10 +9,12 @@ use crate::model::{
     ServerSnapshot, Visibility,
 };
 use crate::ui::common::{
-    IconLabel, avatar_with_status, context_menu_button, presence_color, presence_label, status_dot,
-    warning_tag,
+    IconLabel, avatar_with_status, context_menu_button, presence_color, presence_label,
+    secondary_tag, status_dot, warning_tag,
 };
-use crate::ui::tokens::{CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, SELF_BAR_HEIGHT, tabular_numerals};
+use crate::ui::tokens::{
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
@@ -20,7 +22,6 @@ use gpui_kit::component::{
     h_flex,
     popover::Popover,
     scroll::ScrollableElement as _,
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -176,9 +177,7 @@ fn render_server_header(
                         .child(snap.server_name.clone()),
                 )
                 .child(div().flex_shrink_0().child(if profile.card.tls {
-                    Tag::secondary()
-                        .small()
-                        .child(t!("app.server_menu.tls_pinned"))
+                    secondary_tag(t!("app.server_menu.tls_pinned"))
                 } else {
                     warning_tag(t!("app.server_menu.plaintext_badge"))
                 })),
@@ -514,13 +513,14 @@ pub fn render_voice_stats_card(
     };
 
     v_flex()
-        .w(px(236.))
+        .w(POPOVER_WIDTH)
         .gap_2()
         .child(
             div()
                 .text_xs()
                 .line_height(px(16.))
-                .font_semibold()
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
                 .pb_2()
                 .border_b_1()
                 .border_color(cx.theme().border)

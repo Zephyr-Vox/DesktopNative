@@ -2,7 +2,7 @@
 
 use crate::app::{AppStore, with_store};
 use crate::model::*;
-use crate::ui::common::{accent_tag, danger_tag, labeled_button, user_avatar};
+use crate::ui::common::{accent_tag, danger_tag, labeled_button, secondary_tag, user_avatar};
 use crate::ui::dialogs::open_rename_member_dialog;
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
@@ -17,7 +17,6 @@ use gpui_kit::component::{
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -226,20 +225,11 @@ impl ServerSettingsView {
                                     .items_center()
                                     .flex_wrap()
                                     .gap_1p5()
-                                    .children(user.roles.iter().map(|role| {
-                                        Tag::secondary()
-                                            .text_xs()
-                                            .px_2()
-                                            .py_0p5()
-                                            .child(role.clone())
-                                    }))
+                                    .children(
+                                        user.roles.iter().map(|role| secondary_tag(role.clone())),
+                                    )
                                     .when(user.banned, |r| {
-                                        r.child(
-                                            danger_tag(t!("app.common.banned"))
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5(),
-                                        )
+                                        r.child(danger_tag(t!("app.common.banned")))
                                     }),
                             )
                             .child(
@@ -471,7 +461,7 @@ impl ServerSettingsView {
                 GroupBox::new().id("invites-create-box").outline().child(
                     v_flex()
                         .w_full()
-                        .gap_4()
+                        .gap_3()
                         .child(
                             h_flex()
                                 .w_full()
@@ -481,7 +471,7 @@ impl ServerSettingsView {
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.role")),
                                 )
@@ -502,10 +492,13 @@ impl ServerSettingsView {
                                 .justify_between()
                                 .items_center()
                                 .gap_4()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.uses")),
                                 )
@@ -517,10 +510,13 @@ impl ServerSettingsView {
                                 .justify_between()
                                 .items_center()
                                 .gap_4()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
                                 .child(
                                     div()
                                         .text_sm()
-                                        .font_medium()
+                                        .line_height(px(20.))
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.expires_in_hours")),
                                 )
@@ -530,7 +526,7 @@ impl ServerSettingsView {
                             h_flex()
                                 .w_full()
                                 .justify_end()
-                                .pt_4()
+                                .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
                                 .child(
@@ -597,12 +593,11 @@ impl ServerSettingsView {
                                             .border_color(cx.theme().border)
                                     })
                                     .child(
-                                        h_flex().w(px(124.)).flex_shrink_0().items_center().child(
-                                            accent_tag(inv.role_key.clone())
-                                                .text_xs()
-                                                .px_2()
-                                                .py_0p5(),
-                                        ),
+                                        h_flex()
+                                            .w(px(124.))
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .child(accent_tag(inv.role_key.clone())),
                                     )
                                     .child(
                                         div()

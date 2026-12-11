@@ -9,7 +9,7 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{Permission, ServerProfile, ServerSnapshot};
-use crate::ui::common::{labeled_button, success_tag, warning_tag};
+use crate::ui::common::{labeled_button, secondary_tag, success_tag, warning_tag};
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
 use crate::ui::server_settings::mutes::MutesTabState;
@@ -30,7 +30,6 @@ use gpui_kit::component::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings, SettingsState,
     },
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
@@ -210,13 +209,7 @@ impl ServerSettingsView {
                         h_flex()
                             .flex_wrap()
                             .gap_1p5()
-                            .children(features.iter().map(|feat| {
-                                Tag::secondary()
-                                    .text_xs()
-                                    .px_2()
-                                    .py_0p5()
-                                    .child(feat.clone())
-                            }))
+                            .children(features.iter().map(|feat| secondary_tag(feat.clone())))
                     }),
                 )
                 .id("overview-features"),
@@ -517,8 +510,8 @@ impl ServerSettingsView {
                                         return div().into_any_element();
                                     };
                                     div()
-                                        .text_xs()
-                                        .font_medium()
+                                        .text_sm()
+                                        .font_semibold()
                                         .font_features(tabular_numerals())
                                         .child(format!(
                                             "{} {}/{} pps · {} {}/{} pps",
@@ -765,11 +758,13 @@ impl Render for ServerSettingsView {
             .bg(cx.theme().background)
             .child(
                 header_bar(cx)
-                    .child(section_heading(format!(
-                        "{} · {}",
-                        t!("app.server_settings.title"),
-                        snap.server_name
-                    )))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(section_heading(t!("app.server_settings.title")))
+                            .child(secondary_tag(snap.server_name.clone())),
+                    )
                     .child(
                         labeled_button(
                             "srv-settings-close",

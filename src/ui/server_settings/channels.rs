@@ -4,14 +4,14 @@
 
 use crate::app::{AppStore, with_store};
 use crate::model::*;
-use crate::ui::common::{IconLabel, labeled_button, warning_tag};
+use crate::ui::common::{IconLabel, labeled_button, secondary_tag, warning_tag};
 use crate::ui::dialogs::{dialog_field, dialog_form, standard_dialog, standard_dialog_footer};
 use crate::ui::select_items::{
     MemberOption, ParentGroupOption, RoleOption, build_member_options_from_summaries,
     build_parent_group_options, build_role_options,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::HEADER_HEIGHT;
+use crate::ui::tokens::{HEADER_HEIGHT, group_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
@@ -27,7 +27,6 @@ use gpui_kit::component::{
     select::{SearchableVec, Select, SelectEvent, SelectState},
     switch::Switch,
     tab::{Tab, TabBar},
-    tag::Tag,
     v_flex, window_paddings,
 };
 use gpui_kit::{
@@ -386,15 +385,10 @@ impl ServerSettingsView {
                     .pr_3()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        h_flex().px_2().pb_2().child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!("app.server_settings.channels.groups_column")),
-                        ),
-                    )
+                    .child(h_flex().px_2().pb_2().child(group_label(
+                        t!("app.server_settings.channels.groups_column"),
+                        cx,
+                    )))
                     .child(
                         v_flex()
                             .flex_1()
@@ -523,15 +517,10 @@ impl ServerSettingsView {
                     .px_3()
                     .border_r_1()
                     .border_color(cx.theme().border)
-                    .child(
-                        h_flex().px_2().pb_2().child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!("app.server_settings.channels.channels_column")),
-                        ),
-                    )
+                    .child(h_flex().px_2().pb_2().child(group_label(
+                        t!("app.server_settings.channels.channels_column"),
+                        cx,
+                    )))
                     .child(
                         v_flex()
                             .flex_1()
@@ -966,14 +955,9 @@ impl ServerSettingsView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Tag::secondary().text_xs().px_2().py_0p5().child(mode_label))
+                            .child(secondary_tag(mode_label))
                             .when(channel.temporary, |row| {
-                                row.child(
-                                    warning_tag(t!("app.common.temporary"))
-                                        .text_xs()
-                                        .px_2()
-                                        .py_0p5(),
-                                )
+                                row.child(warning_tag(t!("app.common.temporary")))
                             }),
                     )
                     .child(setting_field_row(
@@ -1317,8 +1301,8 @@ impl ServerSettingsView {
                                     t!("app.common.remove"),
                                     Size::Small,
                                 )
-                                .ghost()
                                 .danger()
+                                .outline()
                                 .flex_shrink_0()
                                 .on_click(move |_, window, cx| {
                                     with_store(&store, cx, |s, cx| match target {
@@ -1345,7 +1329,6 @@ impl ServerSettingsView {
             .outline()
             .segmented()
             .single()
-            .small()
             .child(
                 Toggle::new("vis-public")
                     .px_3()
@@ -1391,7 +1374,6 @@ impl Render for CreateGroupDialogBody {
                     .outline()
                     .segmented()
                     .single()
-                    .small()
                     .child(
                         Toggle::new("new-grp-vis-pub")
                             .px_3()
@@ -1470,9 +1452,7 @@ impl Render for CreateChannelDialogBody {
                             ChannelMode::Text => t!("app.channel.mode_text"),
                             ChannelMode::Announcement => t!("app.channel.mode_announcement"),
                         };
-                        Radio::new(("new-ch-mode", idx))
-                            .small()
-                            .label(label.to_string())
+                        Radio::new(("new-ch-mode", idx)).label(label.to_string())
                     })),
             ))
             .when(is_voice && self.can_create_temporary, |col| {
@@ -1496,6 +1476,7 @@ impl Render for CreateChannelDialogBody {
                                 .child(
                                     div()
                                         .text_xs()
+                                        .line_height(px(16.))
                                         .text_color(cx.theme().muted_foreground)
                                         .child(t!(
                                             "app.server_settings.channels.temporary_voice_desc"
@@ -1519,7 +1500,6 @@ impl Render for CreateChannelDialogBody {
                     .outline()
                     .segmented()
                     .single()
-                    .small()
                     .child(
                         Toggle::new("new-ch-vis-pub")
                             .px_3()
@@ -1619,7 +1599,7 @@ fn setting_field_row(
         .child(
             div()
                 .text_sm()
-                .font_medium()
+                .line_height(px(20.))
                 .flex_shrink_0()
                 .child(label.into()),
         )

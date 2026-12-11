@@ -7,8 +7,8 @@
 use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::ActivityPrivacy;
-use crate::ui::common::{labeled_button, user_avatar};
-use crate::ui::tokens::{SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading};
+use crate::ui::common::{labeled_button, secondary_tag, setting_dropdown_button, user_avatar};
+use crate::ui::tokens::{SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Size,
@@ -20,12 +20,11 @@ use gpui_kit::component::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings, SettingsState,
     },
-    tag::Tag,
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -178,88 +177,59 @@ impl AccountSettingsView {
                                 let uid = snap.self_state.id;
                                 let size = options.size();
 
-                                // Mirror `SettingItem::new`'s two-column layout without its
-                                // `max_w_3_5` cap so the format/size constraint stays on one line.
-                                h_flex()
-                                    .w_full()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_0p5()
-                                            .child(
-                                                div().text_sm().line_height(px(20.)).child(t!(
-                                                    "app.personal_settings.avatar_label"
-                                                )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .line_height(px(16.))
-                                                    .whitespace_nowrap()
-                                                    .truncate()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(t!(
-                                                        "app.personal_settings.avatar_constraints"
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .flex_shrink_0()
-                                            .items_center()
-                                            .gap_3()
-                                            .child(user_avatar(
-                                                &snap.self_state.nickname,
-                                                Size::Size(px(40.)),
-                                                cx,
-                                            ))
-                                            .child(
-                                                Button::new("profile-upload-avatar")
-                                                    .primary()
+                                setting_item_row(
+                                    t!("app.personal_settings.avatar_label"),
+                                    Some(t!("app.personal_settings.avatar_constraints").into()),
+                                    true,
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(user_avatar(
+                                            &snap.self_state.nickname,
+                                            Size::Size(px(40.)),
+                                            cx,
+                                        ))
+                                        .child(
+                                            Button::new("profile-upload-avatar")
+                                                .primary()
+                                                .with_size(size)
+                                                .label(t!("app.personal_settings.upload_avatar"))
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_self_avatar(
+                                                                Some(format!("{uid}.jpg")),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                        )
+                                        .when(has_avatar, |row| {
+                                            row.child(
+                                                Button::new("profile-delete-avatar")
+                                                    .danger()
+                                                    .outline()
                                                     .with_size(size)
                                                     .label(t!(
-                                                        "app.personal_settings.upload_avatar"
+                                                        "app.personal_settings.delete_avatar"
                                                     ))
                                                     .on_click({
                                                         let store = store.clone();
                                                         move |_, window, cx| {
                                                             with_store(&store, cx, |s, cx| {
-                                                                s.set_self_avatar(
-                                                                    Some(format!("{uid}.jpg")),
-                                                                    window,
-                                                                    cx,
-                                                                );
+                                                                s.set_self_avatar(None, window, cx);
                                                             });
                                                         }
                                                     }),
                                             )
-                                            .when(has_avatar, |row| {
-                                                row.child(
-                                                    Button::new("profile-delete-avatar")
-                                                        .danger()
-                                                        .outline()
-                                                        .with_size(size)
-                                                        .label(t!(
-                                                            "app.personal_settings.delete_avatar"
-                                                        ))
-                                                        .on_click({
-                                                            let store = store.clone();
-                                                            move |_, window, cx| {
-                                                                with_store(&store, cx, |s, cx| {
-                                                                    s.set_self_avatar(
-                                                                        None, window, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }),
-                                                )
-                                            }),
-                                    )
-                                    .into_any_element()
+                                        }),
+                                    cx,
+                                )
+                                .into_any_element()
                             }
                         })
                         .id("account-avatar")
@@ -323,6 +293,9 @@ impl AccountSettingsView {
             ("private".into(), t!("app.presence.privacy_private").into()),
         ];
 
+        let privacy_title: SharedString = t!("app.presence.activity_privacy").into();
+        let privacy_desc: SharedString = t!("app.account_settings.activity_visibility_desc").into();
+
         SettingPage::new(t!("app.account_settings.tab_privacy").to_string())
             .icon(IconName::Lock)
             .default_open(true)
@@ -331,40 +304,47 @@ impl AccountSettingsView {
                 SettingGroup::new()
                     .title(t!("app.account_settings.group_privacy").to_string())
                     .item(
-                        SettingItem::new(
-                            t!("app.presence.activity_privacy").to_string(),
-                            SettingField::dropdown(
-                                privacy_options,
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = privacy_title.clone();
+                            let desc = privacy_desc.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = match store.read(cx).activity_privacy()
                                 {
-                                    let store = store.clone();
-                                    move |cx| match store.read(cx).activity_privacy() {
-                                        ActivityPrivacy::Public => "public".into(),
-                                        ActivityPrivacy::Private => "private".into(),
-                                    }
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        let privacy = if val.as_ref() == "private" {
-                                            ActivityPrivacy::Private
-                                        } else {
-                                            ActivityPrivacy::Public
-                                        };
-                                        with_store(&store, cx, |s, cx| {
-                                            s.set_activity_privacy(privacy, cx);
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value("public"),
-                        )
-                        .description(
-                            t!("app.account_settings.activity_visibility_desc").to_string(),
-                        )
+                                    ActivityPrivacy::Public => "public".into(),
+                                    ActivityPrivacy::Private => "private".into(),
+                                };
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "account-activity-privacy-btn",
+                                        title.clone(),
+                                        privacy_options.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            let privacy = if val.as_ref() == "private" {
+                                                ActivityPrivacy::Private
+                                            } else {
+                                                ActivityPrivacy::Public
+                                            };
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_activity_privacy(privacy, cx);
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
                         .id("account-activity-privacy")
                         .keywords([
                             t!("app.account_settings.tab_privacy").to_string(),
-                            t!("app.presence.activity_privacy").to_string(),
+                            privacy_title.to_string(),
+                            privacy_desc.to_string(),
                             "privacy".to_string(),
                             "activity".to_string(),
                         ]),
@@ -423,20 +403,31 @@ impl AccountSettingsView {
                             "password".to_string(),
                         ]),
                     )
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.change_password").to_string(),
-                            SettingField::render({
-                                let store = store.clone();
-                                move |options, _, _| {
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.change_password").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.password_warning").into();
+                        SettingItem::render({
+                            let store = store.clone();
+                            let old_input = old_password_input.clone();
+                            let new_input = new_password_input.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |options, _, cx| {
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
                                     Button::new("sec-change-password")
                                         .danger()
+                                        .flex_shrink_0()
                                         .with_size(options.size())
                                         .label(t!("app.personal_settings.change_password"))
                                         .on_click({
                                             let store = store.clone();
-                                            let old_input = old_password_input.clone();
-                                            let new_input = new_password_input.clone();
+                                            let old_input = old_input.clone();
+                                            let new_input = new_input.clone();
                                             move |_, window, cx| {
                                                 let old = old_input.read(cx).value();
                                                 let new = new_input.read(cx).value();
@@ -444,17 +435,18 @@ impl AccountSettingsView {
                                                     s.change_self_password(&old, &new, window, cx);
                                                 });
                                             }
-                                        })
-                                }
-                            }),
-                        )
-                        .description(t!("app.personal_settings.password_warning").to_string())
+                                        }),
+                                    cx,
+                                )
+                            }
+                        })
                         .id("account-password-submit")
                         .keywords([
-                            t!("app.personal_settings.change_password").to_string(),
+                            title.to_string(),
+                            desc.to_string(),
                             "password".to_string(),
-                        ]),
-                    ),
+                        ])
+                    }),
             )
             .group(
                 SettingGroup::new()
@@ -525,9 +517,7 @@ impl Render for AccountSettingsView {
                             .items_center()
                             .gap_2()
                             .child(section_heading(t!("app.account_settings.title")))
-                            .when_some(server_name, |row, name| {
-                                row.child(Tag::secondary().text_xs().px_2().py_0p5().child(name))
-                            }),
+                            .when_some(server_name, |row, name| row.child(secondary_tag(name))),
                     )
                     .child(
                         labeled_button(
