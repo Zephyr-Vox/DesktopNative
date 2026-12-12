@@ -7,7 +7,7 @@ use crate::ui::common::{
     secondary_tag, warning_tag,
 };
 use crate::ui::dialogs::{
-    dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
+    dialog_field, dialog_form, open_confirm_dialog, standard_dialog, standard_dialog_footer_loading,
 };
 use crate::ui::select_items::{
     MemberOption, RoleOption, ScopeOption, build_member_options_from_details,
@@ -586,10 +586,36 @@ impl ServerSettingsView {
                                                     .on_click({
                                                         let store = store.clone();
                                                         let key = key.clone();
+                                                        let role_label =
+                                                            format!("{} ({})", display_name, key);
                                                         move |_, window, cx| {
-                                                            with_store(&store, cx, |s, cx| {
-                                                                s.delete_role(&key, window, cx);
-                                                            });
+                                                            let store_confirm = store.clone();
+                                                            let key_confirm = key.clone();
+                                                            open_confirm_dialog(
+                                                                store.clone(),
+                                                                PendingOp::RoleMutate(key.clone()),
+                                                                "confirm-del-role",
+                                                                t!("app.confirm.delete_role_title"),
+                                                                Some(role_label.clone().into()),
+                                                                t!("app.confirm.delete_role_desc"),
+                                                                t!("app.common.delete"),
+                                                                move |window, cx| {
+                                                                    with_store(
+                                                                        &store_confirm,
+                                                                        cx,
+                                                                        |s, cx| {
+                                                                            s.delete_role(
+                                                                                &key_confirm,
+                                                                                true,
+                                                                                window,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                },
+                                                                window,
+                                                                cx,
+                                                            );
                                                         }
                                                     }),
                                             )
@@ -1326,14 +1352,38 @@ impl ServerSettingsView {
                                     .loading(transferring)
                                     .disabled(self.rbac.transfer_target_id.is_none())
                                     .label(t!("app.server_settings.rbac.transfer_submit"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let Some(target) = this.rbac.transfer_target_id else {
-                                            return;
-                                        };
-                                        let store = this.store.clone();
-                                        with_store(&store, cx, |s, cx| {
-                                            s.transfer_ownership(target, window, cx);
-                                        });
+                                    .on_click(cx.listener({
+                                        let target_label =
+                                            self.rbac.transfer_target_id.and_then(|uid| {
+                                                users.iter().find(|u| u.id == uid).map(|u| {
+                                                    format!("{} (@{})", u.nickname, u.username)
+                                                })
+                                            });
+                                        move |this, _, window, cx| {
+                                            let Some(target) = this.rbac.transfer_target_id else {
+                                                return;
+                                            };
+                                            let store = this.store.clone();
+                                            let store_confirm = store.clone();
+                                            open_confirm_dialog(
+                                                store,
+                                                PendingOp::TransferOwnership,
+                                                "confirm-transfer-owner",
+                                                t!("app.confirm.transfer_ownership_title"),
+                                                target_label.clone().map(SharedString::from),
+                                                t!("app.confirm.transfer_ownership_desc"),
+                                                t!("app.server_settings.rbac.transfer_submit"),
+                                                move |window, cx| {
+                                                    with_store(&store_confirm, cx, |s, cx| {
+                                                        s.transfer_ownership(
+                                                            target, true, window, cx,
+                                                        );
+                                                    });
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        }
                                     })),
                                 cx,
                             )),

@@ -6,7 +6,7 @@ use crate::ui::common::{
     accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
     secondary_tag, user_avatar,
 };
-use crate::ui::dialogs::open_rename_member_dialog;
+use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::{modal_heading, tabular_numerals};
@@ -322,6 +322,8 @@ impl ServerSettingsView {
                                     })
                                     .when(can_update && !destructive_protected, |row| {
                                         let banned = user.banned;
+                                        let member_label =
+                                            format!("{} (@{})", user.nickname, user.username);
                                         row.child(
                                             Button::new(("usr-ban", uid.raw() as u64))
                                                 .map(|b| {
@@ -342,16 +344,45 @@ impl ServerSettingsView {
                                                 .on_click({
                                                     let store = store.clone();
                                                     move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.admin_set_banned(
-                                                                uid, !banned, window, cx,
+                                                        if banned {
+                                                            with_store(&store, cx, |s, cx| {
+                                                                s.admin_set_banned(
+                                                                    uid, false, false, window, cx,
+                                                                );
+                                                            });
+                                                        } else {
+                                                            let store_confirm = store.clone();
+                                                            open_confirm_dialog(
+                                                                store.clone(),
+                                                                PendingOp::MemberAction(uid),
+                                                                "confirm-ban-member",
+                                                                t!("app.confirm.ban_member_title"),
+                                                                Some(member_label.clone().into()),
+                                                                t!("app.confirm.ban_member_desc"),
+                                                                t!("app.server_settings.members.ban"),
+                                                                move |window, cx| {
+                                                                    with_store(
+                                                                        &store_confirm,
+                                                                        cx,
+                                                                        |s, cx| {
+                                                                            s.admin_set_banned(
+                                                                                uid, true, true,
+                                                                                window, cx,
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                },
+                                                                window,
+                                                                cx,
                                                             );
-                                                        });
+                                                        }
                                                     }
                                                 }),
                                         )
                                     })
                                     .when(can_delete && !destructive_protected, |row| {
+                                        let member_label =
+                                            format!("{} (@{})", user.nickname, user.username);
                                         row.child(
                                             Button::new(("usr-del", uid.raw() as u64))
                                                 .danger()
@@ -362,9 +393,31 @@ impl ServerSettingsView {
                                                 .on_click({
                                                     let store = store.clone();
                                                     move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.admin_delete_user(uid, window, cx);
-                                                        });
+                                                        let store_confirm = store.clone();
+                                                        open_confirm_dialog(
+                                                            store.clone(),
+                                                            PendingOp::MemberAction(uid),
+                                                            "confirm-del-member",
+                                                            t!("app.confirm.delete_member_title"),
+                                                            Some(member_label.clone().into()),
+                                                            t!("app.confirm.delete_member_desc"),
+                                                            t!(
+                                                                "app.server_settings.members.delete_account"
+                                                            ),
+                                                            move |window, cx| {
+                                                                with_store(
+                                                                    &store_confirm,
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.admin_delete_user(
+                                                                            uid, true, window, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        );
                                                     }
                                                 }),
                                         )

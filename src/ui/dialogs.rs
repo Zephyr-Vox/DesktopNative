@@ -8,6 +8,7 @@ use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::field_label;
 use gpui_kit::component::{
     Disableable as _, WindowExt as _,
+    alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{Dialog, DialogDescription, DialogFooter},
     input::{Input, InputState},
@@ -116,6 +117,54 @@ pub fn standard_dialog_footer(
         false,
         on_confirm,
     )
+}
+
+/// Opens a standardized destructive confirmation dialog backed by `pending_op` loading feedback.
+///
+/// Renders the target identifier (when supplied) as the dialog subtitle, places the consequence
+/// notice inside a warning alert, and binds the `Danger` confirmation button to `pending_op`
+/// so callers close the dialog only after the asynchronous operation succeeds.
+#[allow(clippy::too_many_arguments)]
+pub fn open_confirm_dialog(
+    store: Entity<AppStore>,
+    pending_op: PendingOp,
+    id_prefix: &'static str,
+    title: impl Into<SharedString>,
+    target_label: Option<SharedString>,
+    warning_message: impl Into<SharedString>,
+    confirm_label: impl Into<SharedString>,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let title: SharedString = title.into();
+    let warning_message: SharedString = warning_message.into();
+    let confirm_label: SharedString = confirm_label.into();
+    let on_confirm = std::rc::Rc::new(on_confirm);
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store.read(cx).is_pending(&pending_op);
+        let cancel_id = (id_prefix, 0_u64);
+        let confirm_id = (id_prefix, 1_u64);
+        let alert_id = (id_prefix, 2_u64);
+        let on_confirm_click = on_confirm.clone();
+        standard_dialog(
+            dialog,
+            title.clone(),
+            target_label.clone(),
+            Alert::warning(alert_id, warning_message.clone()),
+        )
+        .footer(standard_dialog_footer_loading(
+            cancel_id,
+            confirm_id,
+            confirm_label.clone(),
+            ButtonVariant::Danger,
+            loading,
+            move |window, cx| {
+                on_confirm_click(window, cx);
+            },
+        ))
+    });
 }
 
 /// Opens the standardized modal dialog to rename a server member's display nickname.

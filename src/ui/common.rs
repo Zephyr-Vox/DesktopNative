@@ -6,7 +6,8 @@ use crate::model::{
     DesktopAudioSourceKind, Permission, PresenceStatus, ScopeRef, ServerSnapshot, SnowflakeId,
 };
 use crate::ui::dialogs::{
-    open_assign_role_dialog, open_member_mute_dialog, open_rename_member_dialog,
+    open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
+    open_rename_member_dialog,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, POPOVER_WIDTH, SELF_BAR_HEIGHT,
@@ -828,6 +829,7 @@ pub fn render_member_context_menu(
     let nick_for_rename = nick.clone();
     let nick_for_role = nick.clone();
     let nick_for_mute = nick.clone();
+    let nick_for_ban = nick.clone();
 
     let store_out = store.clone();
     let store_jump = store.clone();
@@ -1113,13 +1115,38 @@ pub fn render_member_context_menu(
                                             move |_, window, cx| {
                                                 with_store(&store_ban, cx, |s, cx| {
                                                     s.close_member_menu(cx);
-                                                    s.admin_set_banned(
-                                                        uid,
-                                                        !target_is_banned,
+                                                });
+                                                if target_is_banned {
+                                                    with_store(&store_ban, cx, |s, cx| {
+                                                        s.admin_set_banned(
+                                                            uid, false, false, window, cx,
+                                                        );
+                                                    });
+                                                } else {
+                                                    let store_confirm = store_ban.clone();
+                                                    open_confirm_dialog(
+                                                        store_ban.clone(),
+                                                        PendingOp::MemberAction(uid),
+                                                        "ctx-confirm-ban",
+                                                        t!("app.confirm.ban_member_title"),
+                                                        Some(nick_for_ban.clone().into()),
+                                                        t!("app.confirm.ban_member_desc"),
+                                                        t!("app.server_settings.members.ban"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.admin_set_banned(
+                                                                        uid, true, true, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
                                                         window,
                                                         cx,
                                                     );
-                                                });
+                                                }
                                             },
                                         ),
                                     )

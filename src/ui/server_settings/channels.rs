@@ -9,7 +9,7 @@ use crate::ui::common::{
     warning_tag,
 };
 use crate::ui::dialogs::{
-    dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
+    dialog_field, dialog_form, open_confirm_dialog, standard_dialog, standard_dialog_footer_loading,
 };
 use crate::ui::select_items::{
     MemberOption, ParentGroupOption, RoleOption, build_member_options_from_summaries,
@@ -440,10 +440,33 @@ impl ServerSettingsView {
                                             })
                                             .on_click({
                                                 let store = store.clone();
+                                                let group_name = group.name.clone();
                                                 move |_, window, cx| {
-                                                    with_store(&store, cx, |s, cx| {
-                                                        s.delete_group(gid, &etag, window, cx);
-                                                    });
+                                                    let store_confirm = store.clone();
+                                                    let etag = etag.clone();
+                                                    open_confirm_dialog(
+                                                        store.clone(),
+                                                        PendingOp::GroupMutate(gid),
+                                                        "confirm-del-group",
+                                                        t!("app.confirm.delete_group_title"),
+                                                        Some(group_name.clone().into()),
+                                                        t!("app.confirm.delete_group_desc"),
+                                                        t!("app.common.delete"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.delete_group(
+                                                                        gid, &etag, true, window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }
                                             })
                                             .into_any_element(),
@@ -584,10 +607,33 @@ impl ServerSettingsView {
                                             })
                                             .on_click({
                                                 let store = store.clone();
+                                                let ch_name = ch.name.clone();
                                                 move |_, window, cx| {
-                                                    with_store(&store, cx, |s, cx| {
-                                                        s.delete_channel(cid, &etag, window, cx);
-                                                    });
+                                                    let store_confirm = store.clone();
+                                                    let etag = etag.clone();
+                                                    open_confirm_dialog(
+                                                        store.clone(),
+                                                        PendingOp::ChannelMutate(cid),
+                                                        "confirm-del-channel",
+                                                        t!("app.confirm.delete_channel_title"),
+                                                        Some(ch_name.clone().into()),
+                                                        t!("app.confirm.delete_channel_desc"),
+                                                        t!("app.common.delete"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.delete_channel(
+                                                                        cid, &etag, true, window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }
                                             })
                                             .into_any_element(),

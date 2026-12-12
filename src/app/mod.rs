@@ -1655,11 +1655,12 @@ impl AppStore {
         });
     }
 
-    /// Executes a group delete command (`If-Match` ETag scoped).
+    /// Executes a group delete command (`If-Match` ETag scoped), optionally closing the active dialog.
     pub fn delete_group(
         &mut self,
         group_id: SnowflakeId,
         if_match: &str,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1674,6 +1675,9 @@ impl AppStore {
                 Ok(()) => {
                     this.sync_from_backend();
                     this.refresh_loaded_admin_cache_sync();
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
                 }
                 Err(err) => this.handle_error(err, window, cx),
             },
@@ -1835,11 +1839,12 @@ impl AppStore {
         });
     }
 
-    /// Executes a channel delete command (`If-Match` ETag scoped).
+    /// Executes a channel delete command (`If-Match` ETag scoped), optionally closing the active dialog.
     pub fn delete_channel(
         &mut self,
         channel_id: SnowflakeId,
         if_match: &str,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1856,6 +1861,9 @@ impl AppStore {
                 Ok(()) => {
                     this.sync_from_backend();
                     this.refresh_loaded_admin_cache_sync();
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
                 }
                 Err(err) => this.handle_error(err, window, cx),
             },
@@ -2101,11 +2109,12 @@ impl AppStore {
         );
     }
 
-    /// Bans or unbans a user via admin action.
+    /// Bans or unbans a user via admin action, optionally closing the active dialog on success.
     pub fn admin_set_banned(
         &mut self,
         user_id: SnowflakeId,
         ban: bool,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2124,6 +2133,9 @@ impl AppStore {
                     Ok(()) => {
                         this.sync_from_backend();
                         this.refresh_loaded_admin_cache_sync();
+                        if close_dialog {
+                            window.close_dialog(cx);
+                        }
                     }
                     Err(err) => this.handle_error(err, window, cx),
                 }
@@ -2131,10 +2143,11 @@ impl AppStore {
         );
     }
 
-    /// Hard-deletes a user via admin action.
+    /// Hard-deletes a user via admin action, optionally closing the active dialog on success.
     pub fn admin_delete_user(
         &mut self,
         user_id: SnowflakeId,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2147,6 +2160,9 @@ impl AppStore {
                 Ok(()) => {
                     this.sync_from_backend();
                     this.refresh_loaded_admin_cache_sync();
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
                 }
                 Err(err) => this.handle_error(err, window, cx),
             },
@@ -2309,8 +2325,14 @@ impl AppStore {
         );
     }
 
-    /// Deletes a custom RBAC role.
-    pub fn delete_role(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Deletes a custom RBAC role, optionally closing the active confirmation dialog on success.
+    pub fn delete_role(
+        &mut self,
+        key: &str,
+        close_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let server_id = self.active_server_id.clone();
         let key = key.to_string();
         self.run_delayed_op(
@@ -2321,6 +2343,9 @@ impl AppStore {
                 Ok(()) => {
                     this.sync_from_backend();
                     this.refresh_loaded_admin_cache_sync();
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
                 }
                 Err(err) => this.handle_error(err, window, cx),
             },
@@ -2530,10 +2555,11 @@ impl AppStore {
         );
     }
 
-    /// Transfers server ownership to `target_user_id`.
+    /// Transfers server ownership to `target_user_id`, optionally closing the active dialog on success.
     pub fn transfer_ownership(
         &mut self,
         target_user_id: SnowflakeId,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2550,6 +2576,9 @@ impl AppStore {
                     this.active_overlay = ActiveOverlay::None;
                     this.admin_cache.clear();
                     this.sync_from_backend();
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
                 }
                 Err(err) => this.handle_error(err, window, cx),
             },
