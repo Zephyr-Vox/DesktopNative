@@ -76,21 +76,6 @@ pub enum RuntimeEvent {
         /// Current simulation flags.
         state: DebugSimulationState,
     },
-    /// Platform system tray interaction forwarded into the UI shell.
-    TrayAction(TrayRuntimeAction),
-}
-
-/// Actions emitted by a native system tray runtime into the UI shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayRuntimeAction {
-    /// Restore or reopen the main desktop window.
-    RestoreWindow,
-    /// Toggle local microphone mute from the tray menu.
-    ToggleMute,
-    /// Toggle local speaker deafen from the tray menu.
-    ToggleDeafen,
-    /// Explicitly quit the application from the tray menu.
-    QuitApplication,
 }
 
 /// Low-latency, fire-and-forget local audio commands dispatched from UI Shell to Runtime/AudioKit.

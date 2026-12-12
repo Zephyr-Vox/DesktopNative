@@ -14,24 +14,13 @@ pub mod i18n;
 pub mod platform;
 pub mod ui;
 
-use crate::app::AppStore;
 use crate::fonts::{apply_global_font, load_embedded_fonts};
 use crate::i18n::{AppLocale, set_app_locale};
-use crate::platform::PlatformWindowHost;
-use crate::ui::dialogs::handle_window_close_request;
-use crate::ui::tokens::{
-    WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
-};
-use crate::ui::{RootView, bind_keys};
+use crate::platform::DesktopSession;
+use crate::ui::bind_keys;
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
 use client_platform::PlatformBundle;
-use gpui_kit::component::{Theme, ThemeMode, TitleBar};
-use gpui_kit::{
-    App, AppContext as _, Bounds, Entity, QuitMode, Size, TaskExt as _, WindowBounds,
-    WindowDecorations, WindowOptions,
-};
-use std::rc::Rc;
-use std::sync::Arc;
+use gpui_kit::component::{Theme, ThemeMode};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -65,27 +54,12 @@ fn main() {
             set_app_locale(initial_locale);
             bind_keys(cx);
 
-            // Keep the process alive when windows close explicitly so native system tray backends
-            // can destroy and reopen the UI window while voice and WebSocket state stay resident.
-            cx.set_quit_mode(QuitMode::Explicit);
-
-            // Resolve OS platform capabilities and spawn the compile-time/CLI selected runtime.
-            let platform = PlatformBundle::for_current_os();
-            let tray = Arc::clone(&platform.tray);
-            let (runtime, channels) = spawn_active_runtime(platform);
-
-            // Create the central app-scoped store so its lifecycle outlives any individual window.
-            let store = cx.new(|cx| {
-                AppStore::new(
-                    runtime,
-                    channels,
-                    Rc::new(PlatformWindowHost::new(tray)),
-                    initial_locale,
-                    cx,
-                )
-            });
-
-            open_main_window(store, cx);
+            DesktopSession::launch(
+                PlatformBundle::for_current_os(),
+                initial_locale,
+                spawn_active_runtime,
+                cx,
+            );
         });
 }
 
@@ -139,34 +113,6 @@ fn mock_mode_requested() -> bool {
         let lower = val.trim().to_ascii_lowercase();
         matches!(lower.as_str(), "1" | "true" | "yes" | "on")
     })
-}
-
-// Opens (or reopens after a future tray hide) the main desktop window bound to `store` and
-// registers the cross-platform close interception hook.
-fn open_main_window(store: Entity<AppStore>, cx: &mut App) {
-    let bounds = Bounds::centered(
-        None,
-        Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
-        cx,
-    );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
-        window_decorations: Some(WindowDecorations::Client),
-        app_id: Some("com.zephyrvox.client".to_string()),
-        ..TitleBar::window_options()
-    };
-
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("ZephyrVox");
-        let close_store = store.clone();
-        window.on_window_should_close(cx, move |window, cx| {
-            handle_window_close_request(&close_store, window, cx);
-            false
-        });
-        cx.new(|cx| RootView::new(store, window, cx))
-    })
-    .detach_and_log_err(cx);
 }
 
 // Selects initial UI locale based on standard POSIX locale environment variables.

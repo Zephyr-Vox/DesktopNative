@@ -2,7 +2,10 @@
 //! member-moderation modal openers (Rename, Assign Role, Server Mute).
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::ui::components::{render_server_card_preview, searchable_select, stacked_field};
+use crate::platform::TraySupport;
+use crate::ui::components::{
+    close_hide_action_label, render_server_card_preview, searchable_select, stacked_field,
+};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
@@ -692,6 +695,7 @@ pub fn open_member_mute_dialog(
 struct CloseWindowDialogBody {
     action: CloseWindowAction,
     remember: bool,
+    tray_support: TraySupport,
 }
 
 impl CloseWindowDialogBody {
@@ -756,7 +760,7 @@ impl Render for CloseWindowDialogBody {
                 "close-opt-hide-tray",
                 "close-opt-hide-tray-radio",
                 CloseWindowAction::HideToTray,
-                t!("app.close_dialog.hide_to_tray").into(),
+                close_hide_action_label(self.tray_support),
                 false,
                 cx,
             ))
@@ -781,6 +785,7 @@ fn apply_close_window_action(
     cx: &mut App,
 ) {
     with_store(store, cx, |s, cx| {
+        s.set_close_dialog_open(false, cx);
         s.record_close_choice(action, remember, cx);
     });
     let host = store.read(cx).window_host();
@@ -789,7 +794,7 @@ fn apply_close_window_action(
             host.hide_to_tray(window, cx);
         }
         CloseWindowAction::Quit => {
-            host.quit_application(window, cx);
+            host.quit_application(cx);
         }
     }
 }
@@ -818,12 +823,16 @@ pub fn open_close_confirm_dialog(store: &Entity<AppStore>, window: &mut Window, 
         return;
     }
 
-    let initial_action = store.read(cx).last_close_action();
+    let (initial_action, tray_support) = {
+        let state = store.read(cx);
+        (state.last_close_action(), state.tray_support())
+    };
     with_store(store, cx, |s, cx| s.set_close_dialog_open(true, cx));
 
     let body = cx.new(|_| CloseWindowDialogBody {
         action: initial_action,
         remember: false,
+        tray_support,
     });
     let store = store.clone();
     let title: SharedString = t!("app.close_dialog.title").into();

@@ -2,7 +2,9 @@
 
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::ui::components::{audio_device_label, labeled_button, setting_dropdown_button};
+use crate::ui::components::{
+    audio_device_label, close_hide_action_label, labeled_button, setting_dropdown_button,
+};
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
@@ -545,9 +547,10 @@ impl AppSettingsView {
     }
 
     // Builds the Appearance, Language (`en` / `zh-CN`), and Shortcuts `SettingPage`.
-    fn build_appearance_page(&self) -> SettingPage {
+    fn build_appearance_page(&self, cx: &Context<Self>) -> SettingPage {
         let store = self.store.clone();
         let defaults = LocalAudioSettings::default();
+        let tray_support = self.store.read(cx).tray_support();
 
         let theme_options = vec![
             (
@@ -577,7 +580,7 @@ impl AppSettingsView {
             ),
             (
                 SharedString::from(CloseWindowBehavior::HideToTray.as_str()),
-                SharedString::from(t!("app.close_dialog.hide_to_tray").to_string()),
+                close_hide_action_label(tray_support),
             ),
             (
                 SharedString::from(CloseWindowBehavior::Quit.as_str()),
@@ -780,7 +783,7 @@ impl Render for AppSettingsView {
             .section(
                 SettingSection::new(t!("app.personal_settings.section_client").to_string())
                     .page(self.build_audio_page(cx))
-                    .page(self.build_appearance_page()),
+                    .page(self.build_appearance_page(cx)),
             );
 
         v_flex()

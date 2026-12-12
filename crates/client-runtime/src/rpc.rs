@@ -263,13 +263,6 @@ impl ClientRuntime for SdkRuntime {
     fn send_audio_command(&self, command: LocalAudioCommand) {
         match command {
             LocalAudioCommand::UpdateAudioSettings(settings) => {
-                let _ = self.shared.platform.hotkeys.update_bindings(
-                    &client_platform::HotkeyBindings {
-                        ptt: settings.ptt_hotkey.clone(),
-                        mute: settings.mute_hotkey.clone(),
-                        deafen: settings.deafen_hotkey.clone(),
-                    },
-                );
                 self.shared.audio.apply_settings(settings);
             }
             LocalAudioCommand::UpdateUserAudio { user_id, audio } => {

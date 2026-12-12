@@ -90,5 +90,14 @@ app:
   close_dialog:
     title: "When Closing Window"
     hide_to_tray: "Minimize to System Tray"
+    minimize_to_taskbar: "Minimize to Taskbar"
     quit_app: "Quit ZephyrVox"
     dont_ask_again: "Don't ask again"
+  tray:
+    open_window: "Open ZephyrVox"
+    mute_mic: "Mute Microphone"
+    deafen_speaker: "Mute Speaker"
+    quit: "Quit ZephyrVox"
+    in_voice: "In Voice"
+    muted: "Muted"
+    deafened: "Deafened"

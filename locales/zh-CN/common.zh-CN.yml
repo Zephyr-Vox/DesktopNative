@@ -90,5 +90,14 @@ app:
   close_dialog:
     title: "关闭窗口后"
     hide_to_tray: "隐藏到任务栏托盘"
+    minimize_to_taskbar: "最小化到任务栏"
     quit_app: "退出主程序"
     dont_ask_again: "不再显示"
+  tray:
+    open_window: "打开 ZephyrVox"
+    mute_mic: "关闭麦克风"
+    deafen_speaker: "关闭扬声器"
+    quit: "退出 ZephyrVox"
+    in_voice: "语音中"
+    muted: "已闭麦"
+    deafened: "已闭耳"

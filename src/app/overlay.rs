@@ -32,6 +32,7 @@ impl AppStore {
 
         self.runtime.set_active_server(&server_id);
         self.debug_state = self.runtime.debug().and_then(|d| d.debug_state(&server_id));
+        self.sync_tray_voice_state();
         cx.notify();
     }
 
@@ -315,6 +316,7 @@ impl AppStore {
     pub fn set_locale(&mut self, locale: AppLocale, cx: &mut Context<Self>) {
         self.locale = locale;
         set_app_locale(locale);
+        self.sync_tray_voice_state();
         cx.refresh_windows();
         cx.notify();
     }

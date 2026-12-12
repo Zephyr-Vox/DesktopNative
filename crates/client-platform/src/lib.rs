@@ -40,7 +40,7 @@ pub use secrets::{FileSecretStore, MemorySecretStore, SecretStore, StoredTokenPa
 pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,
 };
-pub use tray::{NoopSystemTray, SystemTray, TrayState};
+pub use tray::{NoopSystemTray, SystemTray, TrayAction, TrayLabels, TrayState};
 
 use std::path::Path;
 use std::sync::Arc;
@@ -158,7 +158,12 @@ impl PlatformBundle {
     /// Shuts down all background platform listeners cleanly on process exit.
     pub fn shutdown_all(&self) {
         self.tray.shutdown();
-        self.hotkeys.shutdown();
+        self.shutdown_runtime_listeners();
+    }
+
+    /// Shuts down backend runtime listeners owned by [`ClientRuntime`] implementations,
+    /// leaving desktop-shell services (`SystemTray` and `GlobalHotkeyService`) to the window host.
+    pub fn shutdown_runtime_listeners(&self) {
         self.desktop_capture.shutdown();
         self.activity.shutdown();
         self.power.shutdown();

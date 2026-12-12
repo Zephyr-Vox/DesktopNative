@@ -22,6 +22,7 @@ impl AppStore {
                 this.active_server_id = profile.id;
                 this.active_overlay = ActiveOverlay::None;
                 this.admin_cache.clear();
+                this.sync_tray_voice_state();
             },
         );
     }
@@ -113,6 +114,7 @@ impl AppStore {
                     this.precondition_conflict = false;
                     this.created_invite_reveal = None;
                     this.admin_cache.clear();
+                    this.sync_tray_voice_state();
                 }
                 if close_dialog {
                     window.close_dialog(cx);

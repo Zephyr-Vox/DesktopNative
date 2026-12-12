@@ -17,10 +17,9 @@ use crate::persistence::load_registry;
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
 use client_core::model::{ServerConnectionState, VoiceStats};
 use client_core::runtime::{
-    RuntimeChannels, RuntimeEvent, RuntimeHandle, TrayRuntimeAction, VoiceTelemetry, event_channel,
-    watch_channel,
+    RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
 };
-use client_platform::{HotkeyEvent, PlatformBundle, PowerNetworkEvent};
+use client_platform::{PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
@@ -216,8 +215,9 @@ impl SdkRuntime {
 
 impl Drop for SdkRuntime {
     fn drop(&mut self) {
-        // Tear down platform listeners, audio engine, and active SDK clients without blocking UI exit.
-        self.shared.platform.shutdown_all();
+        // Tear down runtime-owned platform listeners, audio engine, and active SDK clients
+        // without disturbing desktop-shell services (like `SystemTray`) managed by the host.
+        self.shared.platform.shutdown_runtime_listeners();
         self.shared.audio.shutdown();
 
         let slots = self.shared.all_slots();
@@ -257,27 +257,7 @@ impl Drop for SdkRuntime {
 /// Each no-op capability drops its [`client_core::runtime::EventSender`] immediately upon `start`,
 /// causing the corresponding lightweight forwarding task to exit cleanly with zero idle overhead.
 fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
-    // 1. System tray actions -> GPUI shell.
-    {
-        let (tx, mut rx) = event_channel();
-        match shared.platform.tray.start(tx) {
-            Ok(()) => {
-                let event_tx = shared.event_tx.clone();
-                shared.tokio.spawn(async move {
-                    while let Some(action) = rx.recv().await {
-                        event_tx.send(RuntimeEvent::TrayAction(action));
-                    }
-                });
-            }
-            Err(err) => tracing::debug!(
-                target: "client_runtime::platform",
-                %err,
-                "system tray listener inactive"
-            ),
-        }
-    }
-
-    // 2. Desktop audio window enumeration -> GPUI shell.
+    // 1. Desktop audio window enumeration -> GPUI shell.
     {
         let (tx, mut rx) = event_channel();
         match shared.platform.desktop_capture.start_watcher(tx) {
@@ -360,43 +340,6 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                 target: "client_runtime::platform",
                 %err,
                 "activity detector inactive"
-            ),
-        }
-    }
-
-    // 5. Global hotkey hook -> local voice mute/deafen actions & future PTT audio gating.
-    {
-        let (tx, mut rx) = event_channel();
-        match shared.platform.hotkeys.start(tx) {
-            Ok(()) => {
-                let event_tx = shared.event_tx.clone();
-                shared.tokio.spawn(async move {
-                    while let Some(event) = rx.recv().await {
-                        match event {
-                            HotkeyEvent::ToggleMute => {
-                                event_tx
-                                    .send(RuntimeEvent::TrayAction(TrayRuntimeAction::ToggleMute));
-                            }
-                            HotkeyEvent::ToggleDeafen => {
-                                event_tx.send(RuntimeEvent::TrayAction(
-                                    TrayRuntimeAction::ToggleDeafen,
-                                ));
-                            }
-                            HotkeyEvent::PushToTalkPressed | HotkeyEvent::PushToTalkReleased => {
-                                tracing::trace!(
-                                    target: "client_runtime::platform",
-                                    ?event,
-                                    "PTT hotkey edge received"
-                                );
-                            }
-                        }
-                    }
-                });
-            }
-            Err(err) => tracing::debug!(
-                target: "client_runtime::platform",
-                %err,
-                "global hotkey service inactive"
             ),
         }
     }

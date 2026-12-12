@@ -1,12 +1,22 @@
 //! Localized display labels and semantic icons for audio devices, capture sources,
 //! client-detected activities, and server metadata capabilities.
 
+use crate::platform::TraySupport;
 use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
 use rust_i18n::t;
+
+/// Returns the localized option label for the non-quit window close action (`HideToTray`),
+/// adapting automatically when the active session uses taskbar-minimization fallback.
+pub fn close_hide_action_label(tray_support: TraySupport) -> SharedString {
+    match tray_support {
+        TraySupport::NativeTray => t!("app.close_dialog.hide_to_tray").into(),
+        TraySupport::MinimizeFallback => t!("app.close_dialog.minimize_to_taskbar").into(),
+    }
+}
 
 /// Returns the localized display label for an enumerated audio input or output device.
 pub fn audio_device_label(device: &AudioDeviceEntry) -> SharedString {

@@ -1,11 +1,28 @@
 //! Desktop platform host boundary for window lifecycle and system tray integration.
 //!
-//! Bridges GPUI window operations (`remove_window`, `minimize_window`, `App::quit`) with the
-//! OS-agnostic [`client_platform::SystemTray`] capability so the UI shell and
-//! [`crate::app::AppStore`] remain decoupled from native OS tray crates.
+//! Bridges GPUI window operations (`open_window`, `activate_window`, `remove_window`,
+//! `minimize_window`, `App::quit`) with the OS-agnostic [`client_platform::SystemTray`] capability
+//! so [`crate::app::AppStore`] and the UI shell remain decoupled from native OS tray crates.
 
-use client_platform::{SystemTray, TrayState};
-use gpui_kit::{App, Window};
+use crate::app::AppStore;
+use crate::i18n::AppLocale;
+use crate::ui::RootView;
+use crate::ui::dialogs::handle_window_close_request;
+use crate::ui::tokens::{
+    WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+};
+use client_core::runtime::{EventReceiver, RuntimeChannels, RuntimeHandle, event_channel};
+use client_platform::{
+    GlobalHotkeyService, HotkeyBindings, HotkeyEvent, PlatformBundle, SystemTray, TrayAction,
+    TrayState,
+};
+use gpui_kit::component::TitleBar;
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, QuitMode, Size, Task,
+    Window, WindowBounds, WindowDecorations, WindowOptions,
+};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Reports whether a real OS system tray icon is registered to restore a hidden window.
@@ -32,71 +49,460 @@ pub trait DesktopWindowHost: 'static {
     /// Returns the active tray capability level.
     fn tray_support(&self) -> TraySupport;
 
+    /// Opens the main desktop window if none is open, or activates and focuses the existing one.
+    fn open_or_restore_main_window(&self, store: &Entity<AppStore>, cx: &mut App);
+
     /// Hides the main window into the background tray (or minimizes it when no tray is attached).
     fn hide_to_tray(&self, window: &mut Window, cx: &mut App) -> HideToTrayOutcome;
 
-    /// Explicitly terminates the application process, bypassing window close confirmation.
-    fn quit_application(&self, window: &mut Window, cx: &mut App);
+    /// Explicitly terminates the application process after tearing down any native tray icon.
+    fn quit_application(&self, cx: &mut App);
 
-    /// Synchronizes tray tooltip/menu state with local voice status when a native tray is active.
-    fn sync_tray_state(&self, _in_voice: bool, _muted: bool, _deafened: bool) {}
+    /// Synchronizes tray tooltip, status badge, and menu checkmarks with `state`.
+    fn sync_tray_state(&self, _state: &TrayState) {}
+
+    /// Synchronizes configured global PTT, mute, and deafen bindings with the host service.
+    fn sync_hotkey_bindings(&self, _bindings: &HotkeyBindings) {}
 }
 
-/// Production [`DesktopWindowHost`] backed by [`client_platform::SystemTray`].
+/// Resident desktop application session keeping [`AppStore`] alive across hide-to-tray
+/// transitions under `QuitMode::Explicit` and converging desktop bridge shutdown on app quit.
+pub struct DesktopSession {
+    store: Entity<AppStore>,
+    host: Rc<PlatformWindowHost>,
+}
+
+impl Global for DesktopSession {}
+
+impl DesktopSession {
+    /// Launches the resident desktop session: configures `QuitMode::Explicit`, constructs the
+    /// platform window host and active runtime, anchors [`AppStore`] in GPUI globals, starts
+    /// native tray and global hotkey bridges, opens the initial window, and binds exit cleanup.
+    pub fn launch(
+        platform: PlatformBundle,
+        initial_locale: AppLocale,
+        spawn_runtime: impl FnOnce(PlatformBundle) -> (RuntimeHandle, RuntimeChannels),
+        cx: &mut App,
+    ) {
+        cx.set_quit_mode(QuitMode::Explicit);
+
+        let host = Rc::new(PlatformWindowHost::from_bundle(&platform));
+        let host_trait: Rc<dyn DesktopWindowHost> = host.clone();
+        let (runtime, channels) = spawn_runtime(platform);
+
+        let store = cx.new(|cx| AppStore::new(runtime, channels, host_trait, initial_locale, cx));
+        cx.set_global(Self {
+            store: store.clone(),
+            host: Rc::clone(&host),
+        });
+
+        cx.on_app_quit(move |cx| {
+            if cx.has_global::<Self>() {
+                let session = cx.remove_global::<Self>();
+                tracing::debug!(
+                    target: "desktop_native::platform",
+                    store = ?session.store.entity_id(),
+                    "shutting down resident desktop session"
+                );
+                session.host.shutdown();
+            }
+            async {}
+        })
+        .detach();
+
+        host.start_bridges(&store, cx);
+        host.open_or_restore_main_window(&store, cx);
+    }
+}
+
+/// Production [`DesktopWindowHost`] backed by [`client_platform::SystemTray`] and
+/// [`client_platform::GlobalHotkeyService`].
 ///
-/// When a native OS tray backend reports `is_supported() == true`, [`hide_to_tray`](Self::hide_to_tray)
-/// closes the GPUI window under `QuitMode::Explicit` (releasing GPU surfaces while keeping Tokio
-/// WebSocket and UDP voice sessions resident). When using the default `NoopSystemTray`, it safely
-/// minimizes the window to the taskbar instead.
+/// Once the OS tray bridge starts cleanly and reports `is_supported() == true`,
+/// [`hide_to_tray`](Self::hide_to_tray) closes the GPUI window under `QuitMode::Explicit`
+/// (releasing GPU surfaces while keeping `AppStore`, Tokio WebSocket/UDP voice sessions, tray, and
+/// global hotkeys resident), and [`open_or_restore_main_window`](Self::open_or_restore_main_window)
+/// recreates or focuses the main window on tray activation.
 pub struct PlatformWindowHost {
     tray: Arc<dyn SystemTray>,
+    hotkeys: Arc<dyn GlobalHotkeyService>,
+    tray_active: Cell<bool>,
+    main_window: Rc<RefCell<Option<AnyWindowHandle>>>,
+    opening_window: Rc<Cell<bool>>,
+    tray_pump: RefCell<Option<Task<()>>>,
+    hotkey_pump: RefCell<Option<Task<()>>>,
 }
 
 impl PlatformWindowHost {
-    /// Constructs a [`PlatformWindowHost`] delegating tray status and visibility to `tray`.
-    pub fn new(tray: Arc<dyn SystemTray>) -> Self {
-        Self { tray }
+    /// Constructs a [`PlatformWindowHost`] delegating tray and hotkey integration to OS backends.
+    pub fn new(tray: Arc<dyn SystemTray>, hotkeys: Arc<dyn GlobalHotkeyService>) -> Self {
+        Self {
+            tray,
+            hotkeys,
+            tray_active: Cell::new(false),
+            main_window: Rc::new(RefCell::new(None)),
+            opening_window: Rc::new(Cell::new(false)),
+            tray_pump: RefCell::new(None),
+            hotkey_pump: RefCell::new(None),
+        }
     }
+
+    /// Constructs a [`PlatformWindowHost`] wired to the desktop-shell services in `bundle`.
+    pub fn from_bundle(bundle: &PlatformBundle) -> Self {
+        Self::new(Arc::clone(&bundle.tray), Arc::clone(&bundle.hotkeys))
+    }
+
+    // Attempts to start the native tray backend without duplicating event-pump wiring in tests.
+    fn try_start_tray(&self) -> Option<EventReceiver<TrayAction>> {
+        if !self.tray.is_supported() {
+            self.tray_active.set(false);
+            return None;
+        }
+        let (tx, rx) = event_channel::<TrayAction>();
+        match self.tray.start(tx) {
+            Ok(()) => {
+                let active = self.tray.is_supported();
+                self.tray_active.set(active);
+                active.then_some(rx)
+            }
+            Err(err) => {
+                self.tray_active.set(false);
+                tracing::debug!(
+                    target: "desktop_native::platform",
+                    %err,
+                    "native system tray unavailable; using taskbar minimize fallback"
+                );
+                None
+            }
+        }
+    }
+
+    // Attempts to start the native global hotkey service on its OS message loop/hook thread.
+    fn try_start_hotkeys(&self) -> Option<EventReceiver<HotkeyEvent>> {
+        if !self.hotkeys.is_supported() {
+            return None;
+        }
+        let (tx, rx) = event_channel::<HotkeyEvent>();
+        match self.hotkeys.start(tx) {
+            Ok(()) => Some(rx),
+            Err(err) => {
+                tracing::debug!(
+                    target: "desktop_native::platform",
+                    %err,
+                    "global hotkey service unavailable"
+                );
+                None
+            }
+        }
+    }
+
+    /// Starts host-owned OS tray and global hotkey bridges feeding `store` on GPUI's foreground
+    /// executor so both live and `--mock` runtimes behave identically.
+    pub fn start_bridges(&self, store: &Entity<AppStore>, cx: &mut App) {
+        if self.tray_pump.borrow().is_none()
+            && let Some(rx) = self.try_start_tray()
+        {
+            *self.tray_pump.borrow_mut() = Some(spawn_store_event_pump(
+                store,
+                rx,
+                AppStore::handle_tray_action,
+                cx,
+            ));
+        }
+        if self.hotkey_pump.borrow().is_none()
+            && let Some(rx) = self.try_start_hotkeys()
+        {
+            *self.hotkey_pump.borrow_mut() = Some(spawn_store_event_pump(
+                store,
+                rx,
+                AppStore::handle_hotkey_event,
+                cx,
+            ));
+        }
+    }
+
+    /// Stops tray and hotkey event pumps and tears down both native services idempotently.
+    pub fn shutdown(&self) {
+        self.tray_active.set(false);
+        self.tray_pump.borrow_mut().take();
+        self.hotkey_pump.borrow_mut().take();
+        self.tray.shutdown();
+        self.hotkeys.shutdown();
+    }
+}
+
+impl Drop for PlatformWindowHost {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// Pumps ordered host platform events into `AppStore` on the GPUI foreground executor.
+fn spawn_store_event_pump<E: 'static>(
+    store: &Entity<AppStore>,
+    mut rx: EventReceiver<E>,
+    dispatch: impl Fn(&mut AppStore, E, &mut Context<AppStore>) + 'static,
+    cx: &mut App,
+) -> Task<()> {
+    let store_weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(event) = rx.recv().await {
+            let keep_running = cx.update(|cx| {
+                store_weak
+                    .update(cx, |this, cx| dispatch(this, event, cx))
+                    .is_ok()
+            });
+            if !keep_running {
+                break;
+            }
+        }
+    })
 }
 
 impl DesktopWindowHost for PlatformWindowHost {
     fn tray_support(&self) -> TraySupport {
-        if self.tray.is_supported() {
+        if self.tray_active.get() && self.tray.is_supported() {
             TraySupport::NativeTray
         } else {
             TraySupport::MinimizeFallback
         }
     }
 
+    fn open_or_restore_main_window(&self, store: &Entity<AppStore>, cx: &mut App) {
+        let existing = self
+            .main_window
+            .borrow()
+            .filter(|handle| cx.windows().contains(handle));
+        if let Some(existing) = existing {
+            cx.activate(true);
+            let _ = existing.update(cx, |_, window, _| {
+                window.activate_window();
+            });
+            return;
+        }
+        *self.main_window.borrow_mut() = None;
+
+        // Guard against rapid duplicate tray clicks while the async `open_window` task is queued.
+        if self.opening_window.replace(true) {
+            return;
+        }
+
+        let bounds = Bounds::centered(
+            None,
+            Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
+            window_decorations: Some(WindowDecorations::Client),
+            app_id: Some("com.zephyrvox.client".to_string()),
+            ..TitleBar::window_options()
+        };
+
+        let store = store.clone();
+        let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            window.set_window_title("ZephyrVox");
+            let close_store = store.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                handle_window_close_request(&close_store, window, cx);
+                false
+            });
+            cx.new(|cx| RootView::new(store, window, cx))
+        });
+
+        let opening_reset = Rc::clone(&self.opening_window);
+        let main_window_slot = Rc::clone(&self.main_window);
+        cx.spawn(async move |cx| {
+            let result = task.await;
+            opening_reset.set(false);
+            match result {
+                Ok((window_handle, _view)) => {
+                    *main_window_slot.borrow_mut() = Some(window_handle);
+                    cx.update(|cx| {
+                        cx.activate(true);
+                        let _ = window_handle.update(cx, |_, window, _| {
+                            window.activate_window();
+                        });
+                    });
+                }
+                Err(err) => {
+                    tracing::error!(
+                        target: "desktop_native::platform",
+                        %err,
+                        "failed to open main desktop window"
+                    );
+                }
+            }
+        })
+        .detach();
+    }
+
     fn hide_to_tray(&self, window: &mut Window, _cx: &mut App) -> HideToTrayOutcome {
-        if self.tray.is_supported() {
+        if self.tray_support() == TraySupport::NativeTray {
             tracing::info!(
                 target: "desktop_native::platform",
                 "hiding main window into active native system tray"
             );
+            *self.main_window.borrow_mut() = None;
             window.remove_window();
             HideToTrayOutcome::HiddenToTray
         } else {
             tracing::info!(
                 target: "desktop_native::platform",
-                "hide-to-tray requested without native tray backend; minimizing to taskbar fallback"
+                "hide-to-tray requested without active native tray icon; minimizing to taskbar fallback"
             );
             window.minimize_window();
             HideToTrayOutcome::MinimizedFallback
         }
     }
 
-    fn quit_application(&self, _window: &mut Window, cx: &mut App) {
-        self.tray.shutdown();
+    fn quit_application(&self, cx: &mut App) {
         cx.quit();
     }
 
-    fn sync_tray_state(&self, in_voice: bool, muted: bool, deafened: bool) {
-        self.tray.update_state(&TrayState {
-            connected_server: None,
-            in_voice,
-            muted,
-            deafened,
-        });
+    fn sync_tray_state(&self, state: &TrayState) {
+        self.tray.update_state(state);
+    }
+
+    fn sync_hotkey_bindings(&self, bindings: &HotkeyBindings) {
+        if let Err(err) = self.hotkeys.update_bindings(bindings) {
+            tracing::warn!(
+                target: "desktop_native::platform",
+                %err,
+                "ignoring invalid global hotkey binding expression"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_core::runtime::EventSender;
+    use client_platform::{NoopHotkeyService, NoopSystemTray, PlatformError};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingTray {
+        last_state: Mutex<Option<TrayState>>,
+        shutdown_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SystemTray for RecordingTray {
+        fn is_supported(&self) -> bool {
+            true
+        }
+
+        fn start(&self, _action_tx: EventSender<TrayAction>) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn update_state(&self, state: &TrayState) {
+            *self.last_state.lock().unwrap() = Some(state.clone());
+        }
+
+        fn shutdown(&self) {
+            self.shutdown_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingHotkeys {
+        last_bindings: Mutex<Option<HotkeyBindings>>,
+        reject_updates: std::sync::atomic::AtomicBool,
+        shutdown_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl GlobalHotkeyService for RecordingHotkeys {
+        fn is_supported(&self) -> bool {
+            true
+        }
+
+        fn start(&self, _event_tx: EventSender<HotkeyEvent>) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn update_bindings(&self, bindings: &HotkeyBindings) -> Result<(), PlatformError> {
+            if self
+                .reject_updates
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                return Err(PlatformError::Native("invalid hotkey".to_string()));
+            }
+            *self.last_bindings.lock().unwrap() = Some(bindings.clone());
+            Ok(())
+        }
+
+        fn shutdown(&self) {
+            self.shutdown_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn platform_window_host_reflects_tray_support_and_forwards_state() {
+        let fallback_host =
+            PlatformWindowHost::new(Arc::new(NoopSystemTray), Arc::new(NoopHotkeyService));
+        assert!(fallback_host.try_start_tray().is_none());
+        assert_eq!(fallback_host.tray_support(), TraySupport::MinimizeFallback);
+
+        let recording_tray = Arc::new(RecordingTray::default());
+        let recording_hotkeys = Arc::new(RecordingHotkeys::default());
+        let native_host = PlatformWindowHost::new(
+            Arc::clone(&recording_tray) as Arc<dyn SystemTray>,
+            Arc::clone(&recording_hotkeys) as Arc<dyn GlobalHotkeyService>,
+        );
+        // Before bridges start, even a native tray stays in safe minimize fallback.
+        assert_eq!(native_host.tray_support(), TraySupport::MinimizeFallback);
+
+        let _tray_rx = native_host
+            .try_start_tray()
+            .expect("recording tray starts cleanly");
+        let _hotkey_rx = native_host
+            .try_start_hotkeys()
+            .expect("recording hotkeys start cleanly");
+        assert_eq!(native_host.tray_support(), TraySupport::NativeTray);
+
+        let state = TrayState {
+            connected_server: Some("Lab Server".to_string()),
+            in_voice: true,
+            muted: true,
+            deafened: false,
+            ..TrayState::default()
+        };
+        native_host.sync_tray_state(&state);
+        assert_eq!(*recording_tray.last_state.lock().unwrap(), Some(state));
+
+        let bindings = HotkeyBindings {
+            ptt: "V".to_string(),
+            mute: "Ctrl+Shift+M".to_string(),
+            deafen: "Ctrl+Shift+D".to_string(),
+        };
+        native_host.sync_hotkey_bindings(&bindings);
+        assert_eq!(
+            *recording_hotkeys.last_bindings.lock().unwrap(),
+            Some(bindings)
+        );
+        recording_hotkeys
+            .reject_updates
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        native_host.sync_hotkey_bindings(&HotkeyBindings::default());
+
+        native_host.shutdown();
+        assert_eq!(native_host.tray_support(), TraySupport::MinimizeFallback);
+        assert_eq!(
+            recording_tray
+                .shutdown_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
+        assert_eq!(
+            recording_hotkeys
+                .shutdown_calls
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 }

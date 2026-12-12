@@ -20,7 +20,8 @@ use crate::audio::{SoundCue, SoundEngine};
 use crate::i18n::AppLocale;
 use crate::platform::{DesktopWindowHost, TraySupport};
 use client_core::model::*;
-use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle, TrayRuntimeAction};
+use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle};
+use client_platform::{HotkeyEvent, TrayAction};
 use gpui_kit::component::{ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{App, AppContext as _, Context, Entity, Pixels, Point, SharedString, Task, Window};
 use rust_i18n::t;
@@ -237,7 +238,7 @@ impl AppStore {
             }
         });
 
-        Self {
+        let store = Self {
             runtime,
             window_host,
             telemetry,
@@ -288,7 +289,13 @@ impl AppStore {
             admin_cache: AdminResourceCache::default(),
             _event_task: event_task,
             _telemetry_task: telemetry_task,
-        }
+        };
+        store.sync_tray_voice_state();
+        store.sync_hotkey_bindings();
+        store.runtime.send_audio_command(
+            client_core::runtime::LocalAudioCommand::UpdateAudioSettings(store.local_audio.clone()),
+        );
+        store
     }
 
     // Applies one ordered `RuntimeEvent` on the GPUI foreground thread and reconciles derived UI state.
@@ -305,6 +312,7 @@ impl AppStore {
                         .map(|s| s.id.clone())
                         .unwrap_or_default();
                 }
+                self.sync_tray_voice_state();
                 cx.notify();
             }
             RuntimeEvent::SnapshotUpdated {
@@ -431,16 +439,42 @@ impl AppStore {
                     cx.notify();
                 }
             }
-            RuntimeEvent::TrayAction(action) => match action {
-                TrayRuntimeAction::ToggleMute => self.toggle_local_mic(cx),
-                TrayRuntimeAction::ToggleDeafen => self.toggle_local_deafen(cx),
-                TrayRuntimeAction::RestoreWindow => {
-                    cx.activate(true);
-                }
-                TrayRuntimeAction::QuitApplication => {
-                    cx.quit();
-                }
-            },
+        }
+    }
+
+    /// Executes an interactive tray menu or icon action inside the GPUI application shell.
+    pub(crate) fn handle_tray_action(&mut self, action: TrayAction, cx: &mut Context<Self>) {
+        match action {
+            TrayAction::ToggleMute => self.toggle_local_mic(cx),
+            TrayAction::ToggleDeafen => self.toggle_local_deafen(cx),
+            TrayAction::RestoreWindow => {
+                let host = self.window_host();
+                let store = cx.entity();
+                cx.defer(move |cx| {
+                    host.open_or_restore_main_window(&store, cx);
+                });
+            }
+            TrayAction::QuitApplication => {
+                let host = self.window_host();
+                cx.defer(move |cx| {
+                    host.quit_application(cx);
+                });
+            }
+        }
+    }
+
+    /// Executes an edge-triggered global keyboard shortcut inside the GPUI application shell.
+    pub(crate) fn handle_hotkey_event(&mut self, event: HotkeyEvent, cx: &mut Context<Self>) {
+        match event {
+            HotkeyEvent::ToggleMute => self.toggle_local_mic(cx),
+            HotkeyEvent::ToggleDeafen => self.toggle_local_deafen(cx),
+            HotkeyEvent::PushToTalkPressed | HotkeyEvent::PushToTalkReleased => {
+                tracing::trace!(
+                    target: "desktop_native::hotkeys",
+                    ?event,
+                    "PTT hotkey edge received"
+                );
+            }
         }
     }
 
@@ -690,7 +724,6 @@ impl AppStore {
     }
 
     /// Reports the active platform tray capability.
-    #[allow(dead_code)]
     pub fn tray_support(&self) -> TraySupport {
         self.window_host.tray_support()
     }

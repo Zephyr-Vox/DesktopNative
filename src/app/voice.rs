@@ -7,7 +7,9 @@ use client_core::model::{
     SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
 };
 use client_core::runtime::LocalAudioCommand;
+use client_platform::{HotkeyBindings, TrayLabels, TrayState};
 use gpui_kit::{Context, Window};
+use rust_i18n::t;
 
 impl AppStore {
     /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
@@ -111,18 +113,38 @@ impl AppStore {
         self.sound.play(cue, self.local_audio.output_volume);
     }
 
-    // Pushes current local voice status to the platform tray host boundary.
+    // Pushes current local voice status, active server name, and localized labels to the tray host.
     pub(super) fn sync_tray_voice_state(&self) {
+        let connected_server = self.active_server().map(|srv| srv.display_name.clone());
         let in_voice = self
             .snapshot
             .as_ref()
             .and_then(|snap| snap.local_voice_channel_id())
             .is_some();
-        self.window_host.sync_tray_state(
+        self.window_host.sync_tray_state(&TrayState {
+            connected_server,
             in_voice,
-            self.local_audio.is_mic_muted(),
-            self.local_audio.is_deafened(),
-        );
+            muted: self.local_audio.is_mic_muted(),
+            deafened: self.local_audio.is_deafened(),
+            labels: TrayLabels {
+                open_window: t!("app.tray.open_window").to_string(),
+                mute_mic: t!("app.tray.mute_mic").to_string(),
+                deafen_speaker: t!("app.tray.deafen_speaker").to_string(),
+                quit: t!("app.tray.quit").to_string(),
+                in_voice: t!("app.tray.in_voice").to_string(),
+                muted: t!("app.tray.muted").to_string(),
+                deafened: t!("app.tray.deafened").to_string(),
+            },
+        });
+    }
+
+    // Pushes configured PTT, mute, and deafen shortcut expressions to the desktop hotkey host.
+    pub(super) fn sync_hotkey_bindings(&self) {
+        self.window_host.sync_hotkey_bindings(&HotkeyBindings {
+            ptt: self.local_audio.ptt_hotkey.clone(),
+            mute: self.local_audio.mute_hotkey.clone(),
+            deafen: self.local_audio.deafen_hotkey.clone(),
+        });
     }
 
     /// Starts or switches local desktop audio capture (UDP stream type 2) to `source`.
@@ -150,7 +172,20 @@ impl AppStore {
         f: impl FnOnce(&mut LocalAudioSettings),
         cx: &mut Context<Self>,
     ) {
+        let prev_hotkeys = (
+            self.local_audio.ptt_hotkey.clone(),
+            self.local_audio.mute_hotkey.clone(),
+            self.local_audio.deafen_hotkey.clone(),
+        );
         f(&mut self.local_audio);
+        if (
+            &self.local_audio.ptt_hotkey,
+            &self.local_audio.mute_hotkey,
+            &self.local_audio.deafen_hotkey,
+        ) != (&prev_hotkeys.0, &prev_hotkeys.1, &prev_hotkeys.2)
+        {
+            self.sync_hotkey_bindings();
+        }
         self.runtime
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
