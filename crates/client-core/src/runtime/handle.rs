@@ -1,0 +1,507 @@
+//! Asynchronous Runtime command handle and debug-extension traits consumed by the UI Shell.
+//!
+//! This module defines the sole contract separating the GPUI UI Shell (`src/app`, `src/ui`)
+//! from any concrete runtime implementation (`MockRuntime` today, or the future Tokio +
+//! `RustSDK` + `AudioKit` + `Desktop OS Adapter` runtime).
+
+use crate::model::{
+    AccessEntry, AccessPrincipal, AppError, AudioDeviceEntry, AuthRevokedReason, AvatarUploadInput,
+    Channel, ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput,
+    CreateMuteInput, CreatedInvite, DebugSimulationState, DesktopAudioSourceEntry, Invite,
+    MockPersona, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus, Role,
+    RoleBinding, ScopeRef, ServerCard, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
+    UpdateChannelInput, UpdateGroupInput, UserActivity, UserDetail,
+};
+use crate::runtime::channel::{BoxFuture, EventReceiver, WatchReceiver};
+use crate::runtime::events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// Shared thread-safe handle to the active client runtime implementation.
+pub type RuntimeHandle = Arc<dyn ClientRuntime>;
+
+/// Startup channels paired with a [`RuntimeHandle`] and consumed on the GPUI foreground thread.
+pub struct RuntimeChannels {
+    /// Reliable ordered control-plane and lifecycle event stream.
+    pub events: EventReceiver<RuntimeEvent>,
+    /// High-frequency, latest-only droppable voice telemetry stream.
+    pub telemetry: WatchReceiver<VoiceTelemetry>,
+}
+
+/// Asynchronous command and query contract implemented by every ZephyrVox client runtime.
+///
+/// Write methods return [`BoxFuture`] so the UI Shell can `await` completion on GPUI's foreground
+/// executor to drive per-operation spinners, modal dismissal, and error toasts while state updates
+/// flow back asynchronously via [`RuntimeEvent`] and [`VoiceTelemetry`].
+pub trait ClientRuntime: Send + Sync + 'static {
+    // -----------------------------------------------------------------------
+    // Synchronous Bootstrap Reads (cached in-memory for instant first paint)
+    // -----------------------------------------------------------------------
+
+    /// Returns all currently saved server profiles.
+    fn initial_servers(&self) -> Vec<ServerProfile>;
+
+    /// Returns the latest cached immutable snapshot for `server_id`, if authenticated.
+    fn initial_snapshot(&self, server_id: &str) -> Option<Arc<ServerSnapshot>>;
+
+    /// Returns the initial enumerated audio input devices.
+    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry>;
+
+    /// Returns the initial enumerated audio output devices.
+    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry>;
+
+    /// Returns the primary desktop audio capture sources.
+    fn initial_desktop_sources(&self) -> Vec<DesktopAudioSourceEntry>;
+
+    /// Returns the initial enumerated running desktop windows for process loopback.
+    fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry>;
+
+    // -----------------------------------------------------------------------
+    // Fire-and-Forget Local Controls & Active Context Hints
+    // -----------------------------------------------------------------------
+
+    /// Dispatches a low-latency local audio configuration or capture command.
+    fn send_audio_command(&self, command: LocalAudioCommand);
+
+    /// Informs the runtime which saved server is currently focused in the UI.
+    ///
+    /// Allows the runtime to prioritize cold-start synchronization and emit telemetry for the
+    /// active workspace.
+    fn set_active_server(&self, server_id: &str);
+
+    // -----------------------------------------------------------------------
+    // Server Profile & Onboarding RPCs
+    // -----------------------------------------------------------------------
+
+    /// Adds a new community server profile from a parsed [`ServerCard`].
+    fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>>;
+
+    /// Updates the saved [`ServerCard`] connection parameters for `server_id`.
+    fn update_server_card(
+        &self,
+        server_id: String,
+        card: ServerCard,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>>;
+
+    /// Removes a locally saved server profile and tears down its local session.
+    fn remove_server(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Accepts the presented TLS SPKI fingerprint for a mismatched server and reconnects.
+    fn accept_presented_fingerprint(
+        &self,
+        server_id: String,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>>;
+
+    /// Completes first-owner activation and signs in as the created owner.
+    fn activate_owner(
+        &self,
+        server_id: String,
+        code: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Signs into an existing account on `server_id`.
+    fn login(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Registers a new account and signs in on `server_id`.
+    fn register(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Signs out of the current session on `server_id`.
+    fn logout(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Self Presence, Voice & Account RPCs
+    // -----------------------------------------------------------------------
+
+    /// Updates the current user's server-global presence status and optional activity.
+    fn set_presence(
+        &self,
+        server_id: String,
+        status: PresenceStatus,
+        activity: Option<UserActivity>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Joins, moves to, or takes over a voice channel on this client's WS connection.
+    fn join_voice_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Leaves the active voice channel owned by this client.
+    fn leave_voice_channel(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Updates the local user's display nickname.
+    fn update_self_nickname(
+        &self,
+        server_id: String,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Uploads or deletes the local user's avatar, streaming optional progress via
+    /// [`RuntimeEvent::AvatarUploadProgress`].
+    fn set_self_avatar(
+        &self,
+        server_id: String,
+        avatar: Option<AvatarUploadInput>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Changes the local user's password and revokes all active sessions.
+    fn change_self_password(
+        &self,
+        server_id: String,
+        old_password: String,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Channel Groups, Channels & Private ACL RPCs
+    // -----------------------------------------------------------------------
+
+    /// Creates a new channel group.
+    fn create_group(
+        &self,
+        server_id: String,
+        input: CreateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>>;
+
+    /// Updates an existing channel group with `If-Match` protection.
+    fn update_group(
+        &self,
+        server_id: String,
+        input: UpdateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>>;
+
+    /// Deletes an empty channel group with `If-Match` protection.
+    fn delete_group(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Lists ACL allowlist entries for a group.
+    fn list_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>>;
+
+    /// Adds a role or user allowlist entry to a group.
+    fn add_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>>;
+
+    /// Removes a group ACL entry.
+    fn delete_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Creates a permanent or temporary channel.
+    fn create_channel(
+        &self,
+        server_id: String,
+        input: CreateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>>;
+
+    /// Updates a channel with `If-Match` protection.
+    fn update_channel(
+        &self,
+        server_id: String,
+        input: UpdateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>>;
+
+    /// Deletes a channel with `If-Match` protection.
+    fn delete_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Lists ACL allowlist entries for a channel.
+    fn list_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>>;
+
+    /// Adds an ACL allowlist entry to a channel, optionally granting its private parent group.
+    fn add_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+        grant_parent: bool,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>>;
+
+    /// Removes a channel ACL entry.
+    fn delete_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Members, Moderation & Invites RPCs
+    // -----------------------------------------------------------------------
+
+    /// Lists detailed user records for server administration.
+    fn list_users(&self, server_id: String) -> BoxFuture<'_, Result<Vec<UserDetail>, AppError>>;
+
+    /// Updates another member's display nickname.
+    fn admin_update_nickname(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Resets another member's password and revokes their active sessions.
+    fn admin_reset_password(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Kicks a member from all active sessions.
+    fn admin_kick_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Bans a member and revokes all active sessions.
+    fn admin_ban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Unbans a previously banned member.
+    fn admin_unban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Hard-deletes a member account.
+    fn admin_delete_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Lists active registration invites.
+    fn list_invites(&self, server_id: String) -> BoxFuture<'_, Result<Vec<Invite>, AppError>>;
+
+    /// Creates a registration invite and returns its one-time plaintext code.
+    fn create_invite(
+        &self,
+        server_id: String,
+        input: CreateInviteInput,
+    ) -> BoxFuture<'_, Result<CreatedInvite, AppError>>;
+
+    /// Revokes a registration invite.
+    fn delete_invite(
+        &self,
+        server_id: String,
+        invite_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    // -----------------------------------------------------------------------
+    // RBAC Roles, Bindings, Permission Matrix & Ownership Transfer RPCs
+    // -----------------------------------------------------------------------
+
+    /// Creates a custom RBAC role.
+    fn create_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: i64,
+    ) -> BoxFuture<'_, Result<Role, AppError>>;
+
+    /// Updates a role's display name and optional rank.
+    fn update_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: Option<i64>,
+    ) -> BoxFuture<'_, Result<Role, AppError>>;
+
+    /// Deletes an unreferenced custom role.
+    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Lists visible RBAC role bindings.
+    fn list_bindings(&self, server_id: String)
+    -> BoxFuture<'_, Result<Vec<RoleBinding>, AppError>>;
+
+    /// Assigns a non-owner role binding at `scope`.
+    fn create_binding(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        role_key: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<RoleBinding, AppError>>;
+
+    /// Removes a non-owner role binding.
+    fn delete_binding(
+        &self,
+        server_id: String,
+        binding_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Loads effective and optional local permission configuration for `scope`.
+    fn get_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>>;
+
+    /// Saves a local permission configuration snapshot for `scope` with `If-Match`.
+    fn update_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+        config: BTreeMap<String, BTreeSet<Permission>>,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>>;
+
+    /// Resets a scope permission configuration to inheritance (or server defaults).
+    fn reset_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>>;
+
+    /// Transfers immutable server ownership to `target_user_id`.
+    fn transfer_ownership(
+        &self,
+        server_id: String,
+        target_user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Moderation Mutes & Server Metrics RPCs
+    // -----------------------------------------------------------------------
+
+    /// Lists active moderation mutes at `scope`.
+    fn list_mutes(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        kind_filter: Option<MuteKind>,
+    ) -> BoxFuture<'_, Result<Vec<Mute>, AppError>>;
+
+    /// Creates a scoped moderation mute.
+    fn create_mute(
+        &self,
+        server_id: String,
+        input: CreateMuteInput,
+    ) -> BoxFuture<'_, Result<Mute, AppError>>;
+
+    /// Updates an existing mute's duration or reason with `If-Match`.
+    fn update_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+        duration_minutes: Option<u64>,
+        reason: String,
+    ) -> BoxFuture<'_, Result<Mute, AppError>>;
+
+    /// Removes a moderation mute with `If-Match`.
+    fn delete_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Loads server runtime metrics and LoadController diagnostics.
+    fn get_metrics(&self, server_id: String) -> BoxFuture<'_, Result<ServerMetrics, AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Optional Debug Simulation Extension (MockRuntime only)
+    // -----------------------------------------------------------------------
+
+    /// Returns optional debug simulation controls when backed by a mock runtime.
+    fn debug(&self) -> Option<&dyn DebugRuntime> {
+        None
+    }
+}
+
+/// Optional simulation control interface exposed by mock runtimes for the F12 UI Debug Panel.
+///
+/// Keeping simulation controls behind this trait ensures the UI Shell never imports `crate::mock`
+/// and production runtimes simply return `None` from [`ClientRuntime::debug`].
+pub trait DebugRuntime: Send + Sync + 'static {
+    /// Returns the current simulation toggle flags for `server_id`.
+    fn debug_state(&self, server_id: &str) -> Option<DebugSimulationState>;
+
+    /// Returns the simulated round-trip network latency in milliseconds.
+    fn simulated_latency_ms(&self) -> u64;
+
+    /// Updates the simulated round-trip network latency (`0` for synchronous instant responses).
+    fn set_simulated_latency_ms(&self, ms: u64);
+
+    /// Switches the active authenticated persona (`Owner`, `Admin`, or `Member`).
+    fn set_persona(&self, server_id: &str, persona: MockPersona);
+
+    /// Toggles simulated speaking pulses in the active voice channel.
+    fn toggle_speaking_pulse(&self, server_id: &str);
+
+    /// Toggles simulated remote desktop audio (`channel_type = 2`) in the active voice channel.
+    fn toggle_remote_desktop_audio(&self, server_id: &str);
+
+    /// Simulates another logged-in device taking over voice ownership.
+    fn simulate_other_device_voice(&self, server_id: &str);
+
+    /// Toggles simulated server overload in `voice.stats` and metrics.
+    fn toggle_overload(&self, server_id: &str);
+
+    /// Toggles the non-blocking WS syncing banner state.
+    fn toggle_syncing_banner(&self, server_id: &str);
+
+    /// Arms a one-shot `412 PreconditionFailed` error for the next guarded write.
+    fn arm_next_write_412(&self, server_id: &str);
+
+    /// Hot-revokes access to a private channel, emitting [`RuntimeEvent::ChannelVisibilityRevoked`].
+    fn hot_revoke_private_channel(&self, server_id: &str);
+
+    /// Triggers a terminal `auth.revoked` state with `reason`.
+    fn trigger_auth_revoked(&self, server_id: &str, reason: AuthRevokedReason);
+
+    /// Resets all mock server fixtures and state back to clean defaults.
+    fn reset_all(&self);
+}
