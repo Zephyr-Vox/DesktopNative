@@ -1,0 +1,20 @@
+//! macOS platform capability slot (`#[cfg(target_os = "macos")]`).
+//!
+//! Platform implementation roadmap for macOS agents:
+//! - [`crate::SystemTray`] — `NSStatusBar::systemStatusBar` (`NSStatusItem` + `NSMenu`)
+//! - [`crate::GlobalHotkeyService`] — `CGEventTapCreate` (with Accessibility/Input Monitoring prompt)
+//! - [`crate::DesktopCaptureEnumerator`] — `SCShareableContent` (`ScreenCaptureKit`, macOS 13+)
+//! - [`crate::ActivityDetector`] — `NSWorkspace::runningApplications` / frontmost bundle ID
+//! - [`crate::PowerNetworkMonitor`] — `NSWorkspaceDidWakeNotification` + `NWPathMonitor`
+//! - [`crate::DesktopNotificationService`] — `UNUserNotificationCenter`
+//! - [`crate::AutostartManager`] — `SMAppService::mainAppService` (macOS 13+)
+//! - [`crate::SecretStore`] — optional macOS Keychain (`SecItemAdd`/`SecItemCopyMatching`) replacing `FileSecretStore`
+
+use crate::{PlatformBundle, StoragePaths};
+use std::sync::Arc;
+
+/// Builds the macOS [`PlatformBundle`] using currently implemented native backends and safe
+/// fallbacks for unimplemented slots.
+pub(crate) fn build_bundle(storage: Arc<dyn StoragePaths>) -> PlatformBundle {
+    PlatformBundle::with_defaults(storage)
+}
