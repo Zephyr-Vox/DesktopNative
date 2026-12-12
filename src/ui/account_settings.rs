@@ -7,7 +7,7 @@
 use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::model::ActivityPrivacy;
-use crate::ui::common::{
+use crate::ui::components::{
     labeled_button, labeled_button_loading, secondary_tag, setting_dropdown_button, user_avatar,
 };
 use crate::ui::tokens::{
@@ -603,10 +603,18 @@ impl Render for AccountSettingsView {
                 header_bar(cx)
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
                             .gap_2()
-                            .child(section_heading(t!("app.account_settings.title")))
-                            .when_some(server_name, |row, name| row.child(secondary_tag(name))),
+                            .child(
+                                section_heading(t!("app.account_settings.title")).flex_shrink_0(),
+                            )
+                            .when_some(server_name, |row, name| {
+                                row.child(secondary_tag(
+                                    div().max_w(px(260.)).truncate().child(name),
+                                ))
+                            }),
                     )
                     .child(
                         labeled_button(

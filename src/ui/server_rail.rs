@@ -4,7 +4,7 @@ use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
 };
 use crate::model::ServerConnectionState;
-use crate::ui::common::{
+use crate::ui::components::{
     context_menu_button, context_menu_button_loading, secondary_tag, server_monogram, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};

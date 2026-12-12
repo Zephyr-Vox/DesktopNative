@@ -3,7 +3,9 @@
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
-use crate::ui::common::{IconLabel, secondary_tag, success_tag, warning_tag};
+use crate::ui::components::{
+    IconLabel, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
+};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
 };
@@ -234,58 +236,14 @@ impl OnboardingView {
                     .child(Tab::new().label(t!("app.onboarding.mode_manual"))),
             )
             .when(!self.add_manual_mode, |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(field_label(t!("app.onboarding.card_url_label")))
-                        .child(
-                            Input::new(&self.card_url_input)
-                                .cleanable(true)
-                                .disabled(busy),
-                        ),
-                )
-                .when_some(parsed_preview, |card, result| match result {
-                    Ok(parsed) => card
-                        .child(
-                            v_flex()
-                                .p_3()
-                                .gap_1p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_center()
-                                        .child(success_tag(t!("app.onboarding.card_preview_valid")))
-                                        .child(if parsed.tls {
-                                            secondary_tag(t!("app.server_menu.tls_pinned"))
-                                        } else {
-                                            warning_tag(t!("app.server_menu.plaintext_badge"))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .child(format!("{}:{}", parsed.host, parsed.port)),
-                                )
-                                .when_some(parsed.short_fingerprint(), |box_el, fp| {
-                                    box_el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("SPKI: {fp}")),
-                                    )
-                                }),
-                        )
-                        .when(!parsed.tls, |box_el| {
-                            box_el.child(Alert::warning(
-                                "card-plain-warn",
-                                t!("app.onboarding.plaintext_warning").to_string(),
-                            ))
-                        }),
-                    Err(err) => card.child(Alert::error("card-parse-err", err.to_string())),
+                this.child(stacked_field(
+                    t!("app.onboarding.card_url_label"),
+                    Input::new(&self.card_url_input)
+                        .cleanable(true)
+                        .disabled(busy),
+                ))
+                .when_some(parsed_preview, |card, result| {
+                    card.child(render_server_card_preview("add-card", result, cx))
                 })
             })
             .when(self.add_manual_mode, |this| {
@@ -323,12 +281,10 @@ impl OnboardingView {
                         ),
                 )
                 .when(self.manual_tls, |box_el| {
-                    box_el.child(
-                        v_flex()
-                            .gap_2()
-                            .child(field_label(t!("app.onboarding.fingerprint_label")))
-                            .child(Input::new(&self.fp_input).disabled(busy)),
-                    )
+                    box_el.child(stacked_field(
+                        t!("app.onboarding.fingerprint_label"),
+                        Input::new(&self.fp_input).disabled(busy),
+                    ))
                 })
                 .when(!self.manual_tls, |box_el| {
                     box_el.child(Alert::warning(
@@ -336,12 +292,10 @@ impl OnboardingView {
                         t!("app.onboarding.plaintext_warning").to_string(),
                     ))
                 })
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(field_label(t!("app.onboarding.invite_optional_label")))
-                        .child(Input::new(&self.card_invite_input).disabled(busy)),
-                )
+                .child(stacked_field(
+                    t!("app.onboarding.invite_optional_label"),
+                    Input::new(&self.card_invite_input).disabled(busy),
+                ))
             })
             .child(
                 h_flex()
@@ -526,34 +480,24 @@ impl OnboardingView {
                     .child(modal_heading(t!("app.onboarding.activate_title")))
                     .child(warning_tag(profile.display_name.clone())),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.activation_code_label")))
-                    .child(Input::new(&self.activation_code_input).disabled(busy)),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.username_label")))
-                    .child(Input::new(&self.username_input).disabled(busy)),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.password_label")))
-                    .child(
-                        Input::new(&self.password_input)
-                            .mask_toggle()
-                            .disabled(busy),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.nickname_label")))
-                    .child(Input::new(&self.nickname_input).disabled(busy)),
-            )
+            .child(stacked_field(
+                t!("app.onboarding.activation_code_label"),
+                Input::new(&self.activation_code_input).disabled(busy),
+            ))
+            .child(stacked_field(
+                t!("app.onboarding.username_label"),
+                Input::new(&self.username_input).disabled(busy),
+            ))
+            .child(stacked_field(
+                t!("app.onboarding.password_label"),
+                Input::new(&self.password_input)
+                    .mask_toggle()
+                    .disabled(busy),
+            ))
+            .child(stacked_field(
+                t!("app.onboarding.nickname_label"),
+                Input::new(&self.nickname_input).disabled(busy),
+            ))
             .child(
                 Button::new("activate-owner-submit")
                     .primary()
@@ -588,12 +532,20 @@ impl OnboardingView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(modal_heading(profile.display_name.clone()))
-                    .child(secondary_tag(if invite_required {
-                        t!("app.onboarding.registration_invite")
-                    } else {
-                        t!("app.onboarding.registration_open")
-                    })),
+                    .gap_2()
+                    .child(
+                        modal_heading(profile.display_name.clone())
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(
+                        secondary_tag(if invite_required {
+                            t!("app.onboarding.registration_invite")
+                        } else {
+                            t!("app.onboarding.registration_open")
+                        })
+                        .flex_shrink_0(),
+                    ),
             )
             .when(!profile.card.tls, |this| {
                 this.child(Alert::warning(
@@ -615,36 +567,26 @@ impl OnboardingView {
                     .child(Tab::new().label(t!("app.onboarding.login_tab")))
                     .child(Tab::new().label(t!("app.onboarding.register_tab"))),
             )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.username_label")))
-                    .child(Input::new(&self.username_input).disabled(busy)),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(field_label(t!("app.onboarding.password_label")))
-                    .child(
-                        Input::new(&self.password_input)
-                            .mask_toggle()
-                            .disabled(busy),
-                    ),
-            )
+            .child(stacked_field(
+                t!("app.onboarding.username_label"),
+                Input::new(&self.username_input).disabled(busy),
+            ))
+            .child(stacked_field(
+                t!("app.onboarding.password_label"),
+                Input::new(&self.password_input)
+                    .mask_toggle()
+                    .disabled(busy),
+            ))
             .when(self.register_mode, |this| {
-                this.child(
-                    v_flex()
-                        .gap_2()
-                        .child(field_label(t!("app.onboarding.nickname_label")))
-                        .child(Input::new(&self.nickname_input).disabled(busy)),
-                )
+                this.child(stacked_field(
+                    t!("app.onboarding.nickname_label"),
+                    Input::new(&self.nickname_input).disabled(busy),
+                ))
                 .when(invite_required, |form| {
-                    form.child(
-                        v_flex()
-                            .gap_2()
-                            .child(field_label(t!("app.onboarding.invite_code_label")))
-                            .child(Input::new(&self.invite_input).disabled(busy)),
-                    )
+                    form.child(stacked_field(
+                        t!("app.onboarding.invite_code_label"),
+                        Input::new(&self.invite_input).disabled(busy),
+                    ))
                 })
             })
             .child(

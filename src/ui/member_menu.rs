@@ -1,0 +1,610 @@
+//! Cursor-anchored right-click member context menu and per-peer local audio mix sliders.
+
+use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
+use crate::model::{Permission, ScopeRef, ServerSnapshot, SnowflakeId};
+use crate::ui::components::{
+    avatar_with_status, context_menu_button, context_menu_button_loading, localized_activity_type,
+    presence_label, volume_slider_header,
+};
+use crate::ui::dialogs::{
+    open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
+    open_rename_member_dialog,
+};
+use crate::ui::tokens::POPOVER_WIDTH;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    slider::{Slider, SliderEvent, SliderState},
+    v_flex,
+};
+use gpui_kit::{
+    Anchor, App, AppContext as _, Entity, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Styled as _, Subscription, Window, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+// Persistent per-popover slider states and change subscriptions for a peer's local audio mix.
+struct PeerAudioSliders {
+    mic: Entity<SliderState>,
+    desktop: Entity<SliderState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// Renders a compact local audio mix panel (mic slider, desktop slider, local mute) for a peer.
+///
+/// Callers embedding this panel beneath profile header content should add their own top divider;
+/// standalone mix popovers render flush without a leading separator.
+pub fn render_local_user_audio_controls(
+    id_prefix: &'static str,
+    user_id: SnowflakeId,
+    store: &Entity<AppStore>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let mix = store.read(cx).user_audio(user_id);
+    let sliders = window.use_keyed_state((id_prefix, user_id.raw() as u64), cx, |_, cx| {
+        let mic = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(200.0)
+                .step(1.0)
+                .default_value(mix.mic_volume)
+        });
+        let desktop = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(200.0)
+                .step(1.0)
+                .default_value(mix.desktop_volume)
+        });
+        let mic_sub = cx.subscribe(&mic, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_user_audio(user_id, |a| a.mic_volume = volume, cx);
+                    });
+                }
+            }
+        });
+        let desktop_sub = cx.subscribe(&desktop, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_user_audio(user_id, |a| a.desktop_volume = volume, cx);
+                    });
+                }
+            }
+        });
+        PeerAudioSliders {
+            mic,
+            desktop,
+            _subscriptions: vec![mic_sub, desktop_sub],
+        }
+    });
+
+    let (mic_slider, desktop_slider) = {
+        let state = sliders.read(cx);
+        (state.mic.clone(), state.desktop.clone())
+    };
+    if (mic_slider.read(cx).value().end() - mix.mic_volume).abs() > 0.5 {
+        mic_slider.update(cx, |s, cx| s.set_value(mix.mic_volume, window, cx));
+    }
+    if (desktop_slider.read(cx).value().end() - mix.desktop_volume).abs() > 0.5 {
+        desktop_slider.update(cx, |s, cx| s.set_value(mix.desktop_volume, window, cx));
+    }
+
+    v_flex()
+        .gap_3()
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(volume_slider_header(
+                    t!("app.voice.local_mic_volume"),
+                    mix.mic_volume,
+                    true,
+                    cx,
+                ))
+                .child(Slider::new(&mic_slider).horizontal()),
+        )
+        .child(
+            v_flex()
+                .gap_1p5()
+                .child(volume_slider_header(
+                    t!("app.voice.local_desktop_volume"),
+                    mix.desktop_volume,
+                    true,
+                    cx,
+                ))
+                .child(Slider::new(&desktop_slider).horizontal()),
+        )
+        .child(
+            Button::new((id_prefix, user_id.raw() as u64 * 10 + 5))
+                .w_full()
+                .h_8()
+                .px_2p5()
+                .accessibility_label(if mix.locally_muted {
+                    t!("app.voice.local_unmute_user")
+                } else {
+                    t!("app.voice.local_mute_user")
+                })
+                .map(|btn| {
+                    if mix.locally_muted {
+                        btn.danger()
+                    } else {
+                        btn.outline()
+                    }
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(if mix.locally_muted {
+                                IconName::VolumeX
+                            } else {
+                                IconName::Volume2
+                            })
+                            .small()
+                            .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .line_height(px(16.))
+                                .text_xs()
+                                .child(if mix.locally_muted {
+                                    t!("app.voice.local_unmute_user")
+                                } else {
+                                    t!("app.voice.local_mute_user")
+                                }),
+                        ),
+                )
+                .on_click({
+                    let store = store.clone();
+                    move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| {
+                            s.update_user_audio(
+                                user_id,
+                                |a| a.locally_muted = !a.locally_muted,
+                                cx,
+                            );
+                        });
+                    }
+                }),
+        )
+}
+
+/// Renders the cursor-anchored right-click context popover for a member triggered from the
+/// channel tree, voice participant card grid, or right member directory.
+///
+/// Positioned at the exact right-click mouse coordinates via `anchored().position(...)` with
+/// window-edge clamping so the popover never clips off-screen, and dismissed on outside clicks,
+/// `Escape`, or server/overlay transitions.
+pub fn render_member_context_menu(
+    store: &Entity<AppStore>,
+    snap: &ServerSnapshot,
+    menu: MemberContextMenu,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let uid = menu.user_id;
+    let is_self = uid == snap.self_state.id;
+    let user = snap.user_by_id(uid);
+    let nick = if is_self {
+        snap.self_state.nickname.clone()
+    } else {
+        user.map(|u| u.nickname.clone())
+            .unwrap_or_else(|| uid.to_string())
+    };
+    let presence = if is_self {
+        &snap.self_state.presence
+    } else if let Some(u) = user {
+        &u.presence
+    } else {
+        &snap.self_state.presence
+    };
+    let status = presence.status;
+    let act_text = presence
+        .activity
+        .as_ref()
+        .map(|a| format!("{} · {}", localized_activity_type(&a.activity_type), a.name));
+
+    let voice_channel = snap.user_voice_channel(uid);
+    let local_voice_ch = snap.local_voice_channel_id();
+    let same_local_voice = voice_channel.is_some_and(|ch| local_voice_ch == Some(ch.id));
+    let store_ref = store.read(cx);
+    let active_sid = store_ref.active_server_id();
+    let local_audio = store_ref.local_audio().clone();
+    let speaking = same_local_voice
+        && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid)
+            || (is_self && !local_audio.is_mic_muted()));
+    let voice_ch_info = voice_channel.map(|ch| (ch.id, ch.name.clone()));
+
+    let show_audio_controls = if menu.show_directory_details {
+        !is_self && same_local_voice
+    } else {
+        !is_self
+    };
+
+    let audio_controls = if show_audio_controls {
+        Some(render_local_user_audio_controls(
+            "ctx-member-mix",
+            uid,
+            store,
+            window,
+            cx,
+        ))
+    } else {
+        None
+    };
+
+    let target_detail = if !is_self && snap.has_server_perm(Permission::UserRead) {
+        store.read(cx).cached_user_detail(uid).cloned()
+    } else {
+        None
+    };
+    let member_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
+    let target_is_owner = target_detail
+        .as_ref()
+        .is_some_and(|u| u.roles.iter().any(|r| r == "owner"));
+    let target_is_banned = target_detail.as_ref().is_some_and(|u| u.banned);
+
+    let can_rename_member = !is_self && snap.has_server_perm(Permission::UserUpdate);
+    let can_assign_role =
+        !is_self && !target_is_owner && snap.has_server_perm(Permission::RoleManage);
+    let can_mute_member =
+        !is_self && !target_is_owner && snap.has_server_perm(Permission::MemberMute);
+    let can_kick_member =
+        !is_self && !target_is_owner && snap.has_server_perm(Permission::UserKick);
+    let can_ban_member =
+        !is_self && !target_is_owner && snap.has_server_perm(Permission::UserUpdate);
+
+    let has_mgmt_actions = can_rename_member || can_assign_role || can_mute_member;
+    let has_enforce_actions = can_kick_member || can_ban_member;
+
+    let default_scope = if !menu.show_directory_details {
+        voice_ch_info
+            .as_ref()
+            .map(|(ch_id, _)| ScopeRef::channel(*ch_id))
+            .unwrap_or_else(ScopeRef::server)
+    } else {
+        ScopeRef::server()
+    };
+    let nick_for_rename = nick.clone();
+    let nick_for_role = nick.clone();
+    let nick_for_mute = nick.clone();
+    let nick_for_ban = nick.clone();
+
+    let store_out = store.clone();
+    let store_jump = store.clone();
+    let store_rename = store.clone();
+    let store_role = store.clone();
+    let store_mute = store.clone();
+    let store_kick = store.clone();
+    let store_ban = store.clone();
+
+    deferred(
+        anchored()
+            .position(menu.position)
+            .anchor(Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                v_flex()
+                    .id("member-context-menu")
+                    .w(POPOVER_WIDTH)
+                    .popover_style(cx)
+                    .p_3()
+                    .gap_2p5()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(move |event, _, cx| {
+                        // Guard against same-event dismissal when right-clicking a different
+                        // member row already opened a replacement menu at `event.position`.
+                        if event.button == MouseButton::Right
+                            && store_out
+                                .read(cx)
+                                .member_menu()
+                                .is_some_and(|active| active.position == event.position)
+                        {
+                            return;
+                        }
+                        with_store(&store_out, cx, |s, cx| s.close_member_menu(cx));
+                    })
+                    .child(if menu.show_directory_details {
+                        h_flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(avatar_with_status(
+                                &nick,
+                                Size::Size(px(36.)),
+                                Some(status),
+                                false,
+                                cx,
+                            ))
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .line_height(px(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(nick),
+                                    )
+                                    .child(
+                                        div()
+                                            .line_height(px(16.))
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(presence_label(status)),
+                                    ),
+                            )
+                            .into_any_element()
+                    } else {
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(avatar_with_status(&nick, Size::Small, None, speaking, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(px(20.))
+                                    .truncate()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child(nick),
+                            )
+                            .into_any_element()
+                    })
+                    .when(menu.show_directory_details, |card| {
+                        card.when_some(act_text, |card, text| {
+                            card.child(
+                                div()
+                                    .line_height(px(16.))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text),
+                            )
+                        })
+                        .when_some(
+                            voice_ch_info,
+                            |card, (ch_id, ch_name)| {
+                                card.child(
+                                    v_flex()
+                                        .gap_1p5()
+                                        .pt_2p5()
+                                        .border_t_1()
+                                        .border_color(cx.theme().border)
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .line_height(px(16.))
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().success)
+                                                        .child(format!(
+                                                            "{}: {ch_name}",
+                                                            t!("app.members.in_voice_channel")
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new((
+                                                        "ctx-jump-ch",
+                                                        ch_id.raw() as u64,
+                                                    ))
+                                                    .outline()
+                                                    .xsmall()
+                                                    .px_2()
+                                                    .flex_shrink_0()
+                                                    .label(t!("app.members.jump_to_channel"))
+                                                    .on_click(move |_, _, cx| {
+                                                        with_store(&store_jump, cx, |s, cx| {
+                                                            s.close_member_menu(cx);
+                                                            s.select_channel(Some(ch_id), cx);
+                                                        });
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                            },
+                        )
+                    })
+                    .when_some(audio_controls, |card, controls| {
+                        card.child(
+                            div()
+                                .pt_2p5()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(controls),
+                        )
+                    })
+                    .when(has_mgmt_actions, |card| {
+                        card.child(
+                            v_flex()
+                                .gap_0p5()
+                                .pt_2p5()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .when(can_rename_member, |list| {
+                                    list.child(
+                                        context_menu_button(
+                                            "ctx-rename-member",
+                                            IconName::Pencil,
+                                            t!("app.members.rename_action"),
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                with_store(&store_rename, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                });
+                                                open_rename_member_dialog(
+                                                    store_rename.clone(),
+                                                    uid,
+                                                    nick_for_rename.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when(can_assign_role, |list| {
+                                    list.child(
+                                        context_menu_button(
+                                            "ctx-assign-role",
+                                            IconName::Shield,
+                                            t!("app.members.assign_role_action"),
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                with_store(&store_role, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                });
+                                                open_assign_role_dialog(
+                                                    store_role.clone(),
+                                                    uid,
+                                                    nick_for_role.clone(),
+                                                    default_scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when(can_mute_member, |list| {
+                                    list.child(
+                                        context_menu_button(
+                                            "ctx-mute-member",
+                                            IconName::MicOff,
+                                            t!("app.members.mute_action"),
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                with_store(&store_mute, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                });
+                                                open_member_mute_dialog(
+                                                    store_mute.clone(),
+                                                    uid,
+                                                    nick_for_mute.clone(),
+                                                    default_scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(has_enforce_actions, |card| {
+                        card.child(
+                            v_flex()
+                                .gap_0p5()
+                                .pt_2p5()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .when(can_kick_member, |list| {
+                                    list.child(
+                                        context_menu_button_loading(
+                                            "ctx-kick-member",
+                                            IconName::UserMinus,
+                                            t!("app.server_settings.members.kick"),
+                                            member_busy,
+                                        )
+                                        .ghost()
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                with_store(&store_kick, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                    s.admin_kick_user(uid, window, cx);
+                                                });
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when(can_ban_member, |list| {
+                                    list.child(
+                                        context_menu_button(
+                                            "ctx-ban-member",
+                                            IconName::Ban,
+                                            if target_is_banned {
+                                                t!("app.server_settings.members.unban")
+                                            } else {
+                                                t!("app.server_settings.members.ban")
+                                            },
+                                        )
+                                        .disabled(member_busy)
+                                        .map(|btn| {
+                                            if target_is_banned {
+                                                btn.ghost()
+                                            } else {
+                                                btn.danger().ghost()
+                                            }
+                                        })
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                with_store(&store_ban, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                });
+                                                if target_is_banned {
+                                                    with_store(&store_ban, cx, |s, cx| {
+                                                        s.admin_set_banned(
+                                                            uid, false, false, window, cx,
+                                                        );
+                                                    });
+                                                } else {
+                                                    let store_confirm = store_ban.clone();
+                                                    open_confirm_dialog(
+                                                        store_ban.clone(),
+                                                        PendingOp::MemberAction(uid),
+                                                        "ctx-confirm-ban",
+                                                        t!("app.confirm.ban_member_title"),
+                                                        Some(nick_for_ban.clone().into()),
+                                                        t!("app.confirm.ban_member_desc"),
+                                                        t!("app.server_settings.members.ban"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.admin_set_banned(
+                                                                        uid, true, true, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
+                    }),
+            ),
+    )
+    .with_priority(1)
+}

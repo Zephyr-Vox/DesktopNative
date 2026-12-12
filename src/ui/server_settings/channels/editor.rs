@@ -1,0 +1,551 @@
+//! Right-column inspector editors for channel groups, channels, and private ACL allowlists.
+
+use crate::app::{AppStore, PendingOp, with_store};
+use crate::model::*;
+use crate::ui::components::{
+    labeled_button_loading, render_list_skeleton, searchable_select, secondary_tag,
+    setting_divided_row, setting_field_row, visibility_toggle_group, warning_tag,
+};
+use crate::ui::server_settings::ServerSettingsView;
+use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
+use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Size,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    input::Input,
+    switch::Switch,
+    v_flex,
+};
+use gpui_kit::{
+    Context, Entity, IntoElement, ParentElement as _, Styled as _, div,
+    prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+impl ServerSettingsView {
+    // Renders the borderless general settings form for a selected group with Save pinned bottom-right.
+    pub(super) fn render_group_editor(
+        &self,
+        group: &ChannelGroup,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let gid = group.id;
+        let etag = group.etag();
+        let busy = self.store.read(cx).is_pending(&PendingOp::GroupMutate(gid));
+
+        v_flex()
+            .flex_1()
+            .w_full()
+            .justify_between()
+            .gap_4()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(setting_field_row(
+                        t!("app.server_settings.channels.name"),
+                        Input::new(&self.channels.name_input).w_64().disabled(busy),
+                    ))
+                    .child(setting_divided_row(
+                        t!("app.server_settings.channels.position"),
+                        Input::new(&self.channels.position_input)
+                            .w_64()
+                            .disabled(busy),
+                        cx,
+                    ))
+                    .child(setting_divided_row(
+                        t!("app.server_settings.channels.visibility"),
+                        visibility_toggle_group(
+                            "ch-visibility-group",
+                            "vis-public",
+                            "vis-private",
+                            self.channels.visibility,
+                            busy,
+                            cx.listener(|this, vis, _, cx| {
+                                this.channels.visibility = *vis;
+                                cx.notify();
+                            }),
+                        ),
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .items_center()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("grp-save-btn")
+                            .primary()
+                            .loading(busy)
+                            .label(t!("app.common.save"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let name = this.channels.name_input.read(cx).value().to_string();
+                                let position = this
+                                    .channels
+                                    .position_input
+                                    .read(cx)
+                                    .value()
+                                    .parse::<i32>()
+                                    .unwrap_or(0);
+                                let visibility = this.channels.visibility;
+                                let store = this.store.clone();
+                                let etag = etag.clone();
+                                with_store(&store, cx, |s, cx| {
+                                    s.update_group(
+                                        UpdateGroupInput {
+                                            group_id: gid,
+                                            if_match: etag,
+                                            name,
+                                            position,
+                                            visibility,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })),
+                    ),
+            )
+    }
+
+    // Renders the borderless general settings form for a selected channel with Save pinned bottom-right.
+    pub(super) fn render_channel_editor(
+        &self,
+        channel: &Channel,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let cid = channel.id;
+        let etag = channel.etag();
+        let busy = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::ChannelMutate(cid));
+        let moving_group = self.channels.parent_group != channel.group_id;
+        let mode_label = match channel.mode {
+            ChannelMode::Voice => t!("app.channel.mode_voice"),
+            ChannelMode::Text => t!("app.channel.mode_text"),
+            ChannelMode::Announcement => t!("app.channel.mode_announcement"),
+        };
+
+        v_flex()
+            .flex_1()
+            .w_full()
+            .justify_between()
+            .gap_4()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(secondary_tag(mode_label))
+                            .when(channel.temporary, |row| {
+                                row.child(warning_tag(t!("app.common.temporary")))
+                            }),
+                    )
+                    .child(setting_field_row(
+                        t!("app.server_settings.channels.name"),
+                        Input::new(&self.channels.name_input).w_64().disabled(busy),
+                    ))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_2()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(setting_field_row(
+                                t!("app.server_settings.channels.parent_group"),
+                                div().w_64().flex_shrink_0().child(searchable_select(
+                                    &self.channels.parent_group_select,
+                                    SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                    busy,
+                                    t!("app.common.search_group"),
+                                )),
+                            ))
+                            .when(moving_group, |box_el| {
+                                box_el.child(Alert::warning(
+                                    "move-group-warn",
+                                    t!("app.server_settings.channels.move_group_warning")
+                                        .to_string(),
+                                ))
+                            }),
+                    )
+                    .child(setting_divided_row(
+                        t!("app.server_settings.channels.visibility"),
+                        visibility_toggle_group(
+                            "ch-visibility-group",
+                            "vis-public",
+                            "vis-private",
+                            self.channels.visibility,
+                            busy,
+                            cx.listener(|this, vis, _, cx| {
+                                this.channels.visibility = *vis;
+                                cx.notify();
+                            }),
+                        ),
+                        cx,
+                    ))
+                    .when(channel.mode == ChannelMode::Voice, |col| {
+                        col.child(setting_divided_row(
+                            t!("app.server_settings.channels.capacity"),
+                            Input::new(&self.channels.capacity_input)
+                                .w_64()
+                                .disabled(busy),
+                            cx,
+                        ))
+                    })
+                    .child(setting_divided_row(
+                        t!("app.server_settings.channels.position"),
+                        Input::new(&self.channels.position_input)
+                            .w_64()
+                            .disabled(busy),
+                        cx,
+                    ))
+                    .child(setting_divided_row(
+                        t!("app.common.pinned"),
+                        Switch::new("ch-pinned-switch")
+                            .checked(self.channels.pinned)
+                            .disabled(busy)
+                            .on_change(cx.listener(|this, val, _, cx| {
+                                this.channels.pinned = *val;
+                                cx.notify();
+                            })),
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .items_center()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("ch-save-btn")
+                            .primary()
+                            .loading(busy)
+                            .label(t!("app.common.save"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let name = this.channels.name_input.read(cx).value().to_string();
+                                let position = this
+                                    .channels
+                                    .position_input
+                                    .read(cx)
+                                    .value()
+                                    .parse::<i32>()
+                                    .unwrap_or(0);
+                                let capacity = this
+                                    .channels
+                                    .capacity_input
+                                    .read(cx)
+                                    .value()
+                                    .parse::<u16>()
+                                    .unwrap_or(256);
+                                let group_id = this.channels.parent_group;
+                                let visibility = this.channels.visibility;
+                                let pinned = this.channels.pinned;
+                                let store = this.store.clone();
+                                let etag = etag.clone();
+                                this.channels.selected_group = group_id;
+                                with_store(&store, cx, |s, cx| {
+                                    s.update_channel(
+                                        UpdateChannelInput {
+                                            channel_id: cid,
+                                            if_match: etag,
+                                            group_id,
+                                            name,
+                                            visibility,
+                                            capacity,
+                                            position,
+                                            pinned,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })),
+                    ),
+            )
+    }
+
+    // Renders the Private ACL allowlist manager for a group or channel.
+    pub(super) fn render_acl_editor(
+        &self,
+        snap: &ServerSnapshot,
+        target: ManagedTarget,
+        store: &Entity<AppStore>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        store.update(cx, |s, cx| match target {
+            ManagedTarget::Group(gid) => s.ensure_group_access(gid, cx),
+            ManagedTarget::Channel(cid) => s.ensure_channel_access(cid, cx),
+        });
+        let (entries, etag, has_private_parent, acl_busy) = match target {
+            ManagedTarget::Group(gid) => {
+                let etag = snap.group_by_id(gid).map(|g| g.etag()).unwrap_or_default();
+                let entries = store
+                    .read(cx)
+                    .group_access_resource(gid)
+                    .and_then(|res| res.data().cloned());
+                let busy = store.read(cx).is_pending(&PendingOp::GroupAclMutate(gid));
+                (entries, etag, false, busy)
+            }
+            ManagedTarget::Channel(cid) => {
+                let ch = snap.channel_by_id(cid);
+                let etag = ch.map(|c| c.etag()).unwrap_or_default();
+                let priv_parent = ch
+                    .and_then(|c| c.group_id)
+                    .and_then(|gid| snap.group_by_id(gid))
+                    .is_some_and(|g| g.visibility == Visibility::Private);
+                let entries = store
+                    .read(cx)
+                    .channel_access_resource(cid)
+                    .and_then(|res| res.data().cloned());
+                let busy = store.read(cx).is_pending(&PendingOp::ChannelAclMutate(cid));
+                (entries, etag, priv_parent, busy)
+            }
+        };
+        let grant_parent = self.channels.grant_parent;
+        let active_trigger = acl_busy.then_some(self.channels.last_acl_trigger).flatten();
+        let users_by_id = snap.user_index();
+
+        v_flex()
+            .flex_1()
+            .w_full()
+            .gap_4()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_3()
+                    .when(has_private_parent, |this| {
+                        this.child(
+                            Checkbox::new("acl-grant-parent")
+                                .checked(grant_parent)
+                                .disabled(acl_busy)
+                                .label(
+                                    t!("app.server_settings.channels.acl_grant_parent").to_string(),
+                                )
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    this.channels.grant_parent = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(setting_field_row(
+                        t!("app.server_settings.channels.acl_add_role"),
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w_56().flex_shrink_0().child(searchable_select(
+                                &self.channels.acl_role_select,
+                                SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                acl_busy,
+                                t!("app.common.search_role"),
+                            )))
+                            .child(
+                                labeled_button_loading(
+                                    "acl-grant-role-btn",
+                                    IconName::Plus,
+                                    t!("app.common.add"),
+                                    Size::Medium,
+                                    active_trigger == Some(AclTrigger::GrantRole),
+                                )
+                                .outline()
+                                .disabled(self.channels.acl_role_key.is_none() || acl_busy)
+                                .on_click(cx.listener({
+                                    let etag = etag.clone();
+                                    let role_key = self.channels.acl_role_key.clone();
+                                    move |this, _, window, cx| {
+                                        let Some(role_key) = role_key.clone() else {
+                                            return;
+                                        };
+                                        this.channels.last_acl_trigger =
+                                            Some(AclTrigger::GrantRole);
+                                        let principal = AccessPrincipal::Role(role_key);
+                                        let store = this.store.clone();
+                                        with_store(&store, cx, |s, cx| match target {
+                                            ManagedTarget::Group(gid) => {
+                                                s.add_group_access(
+                                                    gid, &etag, principal, window, cx,
+                                                );
+                                            }
+                                            ManagedTarget::Channel(cid) => {
+                                                s.add_channel_access(
+                                                    cid,
+                                                    &etag,
+                                                    principal,
+                                                    grant_parent,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }
+                                })),
+                            ),
+                    ))
+                    .child(setting_field_row(
+                        t!("app.server_settings.channels.acl_add_user"),
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().w_56().flex_shrink_0().child(searchable_select(
+                                &self.channels.acl_member_select,
+                                SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                acl_busy,
+                                t!("app.common.search_member"),
+                            )))
+                            .child(
+                                labeled_button_loading(
+                                    "acl-grant-user-btn",
+                                    IconName::Plus,
+                                    t!("app.common.add"),
+                                    Size::Medium,
+                                    active_trigger == Some(AclTrigger::GrantUser),
+                                )
+                                .outline()
+                                .disabled(self.channels.acl_member_id.is_none() || acl_busy)
+                                .on_click(cx.listener({
+                                    let etag = etag.clone();
+                                    let uid = self.channels.acl_member_id;
+                                    move |this, _, window, cx| {
+                                        let Some(uid) = uid else {
+                                            return;
+                                        };
+                                        this.channels.last_acl_trigger =
+                                            Some(AclTrigger::GrantUser);
+                                        let principal = AccessPrincipal::User(uid);
+                                        let store = this.store.clone();
+                                        with_store(&store, cx, |s, cx| match target {
+                                            ManagedTarget::Group(gid) => {
+                                                s.add_group_access(
+                                                    gid, &etag, principal, window, cx,
+                                                );
+                                            }
+                                            ManagedTarget::Channel(cid) => {
+                                                s.add_channel_access(
+                                                    cid,
+                                                    &etag,
+                                                    principal,
+                                                    grant_parent,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    }
+                                })),
+                            ),
+                    )),
+            )
+            .child(
+                v_flex()
+                    .w_full()
+                    .pt_4()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(match entries {
+                        None => render_list_skeleton(3, false, cx).into_any_element(),
+                        Some(entries) => v_flex()
+                            .w_full()
+                            .when(entries.is_empty(), |box_el| {
+                                box_el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.server_settings.channels.acl_empty")),
+                                )
+                            })
+                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                                let access_id = entry.id;
+                                let label = match &entry.principal {
+                                    AccessPrincipal::Role(key) => {
+                                        let role_name = snap
+                                            .roles
+                                            .iter()
+                                            .find(|r| r.key == *key)
+                                            .map(|r| r.display_name.as_str())
+                                            .unwrap_or(key.as_str());
+                                        format!(
+                                            "{}: {role_name}",
+                                            t!("app.server_settings.channels.acl_role_prefix")
+                                        )
+                                    }
+                                    AccessPrincipal::User(uid) => users_by_id
+                                        .get(uid)
+                                        .map(|u| u.nickname.clone())
+                                        .unwrap_or_else(|| uid.to_string()),
+                                };
+                                let etag = etag.clone();
+                                let removing_this =
+                                    active_trigger == Some(AclTrigger::Remove(access_id));
+
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_3()
+                                    .when(idx > 0, |row| {
+                                        row.mt_3()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        labeled_button_loading(
+                                            ("acl-del", access_id.raw() as u64),
+                                            IconName::Trash,
+                                            t!("app.common.remove"),
+                                            Size::Small,
+                                            removing_this,
+                                        )
+                                        .danger()
+                                        .outline()
+                                        .flex_shrink_0()
+                                        .disabled(acl_busy && !removing_this)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.channels.last_acl_trigger =
+                                                    Some(AclTrigger::Remove(access_id));
+                                                let store = this.store.clone();
+                                                with_store(&store, cx, |s, cx| match target {
+                                                    ManagedTarget::Group(gid) => {
+                                                        s.delete_group_access(
+                                                            gid, access_id, &etag, window, cx,
+                                                        );
+                                                    }
+                                                    ManagedTarget::Channel(cid) => {
+                                                        s.delete_channel_access(
+                                                            cid, access_id, &etag, window, cx,
+                                                        );
+                                                    }
+                                                });
+                                            }),
+                                        ),
+                                    )
+                            }))
+                            .into_any_element(),
+                    }),
+            )
+    }
+}

@@ -2,7 +2,7 @@
 
 use crate::app::{ActiveOverlay, AppStore, with_store};
 use crate::model::ServerConnectionState;
-use crate::ui::common::IconLabel;
+use crate::ui::components::IconLabel;
 use crate::ui::dialogs::handle_window_close_request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{

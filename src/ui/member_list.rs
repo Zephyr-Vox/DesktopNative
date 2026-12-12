@@ -1,8 +1,8 @@
 //! Right 232px collapsible member and presence directory.
 
 use crate::app::{AppStore, MemberContextMenu, with_store};
-use crate::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
-use crate::ui::common::{IconLabel, avatar_with_status, localized_activity_type};
+use crate::model::{ActivityPrivacy, Channel, ServerSnapshot, SnowflakeId, UserSummary};
+use crate::ui::components::{IconLabel, avatar_with_status, localized_activity_type};
 use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -16,6 +16,7 @@ use gpui_kit::{
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
+use std::collections::HashMap;
 
 /// Renders the fixed 232px right member directory sidebar.
 pub fn render_member_directory(
@@ -26,6 +27,7 @@ pub fn render_member_directory(
 ) -> impl IntoElement {
     let query = store.read(cx).member_search_query();
     let (online, offline) = snap.partition_members(query);
+    let voice_by_user = snap.voice_channels_by_user();
 
     v_flex()
         .w(MEMBER_SIDEBAR_WIDTH)
@@ -59,6 +61,7 @@ pub fn render_member_directory(
                 .child(render_member_section(
                     store,
                     snap,
+                    &voice_by_user,
                     format!("{} — {}", t!("app.members.online_section"), online.len()),
                     online,
                     cx,
@@ -67,6 +70,7 @@ pub fn render_member_directory(
                 .child(render_member_section(
                     store,
                     snap,
+                    &voice_by_user,
                     format!("{} — {}", t!("app.members.offline_section"), offline.len()),
                     offline,
                     cx,
@@ -78,6 +82,7 @@ pub fn render_member_directory(
 fn render_member_section(
     store: &Entity<AppStore>,
     snap: &ServerSnapshot,
+    voice_by_user: &HashMap<SnowflakeId, &Channel>,
     heading: String,
     members: Vec<&UserSummary>,
     cx: &App,
@@ -93,7 +98,7 @@ fn render_member_section(
             } else {
                 &user.presence
             };
-            let voice_channel = snap.user_voice_channel(uid);
+            let voice_channel = voice_by_user.get(&uid).copied();
             let is_private_act = presence
                 .activity
                 .as_ref()

@@ -6,7 +6,7 @@ use crate::app::{
     with_store,
 };
 use crate::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
-use crate::ui::common::{
+use crate::ui::components::{
     IconLabel, accent_tag, avatar_with_status, labeled_button_loading, secondary_tag,
     signal_status_button,
 };
@@ -88,17 +88,11 @@ fn stage_inner_width(window: &Window, store: &Entity<AppStore>, cx: &App) -> f32
     (viewport_w - reserved - 48.0).max(1.0)
 }
 
-// Computes the responsive `auto-fill` column count for the center stage grid so cards stretch
-// evenly across leftover horizontal space whenever the remaining width cannot fit another card.
-fn stage_grid_cols(
-    window: &Window,
-    store: &Entity<AppStore>,
-    min_card_width: f32,
-    gap: f32,
-    cx: &App,
-) -> u16 {
-    let inner_w = stage_inner_width(window, store, cx).max(min_card_width);
-    (((inner_w + gap) / (min_card_width + gap)).floor() as u16).max(1)
+// Computes the responsive `auto-fill` column count for a pre-measured stage width so cards
+// stretch evenly across leftover horizontal space whenever remaining width cannot fit another card.
+fn grid_cols_for_width(inner_w: f32, min_card_width: f32, gap: f32) -> u16 {
+    let clamped = inner_w.max(min_card_width);
+    (((clamped + gap) / (min_card_width + gap)).floor() as u16).max(1)
 }
 
 // Renders the 48px stage header with channel metadata, preview CTA, and right-sidebar toggle.
@@ -239,13 +233,17 @@ fn render_voice_stage(
 ) -> impl IntoElement {
     let local_joined = snap.local_voice_channel_id() == Some(channel.id);
     let members = snap.members_in_channel(channel.id);
+    let users_by_id = snap.user_index();
     let ch_id = channel.id;
     let full = members.len() >= usize::from(channel.capacity);
-    let local_audio = store.read(cx).local_audio().clone();
+    let store_ref = store.read(cx);
+    let active_sid = store_ref.active_server_id();
+    let local_audio = store_ref.local_audio();
+    let telemetry = store_ref.telemetry().read(cx);
     let gap = 16.0_f32;
     let min_card_w = f32::from(VOICE_CARD_MIN_WIDTH);
     let inner_w = stage_inner_width(window, store, cx).max(min_card_w);
-    let cols = stage_grid_cols(window, store, min_card_w, gap, cx);
+    let cols = grid_cols_for_width(inner_w, min_card_w, gap);
     let partial_single_row = !members.is_empty() && members.len() < usize::from(cols);
     let cell_w =
         ((inner_w - gap * f32::from(cols.saturating_sub(1))) / f32::from(cols)).max(min_card_w);
@@ -320,18 +318,18 @@ fn render_voice_stage(
         } else {
             let cards = members.into_iter().map(|membership| {
                 let uid = membership.user_id;
-                let user = snap.user_by_id(uid);
-                let nick = user
+                let nick = users_by_id
+                    .get(&uid)
                     .map(|u| u.nickname.clone())
                     .unwrap_or_else(|| uid.to_string());
                 let is_self = uid == snap.self_state.id;
                 let speaking = local_joined
-                    && (snap.speaking_users.contains(&uid)
+                    && (telemetry.is_speaking(active_sid, uid)
                         || (is_self && !local_audio.is_mic_muted()));
                 let desktop = local_joined
-                    && (snap.desktop_audio_users.contains(&uid)
+                    && (telemetry.has_desktop_audio(active_sid, uid)
                         || (is_self && local_audio.local_desktop_audio_sharing));
-                let mix = store.read(cx).user_audio(uid);
+                let mix = store_ref.user_audio(uid);
 
                 v_flex()
                     .id(("voice-card", uid.raw() as u64))
@@ -526,8 +524,14 @@ fn render_floating_voice_capsule(
             .into_any_element();
     }
 
-    let local_audio = store.read(cx).local_audio().clone();
-    let stats = snap.voice_stats.clone();
+    let store_ref = store.read(cx);
+    let local_audio = store_ref.local_audio().clone();
+    let stats = store_ref
+        .telemetry()
+        .read(cx)
+        .voice_stats(store_ref.active_server_id())
+        .cloned()
+        .unwrap_or_else(|| snap.voice_stats.clone());
     let encrypted = auth.encrypted;
     let active_flyout = store.read(cx).capsule_flyout();
     let validating_path = store.read(cx).is_voice_validating();
@@ -744,7 +748,7 @@ fn render_floating_voice_capsule(
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .line_height(px(20.))
+                                            .line_height(px(16.))
                                             .text_xs()
                                             .text_color(cx.theme().warning)
                                             .truncate()
@@ -824,7 +828,13 @@ fn render_community_overview(
 ) -> impl IntoElement {
     let (online, _) = snap.partition_members("");
     let voice_channels = snap.voice_channels();
-    let cols = stage_grid_cols(window, store, 230.0, 12.0, cx);
+    let members_by_channel = snap.voice_members_by_channel();
+    let local_voice_ch = snap.local_voice_channel_id();
+    let inner_w = stage_inner_width(window, store, cx);
+    let cols = grid_cols_for_width(inner_w, 230.0, 12.0);
+    let store_ref = store.read(cx);
+    let joining_ch = store_ref.joining_voice_channel_id();
+    let voice_busy = store_ref.is_joining_voice() || store_ref.is_pending(&PendingOp::VoiceLeave);
 
     v_flex()
         .flex_1()
@@ -862,11 +872,19 @@ fn render_community_overview(
                 .child(div().grid().grid_cols(cols).w_full().gap_3().children(
                     voice_channels.into_iter().map(|ch| {
                         let ch_id = ch.id;
-                        let count = snap.members_in_channel(ch_id).len();
+                        let count = members_by_channel.get(&ch_id).map_or(0, Vec::len);
                         let full = count >= usize::from(ch.capacity);
-                        let joining_this = store.read(cx).joining_voice_channel_id() == Some(ch_id);
-                        let voice_busy = store.read(cx).is_joining_voice()
-                            || store.read(cx).is_pending(&PendingOp::VoiceLeave);
+                        let already_joined = local_voice_ch == Some(ch_id);
+                        let joining_this = joining_ch == Some(ch_id);
+                        let join_label = if already_joined {
+                            t!("app.members.in_voice_channel")
+                        } else if full {
+                            t!("app.channel.channel_full")
+                        } else if local_voice_ch.is_some() {
+                            t!("app.channel.switch_voice")
+                        } else {
+                            t!("app.channel.join_voice")
+                        };
 
                         panel_card(cx)
                             .id(("overview-voice-card", ch_id.raw() as u64))
@@ -927,12 +945,22 @@ fn render_community_overview(
                                     )
                                     .child(
                                         Button::new(("overview-join-btn", ch_id.raw() as u64))
-                                            .primary()
+                                            .map(|b| {
+                                                if already_joined {
+                                                    b.outline()
+                                                } else {
+                                                    b.primary()
+                                                }
+                                            })
                                             .small()
                                             .flex_shrink_0()
                                             .loading(joining_this)
-                                            .disabled(full || (voice_busy && !joining_this))
-                                            .label(t!("app.channel.join_voice"))
+                                            .disabled(
+                                                already_joined
+                                                    || full
+                                                    || (voice_busy && !joining_this),
+                                            )
+                                            .label(join_label)
                                             .on_click({
                                                 let store = store.clone();
                                                 move |_, window, cx| {

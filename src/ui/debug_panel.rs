@@ -4,7 +4,7 @@
 use crate::app::{AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{AuthRevokedReason, MockPersona};
-use crate::ui::common::{IconLabel, labeled_button};
+use crate::ui::components::{IconLabel, labeled_button};
 use crate::ui::dialogs::open_close_confirm_dialog;
 use crate::ui::tokens::{DEBUG_PANEL_WIDTH, HEADER_HEIGHT};
 use gpui_kit::assets::IconName;
@@ -443,13 +443,13 @@ fn store_switch(
         }))
 }
 
-// Renders a compact labeled switch row wired to a `DebugControls` callback.
+// Renders a compact labeled switch row wired to a `DebugRuntime` callback.
 fn debug_switch(
     id: &'static str,
     label: gpui_kit::SharedString,
     checked: bool,
     store: &Entity<AppStore>,
-    action: fn(&mut dyn crate::model::DebugControls, &str),
+    action: fn(&dyn crate::runtime::DebugRuntime, &str),
 ) -> impl IntoElement {
     let store = store.clone();
     h_flex()

@@ -1,0 +1,235 @@
+//! Reusable form rows, searchable selects, segmented visibility pickers, ServerCard previews,
+//! and popover volume slider headers shared across settings overlays, dialogs, and onboarding.
+
+use crate::model::{ServerCard, ServerCardError, Visibility};
+use crate::ui::components::badges::{secondary_tag, success_tag, warning_tag};
+use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _,
+    alert::Alert,
+    button::{Toggle, ToggleGroup, ToggleVariants as _},
+    h_flex,
+    select::{Select, SelectDelegate, SelectState},
+    v_flex,
+};
+use gpui_kit::{
+    App, ElementId, Entity, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Renders a stacked form field (`text_sm().font_medium()` label + `8px` gap + control)
+/// shared by onboarding cards and modal dialogs.
+pub fn stacked_field(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .gap_2()
+        .child(field_label(label))
+        .child(control)
+}
+
+/// Renders a standard two-column settings form row (`text_sm` label on the left, control on the right).
+pub fn setting_field_row(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .text_sm()
+                .line_height(px(20.))
+                .flex_shrink_0()
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+/// Wraps a [`setting_field_row`] with the standard top horizontal divider (`pt_3().border_t_1()`).
+pub fn setting_divided_row(
+    label: impl Into<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .w_full()
+        .pt_3()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .child(setting_field_row(label, control))
+}
+
+/// Builds a standardized searchable [`Select`] configured with full-width trigger, match
+/// highlighting, capped popup menu height, disabled state, and localized search placeholder.
+pub fn searchable_select<D: SelectDelegate + 'static>(
+    state: &Entity<SelectState<D>>,
+    menu_max_h: Pixels,
+    disabled: bool,
+    search_placeholder: impl Into<SharedString>,
+) -> Select<D> {
+    Select::new(state)
+        .w_full()
+        .menu_max_h(menu_max_h)
+        .disabled(disabled)
+        .highlight_matches(true)
+        .search_placeholder(search_placeholder.into())
+}
+
+/// Renders a two-column Server Settings row containing a left-aligned label and a fixed-width
+/// (`w_64`) right-aligned searchable [`Select`] capped to [`SETTINGS_SELECT_MENU_MAX_HEIGHT`].
+pub fn setting_select_row<D: SelectDelegate + 'static>(
+    label: impl Into<SharedString>,
+    state: &Entity<SelectState<D>>,
+    disabled: bool,
+    search_placeholder: impl Into<SharedString>,
+    with_top_divider: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let control = div().w_64().flex_shrink_0().child(searchable_select(
+        state,
+        SETTINGS_SELECT_MENU_MAX_HEIGHT,
+        disabled,
+        search_placeholder,
+    ));
+    let row = setting_field_row(label, control);
+    div()
+        .w_full()
+        .when(with_top_divider, |wrap| {
+            wrap.pt_3().border_t_1().border_color(cx.theme().border)
+        })
+        .child(row)
+}
+
+/// Renders the standardized segmented `Public / Private` visibility picker shared across the
+/// channel/group inspector and creation dialogs.
+pub fn visibility_toggle_group(
+    group_id: impl Into<ElementId>,
+    public_id: impl Into<ElementId>,
+    private_id: impl Into<ElementId>,
+    visibility: Visibility,
+    disabled: bool,
+    on_change: impl Fn(&Visibility, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    ToggleGroup::new(group_id)
+        .outline()
+        .segmented()
+        .single()
+        .disabled(disabled)
+        .child(
+            Toggle::new(public_id)
+                .px_3()
+                .label(t!("app.common.public"))
+                .checked(visibility == Visibility::Public),
+        )
+        .child(
+            Toggle::new(private_id)
+                .px_3()
+                .label(t!("app.common.private"))
+                .checked(visibility == Visibility::Private),
+        )
+        .on_click(move |checks: &Vec<bool>, window, cx| {
+            if checks.first().copied().unwrap_or(false) {
+                on_change(&Visibility::Public, window, cx);
+            } else if checks.get(1).copied().unwrap_or(false) {
+                on_change(&Visibility::Private, window, cx);
+            }
+        })
+}
+
+/// Renders the parsed `ServerCard` summary box (validity badge, TLS/Plaintext badge, host:port,
+/// optional SPKI preview, and plaintext warning or parse error alert) shared by the Add Server
+/// onboarding flow and the Edit Server modal dialog.
+pub fn render_server_card_preview(
+    id_prefix: &'static str,
+    result: Result<ServerCard, ServerCardError>,
+    cx: &App,
+) -> impl IntoElement {
+    match result {
+        Ok(parsed) => v_flex()
+            .w_full()
+            .gap_3()
+            .child(
+                v_flex()
+                    .p_3()
+                    .gap_1p5()
+                    .rounded_lg()
+                    .bg(cx.theme().secondary)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .child(success_tag(t!("app.onboarding.card_preview_valid")))
+                            .child(if parsed.tls {
+                                secondary_tag(t!("app.server_menu.tls_pinned"))
+                            } else {
+                                warning_tag(t!("app.server_menu.plaintext_badge"))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .child(format!("{}:{}", parsed.host, parsed.port)),
+                    )
+                    .when_some(parsed.short_fingerprint(), |box_el, fp| {
+                        box_el.child(
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("SPKI: {fp}")),
+                        )
+                    }),
+            )
+            .when(!parsed.tls, |box_el| {
+                box_el.child(Alert::warning(
+                    (id_prefix, 1_u64),
+                    t!("app.onboarding.plaintext_warning").to_string(),
+                ))
+            })
+            .into_any_element(),
+        Err(err) => Alert::error((id_prefix, 2_u64), err.to_string()).into_any_element(),
+    }
+}
+
+/// Renders a compact `text_xs` header row pairing a truncated label with a right-aligned tabular
+/// volume percentage readout (`0%..200%`), shared across voice flyouts and peer audio popovers.
+pub fn volume_slider_header(
+    label: impl Into<SharedString>,
+    volume: f32,
+    muted_label: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let pct = format!("{}%", volume.round() as i32);
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .line_height(px(16.))
+                .truncate()
+                .text_xs()
+                .when(muted_label, |d| d.text_color(cx.theme().muted_foreground))
+                .child(label.into()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .line_height(px(16.))
+                .font_features(tabular_numerals())
+                .text_color(cx.theme().muted_foreground)
+                .child(pct),
+        )
+}

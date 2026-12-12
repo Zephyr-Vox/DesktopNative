@@ -9,7 +9,7 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{Permission, ServerProfile, ServerSnapshot};
-use crate::ui::common::{
+use crate::ui::components::{
     labeled_button, labeled_button_loading, localized_feature_name, secondary_tag, success_tag,
     warning_tag,
 };
@@ -842,10 +842,17 @@ impl Render for ServerSettingsView {
                 header_bar(cx)
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w_0()
                             .items_center()
                             .gap_2()
-                            .child(section_heading(t!("app.server_settings.title")))
-                            .child(secondary_tag(snap.server_name.clone())),
+                            .child(section_heading(t!("app.server_settings.title")).flex_shrink_0())
+                            .child(secondary_tag(
+                                div()
+                                    .max_w(px(260.))
+                                    .truncate()
+                                    .child(snap.server_name.clone()),
+                            )),
                     )
                     .child(
                         labeled_button(

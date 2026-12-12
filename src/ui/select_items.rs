@@ -4,7 +4,7 @@
 use crate::model::{
     ChannelMode, Role, ScopeRef, ServerSnapshot, SnowflakeId, UserDetail, UserSummary,
 };
-use crate::ui::common::IconLabel;
+use crate::ui::components::IconLabel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::select::{SearchableVec, SelectGroup, SelectItem};

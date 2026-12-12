@@ -7,9 +7,9 @@ use crate::app::{
 };
 use crate::model::{
     ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
-    ServerProfile, ServerSnapshot, Visibility,
+    ServerProfile, ServerSnapshot, SnowflakeId, UserSummary, Visibility, VoiceMembership,
 };
-use crate::ui::common::{
+use crate::ui::components::{
     IconLabel, avatar_with_status, context_menu_button, context_menu_button_loading,
     localized_activity_type, presence_color, presence_label, secondary_tag, status_dot,
     warning_tag,
@@ -33,6 +33,7 @@ use gpui_kit::{
     px,
 };
 use rust_i18n::t;
+use std::collections::HashMap;
 
 /// Renders the fixed 240px left sidebar containing the channel tree and bottom docks.
 pub fn render_channel_sidebar(
@@ -45,6 +46,8 @@ pub fn render_channel_sidebar(
     let local_voice_ch = snap.local_voice_channel_id();
     let ungrouped_channels = snap.sorted_ungrouped_channels();
     let has_ungrouped = !ungrouped_channels.is_empty();
+    let users_by_id = snap.user_index();
+    let members_by_channel = snap.voice_members_by_channel();
 
     v_flex()
         .w(CHANNEL_SIDEBAR_WIDTH)
@@ -64,10 +67,16 @@ pub fn render_channel_sidebar(
                 .gap_1()
                 .overflow_y_scrollbar()
                 .children(ungrouped_channels.into_iter().map(|ch| {
+                    let members = members_by_channel
+                        .get(&ch.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
                     render_channel_block(
                         store,
                         snap,
+                        &users_by_id,
                         ch,
+                        members,
                         selected_channel_id == Some(ch.id),
                         local_voice_ch == Some(ch.id),
                         cx,
@@ -129,10 +138,16 @@ pub fn render_channel_sidebar(
                                 )
                                 .when(!collapsed, |this| {
                                     this.children(group_channels.into_iter().map(|ch| {
+                                        let members = members_by_channel
+                                            .get(&ch.id)
+                                            .map(Vec::as_slice)
+                                            .unwrap_or(&[]);
                                         render_channel_block(
                                             store,
                                             snap,
+                                            &users_by_id,
                                             ch,
+                                            members,
                                             selected_channel_id == Some(ch.id),
                                             local_voice_ch == Some(ch.id),
                                             cx,
@@ -305,26 +320,28 @@ fn render_server_header(
 }
 
 // Renders one channel row and (for voice channels) directly expands all active voice members.
+#[allow(clippy::too_many_arguments)]
 fn render_channel_block(
     store: &Entity<AppStore>,
     snap: &ServerSnapshot,
+    users_by_id: &HashMap<SnowflakeId, &UserSummary>,
     channel: &Channel,
+    members: &[&VoiceMembership],
     selected: bool,
     local_joined: bool,
     cx: &App,
 ) -> impl IntoElement {
     let channel_id = channel.id;
     let is_voice = channel.mode == ChannelMode::Voice;
-    let members = if is_voice {
-        snap.members_in_channel(channel_id)
-    } else {
-        Vec::new()
-    };
+    let members = if is_voice { members } else { &[] };
     let member_count = members.len();
     let is_full = is_voice && member_count >= usize::from(channel.capacity);
-    let joining_this = is_voice && store.read(cx).joining_voice_channel_id() == Some(channel_id);
-    let voice_busy =
-        store.read(cx).is_joining_voice() || store.read(cx).is_pending(&PendingOp::VoiceLeave);
+    let store_ref = store.read(cx);
+    let joining_this = is_voice && store_ref.joining_voice_channel_id() == Some(channel_id);
+    let voice_busy = store_ref.is_joining_voice() || store_ref.is_pending(&PendingOp::VoiceLeave);
+    let active_sid = store_ref.active_server_id();
+    let local_audio = store_ref.local_audio();
+    let telemetry = store_ref.telemetry().read(cx);
 
     let mode_icon = match channel.mode {
         ChannelMode::Voice => IconName::Volume2,
@@ -433,21 +450,20 @@ fn render_channel_block(
                     .pl_4()
                     .pt_0p5()
                     .gap_0p5()
-                    .children(members.into_iter().map(|membership| {
+                    .children(members.iter().map(|membership| {
                         let uid = membership.user_id;
-                        let nick = snap
-                            .user_by_id(uid)
+                        let nick = users_by_id
+                            .get(&uid)
                             .map(|u| u.nickname.clone())
                             .unwrap_or_else(|| uid.to_string());
                         let is_self = uid == snap.self_state.id;
-                        let local_audio = store.read(cx).local_audio();
                         let speaking = local_joined
-                            && (snap.speaking_users.contains(&uid)
+                            && (telemetry.is_speaking(active_sid, uid)
                                 || (is_self && !local_audio.is_mic_muted()));
                         let desktop_audio = local_joined
-                            && (snap.desktop_audio_users.contains(&uid)
+                            && (telemetry.has_desktop_audio(active_sid, uid)
                                 || (is_self && local_audio.local_desktop_audio_sharing));
-                        let locally_muted = store.read(cx).user_audio(uid).locally_muted;
+                        let locally_muted = store_ref.user_audio(uid).locally_muted;
 
                         // Keep the local user's row persistently highlighted with the same
                         // `sidebar_accent` surface used for active channels and row hover.

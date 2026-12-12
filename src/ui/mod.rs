@@ -2,10 +2,11 @@
 
 pub mod account_settings;
 pub mod channel_tree;
-pub mod common;
+pub mod components;
 pub mod debug_panel;
 pub mod dialogs;
 pub mod member_list;
+pub mod member_menu;
 pub mod onboarding;
 pub mod personal_settings;
 pub mod select_items;
@@ -22,11 +23,10 @@ use crate::i18n::AppLocale;
 use crate::model::{AuthRevokedReason, ServerConnectionState};
 use crate::ui::account_settings::AccountSettingsView;
 use crate::ui::channel_tree::render_channel_sidebar;
-use crate::ui::common::{
-    IconLabel, auth_revoked_message, render_member_context_menu, render_workspace_skeleton,
-};
+use crate::ui::components::{IconLabel, auth_revoked_message, render_workspace_skeleton};
 use crate::ui::debug_panel::render_debug_panel;
 use crate::ui::member_list::render_member_directory;
+use crate::ui::member_menu::render_member_context_menu;
 use crate::ui::onboarding::OnboardingView;
 use crate::ui::personal_settings::AppSettingsView;
 use crate::ui::server_rail::{render_server_context_menu, render_server_rail};
@@ -88,8 +88,15 @@ impl RootView {
                 .placeholder(t!("app.members.search_placeholder").to_string())
         });
 
-        // Propagate store notifications and live search text changes to RootView.
+        // Propagate store notifications, workspace-scoped voice telemetry, and live search text
+        // changes to RootView. Full-screen settings/onboarding overlays ignore 30Hz telemetry ticks.
         let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let telemetry = store.read(cx).telemetry().clone();
+        let telemetry_sub = cx.observe(&telemetry, |this, _, cx| {
+            if this.store.read(cx).active_overlay() == ActiveOverlay::None {
+                cx.notify();
+            }
+        });
         let search_sub = cx.subscribe(&member_search_input, {
             let store = store.clone();
             move |_, input, event: &InputEvent, cx| {
@@ -109,7 +116,7 @@ impl RootView {
             server_settings,
             member_search_input,
             last_locale: locale,
-            _subscriptions: vec![store_sub, search_sub],
+            _subscriptions: vec![store_sub, telemetry_sub, search_sub],
         }
     }
 

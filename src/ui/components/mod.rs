@@ -1,0 +1,30 @@
+//! Reusable presentation primitives built strictly on `gpui-kit` native tokens.
+//!
+//! Organized by responsibility into focused submodules (`buttons`, `badges`, `avatar`, `labels`,
+//! `forms`, `skeletons`) and re-exported here for ergonomic imports across views.
+
+pub mod avatar;
+pub mod badges;
+pub mod buttons;
+pub mod forms;
+pub mod labels;
+pub mod skeletons;
+
+pub use avatar::{avatar_with_status, server_monogram, user_avatar};
+pub use badges::{
+    accent_tag, auth_revoked_message, danger_tag, presence_color, presence_label, secondary_tag,
+    status_dot, success_tag, warning_tag,
+};
+pub use buttons::{
+    IconLabel, context_menu_button, context_menu_button_loading, icon_label_button, labeled_button,
+    labeled_button_loading, setting_dropdown_button, signal_status_button,
+};
+pub use forms::{
+    render_server_card_preview, searchable_select, setting_divided_row, setting_field_row,
+    setting_select_row, stacked_field, visibility_toggle_group, volume_slider_header,
+};
+pub use labels::{
+    audio_device_label, desktop_source_icon, desktop_source_label, localized_activity_type,
+    localized_feature_name,
+};
+pub use skeletons::{render_list_skeleton, render_workspace_skeleton};

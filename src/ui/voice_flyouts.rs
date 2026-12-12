@@ -5,7 +5,9 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::model::{LocalInputMode, VoiceStats};
 use crate::ui::channel_tree::render_voice_stats_card;
-use crate::ui::common::{IconLabel, audio_device_label, desktop_source_icon, desktop_source_label};
+use crate::ui::components::{
+    IconLabel, audio_device_label, desktop_source_icon, desktop_source_label, volume_slider_header,
+};
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -1100,35 +1102,10 @@ fn render_plain_volume_slider_section(
     slider: &Entity<SliderState>,
     cx: &App,
 ) -> impl IntoElement {
-    let pct = format!("{}%", volume.round() as i32);
-
     v_flex()
         .w_full()
         .px_2()
         .gap_2()
-        .child(
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w_0()
-                        .line_height(px(16.))
-                        .truncate()
-                        .text_xs()
-                        .child(label.into()),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .line_height(px(16.))
-                        .font_features(tabular_numerals())
-                        .text_color(cx.theme().muted_foreground)
-                        .child(pct),
-                ),
-        )
+        .child(volume_slider_header(label, volume, false, cx))
         .child(Slider::new(slider).horizontal())
 }

@@ -2,14 +2,14 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{
+use crate::ui::components::{
     accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
-    secondary_tag, user_avatar,
+    secondary_tag, setting_divided_row, setting_select_row, user_avatar,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, modal_heading, tabular_numerals};
+use crate::ui::tokens::{modal_heading, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
@@ -18,7 +18,7 @@ use gpui_kit::component::{
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputState},
-    select::{SearchableVec, Select, SelectEvent, SelectState},
+    select::{SearchableVec, SelectEvent, SelectState},
     spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
@@ -538,76 +538,28 @@ impl ServerSettingsView {
                     v_flex()
                         .w_full()
                         .gap_3()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .line_height(px(20.))
-                                        .flex_shrink_0()
-                                        .child(t!("app.server_settings.invites.role")),
-                                )
-                                .child(
-                                    div().w_64().flex_shrink_0().child(
-                                        Select::new(&self.members.invite_role_select)
-                                            .w_full()
-                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
-                                            .disabled(creating_invite)
-                                            .highlight_matches(true)
-                                            .search_placeholder(
-                                                t!("app.common.search_role").to_string(),
-                                            ),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .line_height(px(20.))
-                                        .flex_shrink_0()
-                                        .child(t!("app.server_settings.invites.uses")),
-                                )
-                                .child(
-                                    Input::new(&self.members.invite_uses_input)
-                                        .w_64()
-                                        .disabled(creating_invite),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .line_height(px(20.))
-                                        .flex_shrink_0()
-                                        .child(t!("app.server_settings.invites.expires_in_hours")),
-                                )
-                                .child(
-                                    Input::new(&self.members.invite_hours_input)
-                                        .w_64()
-                                        .disabled(creating_invite),
-                                ),
-                        )
+                        .child(setting_select_row(
+                            t!("app.server_settings.invites.role"),
+                            &self.members.invite_role_select,
+                            creating_invite,
+                            t!("app.common.search_role"),
+                            false,
+                            cx,
+                        ))
+                        .child(setting_divided_row(
+                            t!("app.server_settings.invites.uses"),
+                            Input::new(&self.members.invite_uses_input)
+                                .w_64()
+                                .disabled(creating_invite),
+                            cx,
+                        ))
+                        .child(setting_divided_row(
+                            t!("app.server_settings.invites.expires_in_hours"),
+                            Input::new(&self.members.invite_hours_input)
+                                .w_64()
+                                .disabled(creating_invite),
+                            cx,
+                        ))
                         .child(
                             h_flex()
                                 .w_full()

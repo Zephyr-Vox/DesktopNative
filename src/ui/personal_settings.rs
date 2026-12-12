@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{CloseWindowBehavior, LocalAudioSettings, LocalInputMode};
-use crate::ui::common::{audio_device_label, labeled_button, setting_dropdown_button};
+use crate::ui::components::{audio_device_label, labeled_button, setting_dropdown_button};
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
@@ -60,13 +60,14 @@ impl AppSettingsView {
             }
         });
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
 
         Self {
             store,
             settings_state,
             vad_slider,
             last_synced_tab: None,
-            _subscriptions: vec![vad_sub, settings_sub],
+            _subscriptions: vec![vad_sub, settings_sub, store_sub],
         }
     }
 

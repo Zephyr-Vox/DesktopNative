@@ -6,7 +6,7 @@ use crate::model::{
     CloseWindowAction, CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
     server_card::normalize_fingerprint,
 };
-use crate::ui::common::{secondary_tag, success_tag, warning_tag};
+use crate::ui::components::{render_server_card_preview, searchable_select, stacked_field};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
@@ -20,7 +20,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     notification::Notification,
     radio::{Radio, RadioGroup},
-    select::{SearchableVec, Select, SelectGroup, SelectState},
+    select::{SearchableVec, SelectGroup, SelectState},
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
@@ -76,11 +76,7 @@ pub fn dialog_form() -> Div {
 
 /// Builds a standardized dialog form field (`text_sm().font_medium()` label + `8px` gap + control).
 pub fn dialog_field(label: impl Into<SharedString>, control: impl IntoElement) -> impl IntoElement {
-    v_flex()
-        .w_full()
-        .gap_2()
-        .child(field_label(label))
-        .child(control)
+    stacked_field(label, control)
 }
 
 /// Builds a standardized two-button [`DialogFooter`] (`Cancel` outline on the left, confirm
@@ -273,48 +269,8 @@ impl Render for EditServerDialogBody {
                         .cleanable(true)
                         .disabled(busy),
                 ))
-                .when_some(parsed_preview, |card, result| match result {
-                    Ok(parsed) => card
-                        .child(
-                            v_flex()
-                                .p_3()
-                                .gap_1p5()
-                                .rounded_lg()
-                                .bg(cx.theme().secondary)
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    h_flex()
-                                        .justify_between()
-                                        .items_center()
-                                        .child(success_tag(t!("app.onboarding.card_preview_valid")))
-                                        .child(if parsed.tls {
-                                            secondary_tag(t!("app.server_menu.tls_pinned"))
-                                        } else {
-                                            warning_tag(t!("app.server_menu.plaintext_badge"))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .child(format!("{}:{}", parsed.host, parsed.port)),
-                                )
-                                .when_some(parsed.short_fingerprint(), |box_el, fp| {
-                                    box_el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("SPKI: {fp}")),
-                                    )
-                                }),
-                        )
-                        .when(!parsed.tls, |box_el| {
-                            box_el.child(Alert::warning(
-                                "edit-card-plain-warn",
-                                t!("app.onboarding.plaintext_warning").to_string(),
-                            ))
-                        }),
-                    Err(err) => card.child(Alert::error("edit-card-parse-err", err.to_string())),
+                .when_some(parsed_preview, |card, result| {
+                    card.child(render_server_card_preview("edit-card", result, cx))
                 })
             })
             .when(self.manual_mode, |form| {
@@ -557,21 +513,21 @@ pub fn open_assign_role_dialog(
             dialog_form()
                 .child(dialog_field(
                     t!("app.server_settings.invites.role"),
-                    Select::new(&role_select)
-                        .w_full()
-                        .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
-                        .disabled(loading)
-                        .highlight_matches(true)
-                        .search_placeholder(t!("app.common.search_role").to_string()),
+                    searchable_select(
+                        &role_select,
+                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        loading,
+                        t!("app.common.search_role"),
+                    ),
                 ))
                 .child(dialog_field(
                     t!("app.server_settings.rbac.scope_type"),
-                    Select::new(&scope_select)
-                        .w_full()
-                        .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
-                        .disabled(loading)
-                        .highlight_matches(true)
-                        .search_placeholder(t!("app.common.search_scope").to_string()),
+                    searchable_select(
+                        &scope_select,
+                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        loading,
+                        t!("app.common.search_scope"),
+                    ),
                 )),
         )
         .footer(standard_dialog_footer_loading(
@@ -617,12 +573,12 @@ impl Render for MuteDialogBody {
         dialog_form()
             .child(dialog_field(
                 t!("app.server_settings.rbac.scope_type"),
-                Select::new(&self.scope_select)
-                    .w_full()
-                    .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
-                    .disabled(loading)
-                    .highlight_matches(true)
-                    .search_placeholder(t!("app.common.search_scope").to_string()),
+                searchable_select(
+                    &self.scope_select,
+                    DIALOG_SELECT_MENU_MAX_HEIGHT,
+                    loading,
+                    t!("app.common.search_scope"),
+                ),
             ))
             .child(dialog_field(
                 t!("app.server_settings.mutes.kind"),

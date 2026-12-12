@@ -4,17 +4,19 @@
 
 use crate::app::{PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{labeled_button_loading, render_list_skeleton, secondary_tag, warning_tag};
+use crate::ui::components::{
+    labeled_button_loading, render_list_skeleton, secondary_tag, setting_divided_row,
+    setting_select_row, warning_tag,
+};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Size, StyledExt as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
-    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
+    select::{SearchableVec, SelectEvent, SelectGroup, SelectState},
     spinner::Spinner,
     v_flex,
 };
@@ -114,6 +116,7 @@ impl ServerSettingsView {
         let has_timed = mutes
             .as_ref()
             .is_some_and(|list| list.iter().any(|m| m.expires_at.is_some()));
+        let users_by_id = snap.user_index();
 
         v_flex()
             .w_full()
@@ -123,76 +126,42 @@ impl ServerSettingsView {
                     v_flex()
                         .w_full()
                         .gap_3()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .line_height(px(20.))
-                                        .flex_shrink_0()
-                                        .child(t!("app.server_settings.rbac.scope_type")),
-                                )
-                                .child(
-                                    div().w_64().flex_shrink_0().child(
-                                        Select::new(&self.mutes.scope_select)
-                                            .w_full()
-                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
-                                            .highlight_matches(true)
-                                            .search_placeholder(
-                                                t!("app.common.search_scope").to_string(),
-                                            ),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap_4()
-                                .pt_3()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .line_height(px(20.))
-                                        .flex_shrink_0()
-                                        .child(t!("app.server_settings.mutes.kind")),
-                                )
-                                .child(
-                                    ToggleGroup::new("mute-filter-kind-group")
-                                        .outline()
-                                        .segmented()
-                                        .single()
-                                        .children(FILTER_OPTIONS.into_iter().enumerate().map(
-                                            |(idx, opt)| {
-                                                let label: SharedString = match opt {
-                                                    None => t!("app.common.all").into(),
-                                                    Some(kind) => mute_kind_label(kind),
-                                                };
-                                                Toggle::new(("mute-filter-opt", idx))
-                                                    .px_2p5()
-                                                    .label(label)
-                                                    .checked(filter == opt)
-                                            },
-                                        ))
-                                        .on_click(cx.listener(
-                                            |this, checks: &Vec<bool>, _, cx| {
-                                                if let Some(idx) = checks.iter().position(|&c| c)
-                                                    && let Some(&next) = FILTER_OPTIONS.get(idx)
-                                                {
-                                                    this.mutes.kind_filter = next;
-                                                    cx.notify();
-                                                }
-                                            },
-                                        )),
-                                ),
-                        ),
+                        .child(setting_select_row(
+                            t!("app.server_settings.rbac.scope_type"),
+                            &self.mutes.scope_select,
+                            false,
+                            t!("app.common.search_scope"),
+                            false,
+                            cx,
+                        ))
+                        .child(setting_divided_row(
+                            t!("app.server_settings.mutes.kind"),
+                            ToggleGroup::new("mute-filter-kind-group")
+                                .outline()
+                                .segmented()
+                                .single()
+                                .children(FILTER_OPTIONS.into_iter().enumerate().map(
+                                    |(idx, opt)| {
+                                        let label: SharedString = match opt {
+                                            None => t!("app.common.all").into(),
+                                            Some(kind) => mute_kind_label(kind),
+                                        };
+                                        Toggle::new(("mute-filter-opt", idx))
+                                            .px_2p5()
+                                            .label(label)
+                                            .checked(filter == opt)
+                                    },
+                                ))
+                                .on_click(cx.listener(|this, checks: &Vec<bool>, _, cx| {
+                                    if let Some(idx) = checks.iter().position(|&c| c)
+                                        && let Some(&next) = FILTER_OPTIONS.get(idx)
+                                    {
+                                        this.mutes.kind_filter = next;
+                                        cx.notify();
+                                    }
+                                })),
+                            cx,
+                        )),
                 ),
             )
             .child(
@@ -214,8 +183,8 @@ impl ServerSettingsView {
                             .children(mutes.into_iter().enumerate().map(|(idx, mute)| {
                                 let mid = mute.id;
                                 let etag = mute.etag();
-                                let nick = snap
-                                    .user_by_id(mute.user_id)
+                                let nick = users_by_id
+                                    .get(&mute.user_id)
                                     .map(|u| u.nickname.clone())
                                     .unwrap_or_else(|| mute.user_id.to_string());
                                 let is_permanent = mute.expires_at.is_none();
