@@ -386,12 +386,12 @@ pub fn render_mic_flyout(
             t!("app.voice.input_volume"),
             audio.input_volume,
             &input_slider,
-            if audio.local_mic_muted {
+            if audio.is_mic_muted() {
                 IconName::MicOff
             } else {
                 IconName::Mic
             },
-            audio.local_mic_muted,
+            audio.is_mic_muted(),
             {
                 let store = store.clone();
                 move |_, _, cx| {
@@ -454,12 +454,12 @@ pub fn render_speaker_flyout(
             t!("app.voice.output_volume"),
             audio.output_volume,
             &output_slider,
-            if audio.local_deafened {
+            if audio.is_deafened() {
                 IconName::VolumeOff
             } else {
                 IconName::Volume2
             },
-            audio.local_deafened,
+            audio.is_deafened(),
             {
                 let store = store.clone();
                 move |_, _, cx| {

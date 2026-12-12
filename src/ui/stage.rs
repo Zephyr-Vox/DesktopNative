@@ -327,7 +327,7 @@ fn render_voice_stage(
                 let is_self = uid == snap.self_state.id;
                 let speaking = local_joined
                     && (snap.speaking_users.contains(&uid)
-                        || (is_self && !local_audio.local_mic_muted));
+                        || (is_self && !local_audio.is_mic_muted()));
                 let desktop = local_joined
                     && (snap.desktop_audio_users.contains(&uid)
                         || (is_self && local_audio.local_desktop_audio_sharing));
@@ -621,13 +621,13 @@ fn render_floating_voice_capsule(
                     store,
                     Button::new("capsule-mic")
                         .map(|btn| {
-                            if local_audio.local_mic_muted {
+                            if local_audio.is_mic_muted() {
                                 btn.danger()
                             } else {
                                 btn.secondary()
                             }
                         })
-                        .icon(Icon::new(if local_audio.local_mic_muted {
+                        .icon(Icon::new(if local_audio.is_mic_muted() {
                             IconName::MicOff
                         } else {
                             IconName::Mic
@@ -648,13 +648,13 @@ fn render_floating_voice_capsule(
                     store,
                     Button::new("capsule-deafen")
                         .map(|btn| {
-                            if local_audio.local_deafened {
+                            if local_audio.is_deafened() {
                                 btn.danger()
                             } else {
                                 btn.secondary()
                             }
                         })
-                        .icon(Icon::new(if local_audio.local_deafened {
+                        .icon(Icon::new(if local_audio.is_deafened() {
                             IconName::VolumeOff
                         } else {
                             IconName::Volume2

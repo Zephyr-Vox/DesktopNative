@@ -442,7 +442,7 @@ fn render_channel_block(
                         let local_audio = store.read(cx).local_audio();
                         let speaking = local_joined
                             && (snap.speaking_users.contains(&uid)
-                                || (is_self && !local_audio.local_mic_muted));
+                                || (is_self && !local_audio.is_mic_muted()));
                         let desktop_audio = local_joined
                             && (snap.desktop_audio_users.contains(&uid)
                                 || (is_self && local_audio.local_desktop_audio_sharing));

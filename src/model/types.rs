@@ -736,6 +736,60 @@ pub enum LocalInputMode {
     PushToTalk,
 }
 
+/// Client-local microphone and speaker mute state machine.
+///
+/// Encoding mute/deafen combinations as four legal states makes the invalid `(mic on, speaker off)`
+/// combination unrepresentable while preserving whether deafening interrupted a live microphone or
+/// an already self-muted microphone so undeafening restores the exact prior mic state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalVoiceMuteState {
+    /// Microphone live and speaker output active.
+    #[default]
+    Live,
+    /// Microphone manually muted while speaker output stays active.
+    SelfMuted,
+    /// Speaker deafened from [`Self::Live`]; undeafening restores [`Self::Live`].
+    DeafenedRestoreMic,
+    /// Speaker deafened from [`Self::SelfMuted`]; undeafening restores [`Self::SelfMuted`].
+    DeafenedKeepMuted,
+}
+
+impl LocalVoiceMuteState {
+    /// Returns `true` when local microphone transmission is muted in this state.
+    pub const fn is_mic_muted(self) -> bool {
+        !matches!(self, Self::Live)
+    }
+
+    /// Returns `true` when local speaker playback is deafened in this state.
+    pub const fn is_deafened(self) -> bool {
+        matches!(self, Self::DeafenedRestoreMic | Self::DeafenedKeepMuted)
+    }
+
+    /// Applies a microphone toggle according to the 4x2 mute transition matrix.
+    ///
+    /// Opening the microphone always requires speaker output to be active, so toggling mic from
+    /// either deafened state transitions directly to [`Self::Live`].
+    pub const fn toggle_mic(self) -> Self {
+        match self {
+            Self::Live => Self::SelfMuted,
+            Self::SelfMuted | Self::DeafenedRestoreMic | Self::DeafenedKeepMuted => Self::Live,
+        }
+    }
+
+    /// Applies a speaker deafen toggle according to the 4x2 mute transition matrix.
+    ///
+    /// Entering deafen remembers whether the microphone was live or manually muted, and leaving
+    /// deafen restores that exact prior microphone state.
+    pub const fn toggle_deafen(self) -> Self {
+        match self {
+            Self::Live => Self::DeafenedRestoreMic,
+            Self::SelfMuted => Self::DeafenedKeepMuted,
+            Self::DeafenedRestoreMic => Self::Live,
+            Self::DeafenedKeepMuted => Self::SelfMuted,
+        }
+    }
+}
+
 /// Client-local audio preferences (never sent to the server).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalAudioSettings {
@@ -773,12 +827,22 @@ pub struct LocalAudioSettings {
     pub ns_enabled: bool,
     /// Automatic gain control toggle.
     pub agc_enabled: bool,
-    /// Whether local microphone transmission is muted.
-    pub local_mic_muted: bool,
-    /// Whether local audio playback is deafened.
-    pub local_deafened: bool,
+    /// Coupled microphone/speaker mute state machine.
+    pub mute_state: LocalVoiceMuteState,
     /// Whether local desktop audio capture (stream type 2) is active.
     pub local_desktop_audio_sharing: bool,
+}
+
+impl LocalAudioSettings {
+    /// Returns `true` when local microphone transmission is currently muted.
+    pub const fn is_mic_muted(&self) -> bool {
+        self.mute_state.is_mic_muted()
+    }
+
+    /// Returns `true` when local speaker playback is currently deafened.
+    pub const fn is_deafened(&self) -> bool {
+        self.mute_state.is_deafened()
+    }
 }
 
 impl Default for LocalAudioSettings {
@@ -801,8 +865,7 @@ impl Default for LocalAudioSettings {
             aec_enabled: true,
             ns_enabled: true,
             agc_enabled: true,
-            local_mic_muted: false,
-            local_deafened: false,
+            mute_state: LocalVoiceMuteState::Live,
             local_desktop_audio_sharing: false,
         }
     }
@@ -1063,5 +1126,39 @@ mod tests {
         assert!(failed.needs_fetch());
         assert!(!failed.is_busy());
         assert!(failed.data().is_none());
+    }
+
+    #[test]
+    fn local_voice_mute_state_transition_matrix_restores_prior_mic() {
+        use LocalVoiceMuteState::*;
+
+        // Deafen from live mic -> undeafen restores live mic.
+        let s = Live.toggle_deafen();
+        assert_eq!(s, DeafenedRestoreMic);
+        assert!(s.is_mic_muted() && s.is_deafened());
+        let s = s.toggle_deafen();
+        assert_eq!(s, Live);
+        assert!(!s.is_mic_muted() && !s.is_deafened());
+
+        // Deafen from manually muted mic -> undeafen keeps mic muted.
+        let s = Live.toggle_mic();
+        assert_eq!(s, SelfMuted);
+        assert!(s.is_mic_muted() && !s.is_deafened());
+        let s = s.toggle_deafen();
+        assert_eq!(s, DeafenedKeepMuted);
+        assert!(s.is_mic_muted() && s.is_deafened());
+        let s = s.toggle_deafen();
+        assert_eq!(s, SelfMuted);
+        assert!(s.is_mic_muted() && !s.is_deafened());
+
+        // Toggling mic from either deafened state opens both mic and speaker.
+        assert_eq!(DeafenedRestoreMic.toggle_mic(), Live);
+        assert_eq!(DeafenedKeepMuted.toggle_mic(), Live);
+        assert_eq!(SelfMuted.toggle_mic(), Live);
+
+        // No state ever exposes an unmuted mic while deafened.
+        for state in [Live, SelfMuted, DeafenedRestoreMic, DeafenedKeepMuted] {
+            assert!(!(!state.is_mic_muted() && state.is_deafened()));
+        }
     }
 }

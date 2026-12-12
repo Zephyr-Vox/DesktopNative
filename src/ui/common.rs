@@ -772,7 +772,7 @@ pub fn render_member_context_menu(
     let same_local_voice = voice_channel.is_some_and(|ch| local_voice_ch == Some(ch.id));
     let local_audio = store.read(cx).local_audio().clone();
     let speaking = same_local_voice
-        && (snap.speaking_users.contains(&uid) || (is_self && !local_audio.local_mic_muted));
+        && (snap.speaking_users.contains(&uid) || (is_self && !local_audio.is_mic_muted()));
     let voice_ch_info = voice_channel.map(|ch| (ch.id, ch.name.clone()));
 
     let show_audio_controls = if menu.show_directory_details {

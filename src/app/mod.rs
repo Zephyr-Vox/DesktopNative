@@ -951,23 +951,23 @@ impl AppStore {
         cx.notify();
     }
 
-    /// Toggles local microphone mute (also undeafens if unmuting while deafened).
+    /// Toggles local microphone mute via the 4-state voice mute matrix (opening the mic
+    /// automatically undeafens speakers).
     pub fn toggle_local_mic(&mut self, cx: &mut Context<Self>) {
-        self.local_audio.local_mic_muted = !self.local_audio.local_mic_muted;
-        if !self.local_audio.local_mic_muted {
-            self.local_audio.local_deafened = false;
-            self.play_cue(SoundCue::MicUnmute);
-        } else {
+        self.local_audio.mute_state = self.local_audio.mute_state.toggle_mic();
+        if self.local_audio.is_mic_muted() {
             self.play_cue(SoundCue::MicMute);
+        } else {
+            self.play_cue(SoundCue::MicUnmute);
         }
         cx.notify();
     }
 
-    /// Toggles local deafen (also mutes local mic when deafening).
+    /// Toggles local speaker deafen via the 4-state voice mute matrix (deafening saves the prior
+    /// mic state and undeafening restores it).
     pub fn toggle_local_deafen(&mut self, cx: &mut Context<Self>) {
-        self.local_audio.local_deafened = !self.local_audio.local_deafened;
-        if self.local_audio.local_deafened {
-            self.local_audio.local_mic_muted = true;
+        self.local_audio.mute_state = self.local_audio.mute_state.toggle_deafen();
+        if self.local_audio.is_deafened() {
             self.play_cue(SoundCue::SpeakerDeafen);
         } else {
             self.play_cue(SoundCue::SpeakerUndeafen);
