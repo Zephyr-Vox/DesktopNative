@@ -1,0 +1,1656 @@
+//! Asynchronous mock runtime implementing [`ClientRuntime`] and [`DebugRuntime`] over the
+//! in-memory [`MockBackend`] state engine.
+//!
+//! Owns all Stage-1 simulation timers (configurable round-trip latency, cold-start initial sync
+//! skeleton delay, two-phase voice path validation, determinate avatar upload progress, and the
+//! periodic 1200ms speaking/telemetry tick) on a single lightweight scheduler thread so the UI Shell
+//! contains zero mock-delay or timer simulation code.
+
+use crate::mock::MockBackend;
+use crate::model::*;
+use crate::runtime::{
+    BoxFuture, ClientRuntime, DebugRuntime, EventSender, LocalAudioCommand, RuntimeChannels,
+    RuntimeEvent, RuntimeHandle, VoiceTelemetry, WatchSender, event_channel, oneshot,
+    watch_channel,
+};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// Default simulated round-trip network latency in milliseconds for interactive UI verification.
+pub const DEFAULT_MOCK_LATENCY_MS: u64 = 600;
+
+/// Interval for simulated speaking-indicator pulses and `voice.stats` fluctuations.
+const TELEMETRY_TICK_INTERVAL: Duration = Duration::from_millis(1200);
+
+// ---------------------------------------------------------------------------
+// Single-Thread Delayed Task Scheduler (Zero External Async Runtime Needed)
+// ---------------------------------------------------------------------------
+
+struct ScheduledJob {
+    run_at: Instant,
+    seq: u64,
+    job: Box<dyn FnOnce() + Send>,
+}
+
+impl PartialEq for ScheduledJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.run_at == other.run_at && self.seq == other.seq
+    }
+}
+
+impl Eq for ScheduledJob {}
+
+impl PartialOrd for ScheduledJob {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+// Reversed order so `BinaryHeap` pops the earliest deadline first.
+impl Ord for ScheduledJob {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .run_at
+            .cmp(&self.run_at)
+            .then_with(|| other.seq.cmp(&self.seq))
+    }
+}
+
+struct SchedulerQueue {
+    jobs: BinaryHeap<ScheduledJob>,
+    next_seq: u64,
+    shutdown: bool,
+}
+
+struct MockScheduler {
+    state: Arc<(Mutex<SchedulerQueue>, Condvar)>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl MockScheduler {
+    fn new() -> Self {
+        let state = Arc::new((
+            Mutex::new(SchedulerQueue {
+                jobs: BinaryHeap::new(),
+                next_seq: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = state.clone();
+        let handle = thread::Builder::new()
+            .name("zephyr-mock-runtime".to_string())
+            .spawn(move || Self::run_loop(worker_state))
+            .expect("failed to spawn mock runtime scheduler thread");
+
+        Self {
+            state,
+            worker: Mutex::new(Some(handle)),
+        }
+    }
+
+    fn schedule(&self, delay: Duration, job: impl FnOnce() + Send + 'static) {
+        let (lock, cvar) = &*self.state;
+        let mut queue = lock.lock().expect("mock scheduler mutex poisoned");
+        if queue.shutdown {
+            return;
+        }
+        let seq = queue.next_seq;
+        queue.next_seq = queue.next_seq.wrapping_add(1);
+        queue.jobs.push(ScheduledJob {
+            run_at: Instant::now() + delay,
+            seq,
+            job: Box::new(job),
+        });
+        cvar.notify_one();
+    }
+
+    fn run_loop(state: Arc<(Mutex<SchedulerQueue>, Condvar)>) {
+        let (lock, cvar) = &*state;
+        loop {
+            let next_job = {
+                let mut queue = lock.lock().expect("mock scheduler mutex poisoned");
+                loop {
+                    if queue.shutdown {
+                        return;
+                    }
+                    let Some(peek) = queue.jobs.peek() else {
+                        queue = cvar.wait(queue).expect("mock scheduler condvar poisoned");
+                        continue;
+                    };
+                    let now = Instant::now();
+                    if peek.run_at <= now {
+                        break queue.jobs.pop();
+                    }
+                    let wait = peek.run_at.saturating_duration_since(now);
+                    let (updated, _) = cvar
+                        .wait_timeout(queue, wait)
+                        .expect("mock scheduler condvar poisoned");
+                    queue = updated;
+                }
+            };
+            if let Some(scheduled) = next_job {
+                (scheduled.job)();
+            }
+        }
+    }
+}
+
+impl Drop for MockScheduler {
+    fn drop(&mut self) {
+        let (lock, cvar) = &*self.state;
+        {
+            let mut queue = lock.lock().expect("mock scheduler mutex poisoned");
+            queue.shutdown = true;
+            queue.jobs.clear();
+            cvar.notify_all();
+        }
+        if let Some(handle) = self
+            .worker
+            .lock()
+            .expect("mock worker mutex poisoned")
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MockRuntime Implementation
+// ---------------------------------------------------------------------------
+
+struct MockRuntimeInner {
+    backend: Mutex<MockBackend>,
+    active_server_id: Mutex<String>,
+    simulated_latency_ms: AtomicU64,
+    sync_gen: AtomicU64,
+    voice_val_gen: AtomicU64,
+    events_tx: EventSender<RuntimeEvent>,
+    telemetry_tx: WatchSender<VoiceTelemetry>,
+    scheduler: MockScheduler,
+}
+
+impl MockRuntimeInner {
+    // Builds a `VoiceTelemetry` projection from the current backend state for `server_id`.
+    fn extract_telemetry(backend: &MockBackend, server_id: &str) -> VoiceTelemetry {
+        let Some(snap) = backend.snapshot(server_id) else {
+            return VoiceTelemetry {
+                server_id: server_id.to_string(),
+                ..VoiceTelemetry::default()
+            };
+        };
+        VoiceTelemetry {
+            server_id: server_id.to_string(),
+            speaking_users: snap.speaking_users,
+            desktop_audio_users: snap.desktop_audio_users,
+            stats: Some(snap.voice_stats),
+        }
+    }
+
+    // Publishes fresh server list, snapshot, telemetry, and debug state for `server_id`.
+    fn emit_full_state(&self, server_id: &str) {
+        let (servers, snapshot, telemetry, debug_state) = {
+            let backend = self.backend.lock().expect("mock backend mutex poisoned");
+            let servers = backend.list_servers();
+            let snapshot = backend.snapshot(server_id).map(Arc::new);
+            let telemetry = Self::extract_telemetry(&backend, server_id);
+            let debug_state = backend.debug_state(server_id);
+            (servers, snapshot, telemetry, debug_state)
+        };
+        self.events_tx.send(RuntimeEvent::ServersChanged(servers));
+        self.events_tx.send(RuntimeEvent::SnapshotUpdated {
+            server_id: server_id.to_string(),
+            snapshot,
+        });
+        if let Some(state) = debug_state {
+            self.events_tx.send(RuntimeEvent::DebugStateChanged {
+                server_id: server_id.to_string(),
+                state,
+            });
+        }
+        self.telemetry_tx.send_replace(telemetry);
+    }
+
+    // Schedules the recurring 1200ms speaking/stats tick that publishes ONLY `VoiceTelemetry`
+    // over the droppable `WatchChannel` (never re-sending full snapshots).
+    fn schedule_next_telemetry_tick(weak: std::sync::Weak<Self>) {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let weak_next = weak.clone();
+        inner.scheduler.schedule(TELEMETRY_TICK_INTERVAL, move || {
+            let Some(inner) = weak_next.upgrade() else {
+                return;
+            };
+            let active_id = inner
+                .active_server_id
+                .lock()
+                .expect("active server mutex poisoned")
+                .clone();
+            let updated_telemetry = {
+                let mut backend = inner.backend.lock().expect("mock backend mutex poisoned");
+                if backend.tick(&active_id) {
+                    Some(Self::extract_telemetry(&backend, &active_id))
+                } else {
+                    None
+                }
+            };
+            if let Some(telemetry) = updated_telemetry {
+                inner.telemetry_tx.send_replace(telemetry);
+            }
+            Self::schedule_next_telemetry_tick(weak_next);
+        });
+    }
+
+    // Runs `op` after the configured simulated network latency (synchronously when `latency == 0`),
+    // returning an executor-agnostic `BoxFuture`.
+    fn run_rpc<T, F>(self: &Arc<Self>, op: F) -> BoxFuture<'static, Result<T, AppError>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Arc<Self>) -> Result<T, AppError> + Send + 'static,
+    {
+        let delay_ms = self.simulated_latency_ms.load(AtomicOrdering::Relaxed);
+        if delay_ms == 0 {
+            let result = op(self);
+            return Box::pin(async move { result });
+        }
+        let inner = self.clone();
+        let (tx, rx) = oneshot();
+        self.scheduler
+            .schedule(Duration::from_millis(delay_ms), move || {
+                tx.send(op(&inner));
+            });
+        Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
+    }
+}
+
+/// Asynchronous mock implementation of [`ClientRuntime`] and [`DebugRuntime`].
+///
+/// Retained permanently alongside future production runtimes so UI work, edge-case testing,
+/// and the F12 Debug Panel continue operating offline without a live server.
+pub struct MockRuntime {
+    inner: Arc<MockRuntimeInner>,
+}
+
+impl MockRuntime {
+    /// Spawns a new [`MockRuntime`] with the default interactive latency (`600ms`) and returns
+    /// its [`RuntimeHandle`] paired with startup [`RuntimeChannels`].
+    pub fn spawn() -> (RuntimeHandle, RuntimeChannels) {
+        Self::spawn_with_latency(DEFAULT_MOCK_LATENCY_MS)
+    }
+
+    /// Spawns a new [`MockRuntime`] with an explicit simulated latency (`0ms` for instant tests).
+    pub fn spawn_with_latency(latency_ms: u64) -> (RuntimeHandle, RuntimeChannels) {
+        let backend = MockBackend::new();
+        let initial_server_id = backend
+            .list_servers()
+            .first()
+            .map(|srv| srv.id.clone())
+            .unwrap_or_default();
+        let initial_telemetry = MockRuntimeInner::extract_telemetry(&backend, &initial_server_id);
+        let (events_tx, events_rx) = event_channel();
+        let (telemetry_tx, telemetry_rx) = watch_channel(initial_telemetry);
+
+        let inner = Arc::new(MockRuntimeInner {
+            backend: Mutex::new(backend),
+            active_server_id: Mutex::new(initial_server_id),
+            simulated_latency_ms: AtomicU64::new(latency_ms),
+            sync_gen: AtomicU64::new(0),
+            voice_val_gen: AtomicU64::new(0),
+            events_tx,
+            telemetry_tx,
+            scheduler: MockScheduler::new(),
+        });
+
+        MockRuntimeInner::schedule_next_telemetry_tick(Arc::downgrade(&inner));
+
+        let handle: RuntimeHandle = Arc::new(Self { inner });
+        let channels = RuntimeChannels {
+            events: events_rx,
+            telemetry: telemetry_rx,
+        };
+        (handle, channels)
+    }
+}
+
+impl ClientRuntime for MockRuntime {
+    fn initial_servers(&self) -> Vec<ServerProfile> {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .list_servers()
+    }
+
+    fn initial_snapshot(&self, server_id: &str) -> Option<Arc<ServerSnapshot>> {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .snapshot(server_id)
+            .map(Arc::new)
+    }
+
+    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry> {
+        AudioDeviceEntry::default_input_devices()
+    }
+
+    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry> {
+        AudioDeviceEntry::default_output_devices()
+    }
+
+    fn initial_desktop_sources(&self) -> Vec<DesktopAudioSourceEntry> {
+        DesktopAudioSourceEntry::default_primary_sources()
+    }
+
+    fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry> {
+        DesktopAudioSourceEntry::default_running_windows()
+    }
+
+    fn send_audio_command(&self, _command: LocalAudioCommand) {
+        // Stage-1 mock runtime has no physical audio pipeline; AudioKit runtime will apply
+        // device routing, DSP toggles, and per-user playback gains here.
+    }
+
+    fn set_active_server(&self, server_id: &str) {
+        let server_id = server_id.to_string();
+        *self
+            .inner
+            .active_server_id
+            .lock()
+            .expect("active server mutex poisoned") = server_id.clone();
+
+        let generation = self
+            .inner
+            .sync_gen
+            .fetch_add(1, AtomicOrdering::SeqCst)
+            .wrapping_add(1);
+        let delay_ms = self
+            .inner
+            .simulated_latency_ms
+            .load(AtomicOrdering::Relaxed);
+
+        let target_has_workspace = {
+            let backend = self
+                .inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned");
+            backend.snapshot(&server_id).is_some()
+                && backend
+                    .list_servers()
+                    .iter()
+                    .find(|s| s.id == server_id)
+                    .is_some_and(|p| {
+                        matches!(
+                            p.connection,
+                            ServerConnectionState::Ready
+                                | ServerConnectionState::Syncing
+                                | ServerConnectionState::Reconnecting
+                        )
+                    })
+        };
+
+        if target_has_workspace && delay_ms > 0 {
+            // Simulate cold-start workspace snapshot sync skeleton before pushing the snapshot.
+            let (servers, debug_state) = {
+                let backend = self
+                    .inner
+                    .backend
+                    .lock()
+                    .expect("mock backend mutex poisoned");
+                (backend.list_servers(), backend.debug_state(&server_id))
+            };
+            self.inner
+                .events_tx
+                .send(RuntimeEvent::ServersChanged(servers));
+            self.inner.events_tx.send(RuntimeEvent::InitialSyncChanged {
+                server_id: server_id.clone(),
+                syncing: true,
+            });
+            self.inner.events_tx.send(RuntimeEvent::SnapshotUpdated {
+                server_id: server_id.clone(),
+                snapshot: None,
+            });
+            if let Some(state) = debug_state {
+                self.inner.events_tx.send(RuntimeEvent::DebugStateChanged {
+                    server_id: server_id.clone(),
+                    state,
+                });
+            }
+
+            let inner = self.inner.clone();
+            self.inner
+                .scheduler
+                .schedule(Duration::from_millis(delay_ms), move || {
+                    if inner.sync_gen.load(AtomicOrdering::SeqCst) != generation {
+                        return;
+                    }
+                    inner.events_tx.send(RuntimeEvent::InitialSyncChanged {
+                        server_id: server_id.clone(),
+                        syncing: false,
+                    });
+                    inner.emit_full_state(&server_id);
+                });
+            return;
+        }
+
+        self.inner.events_tx.send(RuntimeEvent::InitialSyncChanged {
+            server_id: server_id.clone(),
+            syncing: false,
+        });
+        self.inner.emit_full_state(&server_id);
+    }
+
+    fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .add_server(card)?;
+            *inner
+                .active_server_id
+                .lock()
+                .expect("active server mutex poisoned") = profile.id.clone();
+            inner.emit_full_state(&profile.id);
+            Ok(profile)
+        })
+    }
+
+    fn update_server_card(
+        &self,
+        server_id: String,
+        card: ServerCard,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_server_card(&server_id, card)?;
+            let active_id = inner
+                .active_server_id
+                .lock()
+                .expect("active server mutex poisoned")
+                .clone();
+            inner.emit_full_state(&active_id);
+            Ok(profile)
+        })
+    }
+
+    fn remove_server(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let next_active = {
+                let mut backend = inner.backend.lock().expect("mock backend mutex poisoned");
+                backend.remove_server(&server_id)?;
+                let mut active = inner
+                    .active_server_id
+                    .lock()
+                    .expect("active server mutex poisoned");
+                if *active == server_id {
+                    *active = backend
+                        .list_servers()
+                        .first()
+                        .map(|s| s.id.clone())
+                        .unwrap_or_default();
+                }
+                active.clone()
+            };
+            inner.emit_full_state(&next_active);
+            Ok(())
+        })
+    }
+
+    fn accept_presented_fingerprint(
+        &self,
+        server_id: String,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .accept_presented_fingerprint(&server_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(profile)
+        })
+    }
+
+    fn activate_owner(
+        &self,
+        server_id: String,
+        code: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .activate_owner(&server_id, &code, &username, &password, nickname.as_deref())?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn login(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .login(&server_id, &username, &password)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn register(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .register(
+                    &server_id,
+                    &username,
+                    &password,
+                    nickname.as_deref(),
+                    invite.as_deref(),
+                )?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn logout(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .logout(&server_id)?;
+            inner.voice_val_gen.fetch_add(1, AtomicOrdering::SeqCst);
+            inner
+                .events_tx
+                .send(RuntimeEvent::VoicePathValidatingChanged {
+                    server_id: server_id.clone(),
+                    validating: false,
+                });
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn set_presence(
+        &self,
+        server_id: String,
+        status: PresenceStatus,
+        activity: Option<UserActivity>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        // Presence over WS is low-latency and applied immediately in mock mode.
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .set_presence(&server_id, status, activity)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn join_voice_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let delay_ms = self
+            .inner
+            .simulated_latency_ms
+            .load(AtomicOrdering::Relaxed);
+        let inner = self.inner.clone();
+
+        if delay_ms == 0 {
+            let result = {
+                let mut backend = inner.backend.lock().expect("mock backend mutex poisoned");
+                backend.join_voice_channel(&server_id, channel_id)
+            };
+            if result.is_ok() {
+                inner.voice_val_gen.fetch_add(1, AtomicOrdering::SeqCst);
+                inner
+                    .events_tx
+                    .send(RuntimeEvent::VoicePathValidatingChanged {
+                        server_id: server_id.clone(),
+                        validating: false,
+                    });
+                inner.emit_full_state(&server_id);
+            }
+            return Box::pin(async move { result });
+        }
+
+        // Two-phase simulation: Phase 1 simulates HTTP `/voice/join` control-plane latency;
+        // Phase 2 simulates UDP path validation (`VoicePathValidatingChanged: true -> false`).
+        let phase1_ms = (delay_ms / 2).max(160);
+        let phase2_ms = (delay_ms - delay_ms / 2).max(220);
+        let (tx, rx) = oneshot();
+
+        self.inner
+            .scheduler
+            .schedule(Duration::from_millis(phase1_ms), move || {
+                let res = {
+                    let mut backend = inner.backend.lock().expect("mock backend mutex poisoned");
+                    backend.join_voice_channel(&server_id, channel_id)
+                };
+                match res {
+                    Ok(()) => {
+                        let generation = inner
+                            .voice_val_gen
+                            .fetch_add(1, AtomicOrdering::SeqCst)
+                            .wrapping_add(1);
+                        inner
+                            .events_tx
+                            .send(RuntimeEvent::VoicePathValidatingChanged {
+                                server_id: server_id.clone(),
+                                validating: true,
+                            });
+                        inner.emit_full_state(&server_id);
+
+                        let inner_p2 = inner.clone();
+                        let server_p2 = server_id.clone();
+                        inner
+                            .scheduler
+                            .schedule(Duration::from_millis(phase2_ms), move || {
+                                if inner_p2.voice_val_gen.load(AtomicOrdering::SeqCst) != generation
+                                {
+                                    return;
+                                }
+                                inner_p2
+                                    .events_tx
+                                    .send(RuntimeEvent::VoicePathValidatingChanged {
+                                        server_id: server_p2,
+                                        validating: false,
+                                    });
+                            });
+                        tx.send(Ok(()));
+                    }
+                    Err(err) => tx.send(Err(err)),
+                }
+            });
+
+        Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
+    }
+
+    fn leave_voice_channel(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner.voice_val_gen.fetch_add(1, AtomicOrdering::SeqCst);
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .leave_voice_channel(&server_id)?;
+            inner
+                .events_tx
+                .send(RuntimeEvent::VoicePathValidatingChanged {
+                    server_id: server_id.clone(),
+                    validating: false,
+                });
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn update_self_nickname(
+        &self,
+        server_id: String,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_self_nickname(&server_id, &nickname)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn set_self_avatar(
+        &self,
+        server_id: String,
+        avatar: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let Some(filename) = avatar else {
+            return self.inner.run_rpc(move |inner| {
+                inner
+                    .backend
+                    .lock()
+                    .expect("mock backend mutex poisoned")
+                    .set_self_avatar(&server_id, None)?;
+                inner.emit_full_state(&server_id);
+                Ok(())
+            });
+        };
+
+        let delay_ms = self
+            .inner
+            .simulated_latency_ms
+            .load(AtomicOrdering::Relaxed);
+        let inner = self.inner.clone();
+
+        if delay_ms == 0 {
+            let res = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .set_self_avatar(&server_id, Some(filename));
+            if res.is_ok() {
+                inner.emit_full_state(&server_id);
+            }
+            return Box::pin(async move { res });
+        }
+
+        // Stream determinate multipart upload progress updates (`15% -> 42% -> 74% -> 94% -> done`).
+        let step_ms = (delay_ms / 4).max(120);
+        inner.events_tx.send(RuntimeEvent::AvatarUploadProgress {
+            server_id: server_id.clone(),
+            progress: Some(15.0),
+        });
+        for (idx, pct) in [42.0_f32, 74.0_f32, 94.0_f32].into_iter().enumerate() {
+            let inner_step = inner.clone();
+            let sid = server_id.clone();
+            inner.scheduler.schedule(
+                Duration::from_millis(step_ms * (idx as u64 + 1)),
+                move || {
+                    inner_step
+                        .events_tx
+                        .send(RuntimeEvent::AvatarUploadProgress {
+                            server_id: sid,
+                            progress: Some(pct),
+                        });
+                },
+            );
+        }
+
+        let (tx, rx) = oneshot();
+        let inner_done = inner.clone();
+        inner
+            .scheduler
+            .schedule(Duration::from_millis(step_ms * 4), move || {
+                let res = inner_done
+                    .backend
+                    .lock()
+                    .expect("mock backend mutex poisoned")
+                    .set_self_avatar(&server_id, Some(filename));
+                inner_done
+                    .events_tx
+                    .send(RuntimeEvent::AvatarUploadProgress {
+                        server_id: server_id.clone(),
+                        progress: None,
+                    });
+                if res.is_ok() {
+                    inner_done.emit_full_state(&server_id);
+                }
+                tx.send(res);
+            });
+        Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
+    }
+
+    fn change_self_password(
+        &self,
+        server_id: String,
+        old_password: String,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .change_self_password(&server_id, &old_password, &new_password)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn create_group(
+        &self,
+        server_id: String,
+        input: CreateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let group = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_group(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(group)
+        })
+    }
+
+    fn update_group(
+        &self,
+        server_id: String,
+        input: UpdateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let group = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_group(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(group)
+        })
+    }
+
+    fn delete_group(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_group(&server_id, group_id, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_group_access(&server_id, group_id)
+        })
+    }
+
+    fn add_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let entry = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .add_group_access(&server_id, group_id, &if_match, principal)?;
+            inner.emit_full_state(&server_id);
+            Ok(entry)
+        })
+    }
+
+    fn delete_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_group_access(&server_id, group_id, access_id, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn create_channel(
+        &self,
+        server_id: String,
+        input: CreateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let ch = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_channel(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(ch)
+        })
+    }
+
+    fn update_channel(
+        &self,
+        server_id: String,
+        input: UpdateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let ch = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_channel(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(ch)
+        })
+    }
+
+    fn delete_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_channel(&server_id, channel_id, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_channel_access(&server_id, channel_id)
+        })
+    }
+
+    fn add_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+        grant_parent: bool,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let entry = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .add_channel_access(&server_id, channel_id, &if_match, principal, grant_parent)?;
+            inner.emit_full_state(&server_id);
+            Ok(entry)
+        })
+    }
+
+    fn delete_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_channel_access(&server_id, channel_id, access_id, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_users(&self, server_id: String) -> BoxFuture<'_, Result<Vec<UserDetail>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_users(&server_id)
+        })
+    }
+
+    fn admin_update_nickname(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_update_nickname(&server_id, user_id, &nickname)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn admin_reset_password(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_reset_password(&server_id, user_id, &new_password)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn admin_kick_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_kick_user(&server_id, user_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn admin_ban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_ban_user(&server_id, user_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn admin_unban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_unban_user(&server_id, user_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn admin_delete_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .admin_delete_user(&server_id, user_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_invites(&self, server_id: String) -> BoxFuture<'_, Result<Vec<Invite>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_invites(&server_id)
+        })
+    }
+
+    fn create_invite(
+        &self,
+        server_id: String,
+        input: CreateInviteInput,
+    ) -> BoxFuture<'_, Result<CreatedInvite, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let invite = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_invite(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(invite)
+        })
+    }
+
+    fn delete_invite(
+        &self,
+        server_id: String,
+        invite_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_invite(&server_id, invite_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn create_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: i64,
+    ) -> BoxFuture<'_, Result<Role, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let role = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_role(&server_id, &key, &display_name, rank)?;
+            inner.emit_full_state(&server_id);
+            Ok(role)
+        })
+    }
+
+    fn update_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: Option<i64>,
+    ) -> BoxFuture<'_, Result<Role, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let role = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_role(&server_id, &key, &display_name, rank)?;
+            inner.emit_full_state(&server_id);
+            Ok(role)
+        })
+    }
+
+    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_role(&server_id, &key)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_bindings(
+        &self,
+        server_id: String,
+    ) -> BoxFuture<'_, Result<Vec<RoleBinding>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_bindings(&server_id)
+        })
+    }
+
+    fn create_binding(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        role_key: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<RoleBinding, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let binding = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_binding(&server_id, user_id, &role_key, scope)?;
+            inner.emit_full_state(&server_id);
+            Ok(binding)
+        })
+    }
+
+    fn delete_binding(
+        &self,
+        server_id: String,
+        binding_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_binding(&server_id, binding_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn get_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .get_permission_config(&server_id, scope)
+        })
+    }
+
+    fn update_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+        config: BTreeMap<String, BTreeSet<Permission>>,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let view = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_permission_config(&server_id, scope, &if_match, config)?;
+            inner.emit_full_state(&server_id);
+            Ok(view)
+        })
+    }
+
+    fn reset_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let view = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .reset_permission_config(&server_id, scope, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(view)
+        })
+    }
+
+    fn transfer_ownership(
+        &self,
+        server_id: String,
+        target_user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .transfer_ownership(&server_id, target_user_id)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn list_mutes(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        kind_filter: Option<MuteKind>,
+    ) -> BoxFuture<'_, Result<Vec<Mute>, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_mutes(&server_id, scope, kind_filter)
+        })
+    }
+
+    fn create_mute(
+        &self,
+        server_id: String,
+        input: CreateMuteInput,
+    ) -> BoxFuture<'_, Result<Mute, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let mute = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .create_mute(&server_id, input)?;
+            inner.emit_full_state(&server_id);
+            Ok(mute)
+        })
+    }
+
+    fn update_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+        duration_minutes: Option<u64>,
+        reason: String,
+    ) -> BoxFuture<'_, Result<Mute, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let mute = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_mute(&server_id, mute_id, &if_match, duration_minutes, &reason)?;
+            inner.emit_full_state(&server_id);
+            Ok(mute)
+        })
+    }
+
+    fn delete_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .delete_mute(&server_id, mute_id, &if_match)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn get_metrics(&self, server_id: String) -> BoxFuture<'_, Result<ServerMetrics, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .get_metrics(&server_id)
+        })
+    }
+
+    fn debug(&self) -> Option<&dyn DebugRuntime> {
+        Some(self)
+    }
+}
+
+impl DebugRuntime for MockRuntime {
+    fn debug_state(&self, server_id: &str) -> Option<DebugSimulationState> {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .debug_state(server_id)
+    }
+
+    fn simulated_latency_ms(&self) -> u64 {
+        self.inner
+            .simulated_latency_ms
+            .load(AtomicOrdering::Relaxed)
+    }
+
+    fn set_simulated_latency_ms(&self, ms: u64) {
+        self.inner
+            .simulated_latency_ms
+            .store(ms, AtomicOrdering::Relaxed);
+    }
+
+    fn set_persona(&self, server_id: &str, persona: MockPersona) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .set_persona(server_id, persona);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn toggle_speaking_pulse(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .toggle_speaking_pulse(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn toggle_remote_desktop_audio(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .toggle_remote_desktop_audio(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn simulate_other_device_voice(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .simulate_other_device_voice(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn toggle_overload(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .toggle_overload(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn toggle_syncing_banner(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .toggle_syncing_banner(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn arm_next_write_412(&self, server_id: &str) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .arm_next_write_412(server_id);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn hot_revoke_private_channel(&self, server_id: &str) {
+        let revoked = self
+            .inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .hot_revoke_private_channel(server_id);
+        self.inner.emit_full_state(server_id);
+        if let Some(channel_id) = revoked {
+            self.inner
+                .events_tx
+                .send(RuntimeEvent::ChannelVisibilityRevoked {
+                    server_id: server_id.to_string(),
+                    channel_id,
+                });
+        }
+    }
+
+    fn trigger_auth_revoked(&self, server_id: &str, reason: AuthRevokedReason) {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .trigger_auth_revoked(server_id, reason);
+        self.inner.emit_full_state(server_id);
+    }
+
+    fn reset_all(&self) {
+        let active_id = {
+            let mut backend = self
+                .inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned");
+            backend.reset_all();
+            let first = backend
+                .list_servers()
+                .first()
+                .map(|s| s.id.clone())
+                .unwrap_or_default();
+            *self
+                .inner
+                .active_server_id
+                .lock()
+                .expect("active server mutex poisoned") = first.clone();
+            first
+        };
+        self.inner.sync_gen.fetch_add(1, AtomicOrdering::SeqCst);
+        self.inner
+            .voice_val_gen
+            .fetch_add(1, AtomicOrdering::SeqCst);
+        self.inner.emit_full_state(&active_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct ThreadUnparkWaker(thread::Thread);
+    impl Wake for ThreadUnparkWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let mut fut = std::pin::pin!(fut);
+        let waker = Waker::from(Arc::new(ThreadUnparkWaker(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(out) => return out,
+                Poll::Pending => thread::park(),
+            }
+        }
+    }
+
+    #[test]
+    fn mock_runtime_emits_snapshot_and_telemetry_events() {
+        let (runtime, mut channels) = MockRuntime::spawn_with_latency(0);
+        let servers = runtime.initial_servers();
+        assert!(!servers.is_empty());
+        let sid = servers[0].id.clone();
+
+        // Initial voice telemetry is already populated for the primary server.
+        let initial_telemetry = channels.telemetry.borrow_cloned();
+        assert_eq!(initial_telemetry.server_id, sid);
+
+        // Creating a group emits ServersChanged + SnapshotUpdated through EventReceiver.
+        let created = block_on(runtime.create_group(
+            sid.clone(),
+            CreateGroupInput {
+                name: "Runtime Squad".to_string(),
+                position: 50,
+                visibility: Visibility::Public,
+            },
+        ))
+        .expect("create group succeeds");
+        assert_eq!(created.name, "Runtime Squad");
+
+        let mut saw_snapshot = false;
+        while let Some(ev) = channels.events.try_recv() {
+            if let RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: Some(snap),
+            } = ev
+                && server_id == sid
+                && snap.groups.iter().any(|g| g.id == created.id)
+            {
+                saw_snapshot = true;
+            }
+        }
+        assert!(saw_snapshot);
+
+        // Hot-revoking private channel emits ChannelVisibilityRevoked.
+        runtime
+            .debug()
+            .expect("mock exposes debug runtime")
+            .hot_revoke_private_channel(&sid);
+        let mut saw_revoked = false;
+        while let Some(ev) = channels.events.try_recv() {
+            if matches!(ev, RuntimeEvent::ChannelVisibilityRevoked { .. }) {
+                saw_revoked = true;
+            }
+        }
+        assert!(saw_revoked);
+    }
+
+    #[test]
+    fn mock_runtime_delayed_rpc_completes_and_shuts_down_cleanly() {
+        let (runtime, _channels) = MockRuntime::spawn_with_latency(25);
+        let sid = runtime.initial_servers()[0].id.clone();
+        let users = block_on(runtime.list_users(sid)).expect("delayed list_users succeeds");
+        assert!(!users.is_empty());
+        // Dropping `runtime` joins the scheduler thread cleanly without hanging.
+        drop(runtime);
+    }
+}

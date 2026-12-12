@@ -1,6 +1,10 @@
-//! Pure in-memory mock implementation of [`ClientBackend`] for Stage-1 UI debugging.
+//! Pure in-memory mock implementation of [`crate::runtime::ClientRuntime`] and
+//! [`crate::model::ClientBackend`] for UI development and F12 debugging.
 
 pub mod fixtures;
+pub mod runtime;
+
+pub use runtime::MockRuntime;
 
 use crate::mock::fixtures::{
     LOCAL_WS_ID, MockServer, OTHER_DEVICE_WS_ID, build_initial_servers, default_metrics,
