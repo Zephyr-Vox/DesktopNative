@@ -16,7 +16,7 @@ use crate::ui::select_items::{
     build_parent_group_options, build_role_options,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{HEADER_HEIGHT, group_label};
+use crate::ui::tokens::{HEADER_HEIGHT, SETTINGS_SELECT_MENU_MAX_HEIGHT, group_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
@@ -1048,6 +1048,7 @@ impl ServerSettingsView {
                                 div().w_64().flex_shrink_0().child(
                                     Select::new(&self.channels.parent_group_select)
                                         .w_full()
+                                        .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                         .disabled(busy)
                                         .highlight_matches(true)
                                         .search_placeholder(
@@ -1242,6 +1243,7 @@ impl ServerSettingsView {
                                 div().w_56().flex_shrink_0().child(
                                     Select::new(&self.channels.acl_role_select)
                                         .w_full()
+                                        .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                         .disabled(acl_busy)
                                         .highlight_matches(true)
                                         .search_placeholder(
@@ -1298,6 +1300,7 @@ impl ServerSettingsView {
                                 div().w_56().flex_shrink_0().child(
                                     Select::new(&self.channels.acl_member_select)
                                         .w_full()
+                                        .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                         .disabled(acl_busy)
                                         .highlight_matches(true)
                                         .search_placeholder(

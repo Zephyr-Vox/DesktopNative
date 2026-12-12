@@ -7,6 +7,7 @@ use crate::model::*;
 use crate::ui::common::{labeled_button_loading, render_list_skeleton, secondary_tag, warning_tag};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
+use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Size, StyledExt as _,
@@ -139,6 +140,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.mutes.scope_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_scope").to_string(),

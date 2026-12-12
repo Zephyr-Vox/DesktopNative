@@ -9,7 +9,7 @@ use crate::model::{
 use crate::ui::common::{secondary_tag, success_tag, warning_tag};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
-use crate::ui::tokens::field_label;
+use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     alert::Alert,
@@ -551,6 +551,7 @@ pub fn open_assign_role_dialog(
                     t!("app.server_settings.invites.role"),
                     Select::new(&role_select)
                         .w_full()
+                        .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
                         .disabled(loading)
                         .highlight_matches(true)
                         .search_placeholder(t!("app.common.search_role").to_string()),
@@ -559,6 +560,7 @@ pub fn open_assign_role_dialog(
                     t!("app.server_settings.rbac.scope_type"),
                     Select::new(&scope_select)
                         .w_full()
+                        .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
                         .disabled(loading)
                         .highlight_matches(true)
                         .search_placeholder(t!("app.common.search_scope").to_string()),
@@ -609,6 +611,7 @@ impl Render for MuteDialogBody {
                 t!("app.server_settings.rbac.scope_type"),
                 Select::new(&self.scope_select)
                     .w_full()
+                    .menu_max_h(DIALOG_SELECT_MENU_MAX_HEIGHT)
                     .disabled(loading)
                     .highlight_matches(true)
                     .search_placeholder(t!("app.common.search_scope").to_string()),

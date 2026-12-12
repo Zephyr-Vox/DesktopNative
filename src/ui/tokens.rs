@@ -75,6 +75,21 @@ pub const MODAL_WIDTH_SM: Pixels = px(440.);
 /// Unified width for right-click member context menus and floating voice bar flyouts.
 pub const POPOVER_WIDTH: Pixels = px(236.);
 
+/// Maximum scrollable list height for searchable `Select` popups inside vertically centered
+/// modal dialogs.
+///
+/// `gpui-kit` defaults `Select::menu_max_h` to `20rem` (`320px`) for the list viewport alone
+/// (`~355px` including the search input and borders), which exceeds the remaining space below a
+/// lower-field trigger in a centered dialog at [`WINDOW_MIN_HEIGHT`] (`720px`) and causes
+/// `Positioner` to flip the menu upward over the dialog header. Capping the list height to `200px`
+/// (`~235px` total popup height) keeps every modal dropdown opening downward with room to spare.
+pub const DIALOG_SELECT_MENU_MAX_HEIGHT: Pixels = px(200.);
+
+/// Maximum scrollable list height for searchable `Select` popups on full-page Server Settings
+/// forms, preventing lower-row selectors (such as Role Assignments scope or ACL member selectors)
+/// from flipping upward at [`WINDOW_MIN_HEIGHT`] (`720px`) when communities have many entries.
+pub const SETTINGS_SELECT_MENU_MAX_HEIGHT: Pixels = px(240.);
+
 /// Wider width for information-dense security block and comparison modal cards.
 pub const MODAL_WIDTH_LG: Pixels = px(520.);
 
@@ -259,5 +274,25 @@ mod tests {
         assert!(sb_min <= sb_def && sb_def <= sb_max);
         let channels_acl_remaining = min_w - sb_max - 32.0 - 196.0 - 216.0;
         assert!(channels_acl_remaining >= 440.0);
+    }
+
+    #[test]
+    fn select_menu_max_heights_fit_below_triggers_at_min_height() {
+        let min_h = f32::from(WINDOW_MIN_HEIGHT);
+        let search_bar_and_chrome = 35.0;
+        let dropdown_offset_and_margin = 6.0 + 8.0;
+
+        // Bottom field inside a centered two-field modal dialog (`~296px` tall) sits around
+        // `y = 440px` at `WINDOW_MIN_HEIGHT = 720px`, leaving `~266px` below the trigger on
+        // server-decorated windows and `~246px` with a `20px` client-side shadow inset.
+        let dialog_popup_h = f32::from(DIALOG_SELECT_MENU_MAX_HEIGHT) + search_bar_and_chrome;
+        let dialog_available_below_csd = min_h - 440.0 - dropdown_offset_and_margin - 20.0;
+        assert!(dialog_popup_h <= dialog_available_below_csd);
+
+        // Third-row settings select (Role Assignments scope) sits around `y = 352px` at
+        // `WINDOW_MIN_HEIGHT = 720px`.
+        let settings_popup_h = f32::from(SETTINGS_SELECT_MENU_MAX_HEIGHT) + search_bar_and_chrome;
+        let settings_available_below_csd = min_h - 352.0 - dropdown_offset_and_margin - 20.0;
+        assert!(settings_popup_h <= settings_available_below_csd);
     }
 }

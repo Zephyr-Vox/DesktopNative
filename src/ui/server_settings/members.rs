@@ -9,7 +9,7 @@ use crate::ui::common::{
 use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{modal_heading, tabular_numerals};
+use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, modal_heading, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
@@ -555,6 +555,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.members.invite_role_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .disabled(creating_invite)
                                             .highlight_matches(true)
                                             .search_placeholder(

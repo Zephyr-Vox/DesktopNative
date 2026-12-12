@@ -14,7 +14,7 @@ use crate::ui::select_items::{
     build_member_options_from_summaries, build_role_options, build_scope_groups, scope_sync_key,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{setting_item_row, tabular_numerals};
+use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, setting_item_row, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
@@ -791,6 +791,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_user_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
@@ -819,6 +820,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_role_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
@@ -847,6 +849,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_scope_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
@@ -1016,6 +1019,7 @@ impl ServerSettingsView {
                                         div().w_64().flex_shrink_0().child(
                                             Select::new(&self.rbac.config_scope_select)
                                                 .w_full()
+                                                .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                                 .highlight_matches(true)
                                                 .search_placeholder(
                                                     t!("app.common.search_scope").to_string(),
@@ -1131,6 +1135,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.config_scope_select)
                                             .w_full()
+                                            .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                             .disabled(saving_cfg)
                                             .highlight_matches(true)
                                             .search_placeholder(
@@ -1328,6 +1333,7 @@ impl ServerSettingsView {
                                 div().w_64().flex_shrink_0().child(
                                     Select::new(&self.rbac.transfer_target_select)
                                         .w_full()
+                                        .menu_max_h(SETTINGS_SELECT_MENU_MAX_HEIGHT)
                                         .disabled(transferring)
                                         .highlight_matches(true)
                                         .search_placeholder(
