@@ -2,23 +2,31 @@
 //! member-moderation modal openers (Rename, Assign Role, Server Mute).
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::{CreateMuteInput, MuteKind, ScopeRef, SnowflakeId};
+use crate::model::{
+    CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
+    server_card::normalize_fingerprint,
+};
+use crate::ui::common::{secondary_tag, success_tag, warning_tag};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::field_label;
 use gpui_kit::component::{
-    Disableable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{Dialog, DialogDescription, DialogFooter},
+    h_flex,
     input::{Input, InputState},
+    notification::Notification,
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectGroup, SelectState},
+    switch::Switch,
+    tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, prelude::FluentBuilder as _, px,
+    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -164,6 +172,281 @@ pub fn open_confirm_dialog(
                 on_confirm_click(window, cx);
             },
         ))
+    });
+}
+
+// Stateful body view for editing an existing server's `ServerCard` via link paste or manual fields.
+struct EditServerDialogBody {
+    store: Entity<AppStore>,
+    server_id: String,
+    manual_mode: bool,
+    manual_tls: bool,
+    card_url_input: Entity<InputState>,
+    host_input: Entity<InputState>,
+    port_input: Entity<InputState>,
+    fp_input: Entity<InputState>,
+    invite_input: Entity<InputState>,
+}
+
+impl EditServerDialogBody {
+    // Validates and parses either the ServerCard link or manual fields into a `ServerCard`.
+    fn parse_card(&self, cx: &App) -> Option<ServerCard> {
+        if !self.manual_mode {
+            let raw = self.card_url_input.read(cx).value();
+            return ServerCard::parse(&raw).ok();
+        }
+        let host = self.host_input.read(cx).value().trim().to_string();
+        let port = self.port_input.read(cx).value().trim().parse::<u16>().ok();
+        let invite = {
+            let v = self.invite_input.read(cx).value().trim().to_string();
+            (!v.is_empty()).then_some(v)
+        };
+        let fp = if self.manual_tls {
+            normalize_fingerprint(&self.fp_input.read(cx).value()).ok()
+        } else {
+            None
+        };
+        match (host.is_empty(), port, self.manual_tls, fp) {
+            (false, Some(p), true, Some(fingerprint)) if p > 0 => Some(ServerCard {
+                tls: true,
+                host,
+                port: p,
+                fingerprint: Some(fingerprint),
+                invite,
+            }),
+            (false, Some(p), false, None) if p > 0 => Some(ServerCard {
+                tls: false,
+                host,
+                port: p,
+                fingerprint: None,
+                invite,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl Render for EditServerDialogBody {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::UpdateServer(self.server_id.clone()));
+        let parsed_preview = if !self.manual_mode {
+            let raw = self.card_url_input.read(cx).value();
+            if raw.trim().is_empty() {
+                None
+            } else {
+                Some(ServerCard::parse(&raw))
+            }
+        } else {
+            None
+        };
+
+        dialog_form()
+            .child(
+                TabBar::new("edit-server-mode-tabs")
+                    .segmented()
+                    .selected_index(if self.manual_mode { 1 } else { 0 })
+                    .on_click(cx.listener(move |this, idx, _, cx| {
+                        if busy {
+                            return;
+                        }
+                        this.manual_mode = *idx == 1;
+                        cx.notify();
+                    }))
+                    .child(Tab::new().label(t!("app.onboarding.mode_card")))
+                    .child(Tab::new().label(t!("app.onboarding.mode_manual"))),
+            )
+            .when(!self.manual_mode, |form| {
+                form.child(dialog_field(
+                    t!("app.onboarding.card_url_label"),
+                    Input::new(&self.card_url_input)
+                        .cleanable(true)
+                        .disabled(busy),
+                ))
+                .when_some(parsed_preview, |card, result| match result {
+                    Ok(parsed) => card
+                        .child(
+                            v_flex()
+                                .p_3()
+                                .gap_1p5()
+                                .rounded_lg()
+                                .bg(cx.theme().secondary)
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(success_tag(t!("app.onboarding.card_preview_valid")))
+                                        .child(if parsed.tls {
+                                            secondary_tag(t!("app.server_menu.tls_pinned"))
+                                        } else {
+                                            warning_tag(t!("app.server_menu.plaintext_badge"))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .child(format!("{}:{}", parsed.host, parsed.port)),
+                                )
+                                .when_some(parsed.short_fingerprint(), |box_el, fp| {
+                                    box_el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("SPKI: {fp}")),
+                                    )
+                                }),
+                        )
+                        .when(!parsed.tls, |box_el| {
+                            box_el.child(Alert::warning(
+                                "edit-card-plain-warn",
+                                t!("app.onboarding.plaintext_warning").to_string(),
+                            ))
+                        }),
+                    Err(err) => card.child(Alert::error("edit-card-parse-err", err.to_string())),
+                })
+            })
+            .when(self.manual_mode, |form| {
+                form.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_2()
+                                .child(field_label(t!("app.onboarding.host_label")))
+                                .child(Input::new(&self.host_input).disabled(busy)),
+                        )
+                        .child(
+                            v_flex()
+                                .w(px(100.))
+                                .gap_2()
+                                .child(field_label(t!("app.onboarding.port_label")))
+                                .child(Input::new(&self.port_input).disabled(busy)),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(field_label(t!("app.onboarding.tls_label")))
+                        .child(
+                            Switch::new("edit-server-tls-switch")
+                                .checked(self.manual_tls)
+                                .disabled(busy)
+                                .on_change(cx.listener(|this, checked, _, cx| {
+                                    this.manual_tls = *checked;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when(self.manual_tls, |box_el| {
+                    box_el.child(dialog_field(
+                        t!("app.onboarding.fingerprint_label"),
+                        Input::new(&self.fp_input).disabled(busy),
+                    ))
+                })
+                .when(!self.manual_tls, |box_el| {
+                    box_el.child(Alert::warning(
+                        "edit-manual-plain-warn",
+                        t!("app.onboarding.plaintext_warning").to_string(),
+                    ))
+                })
+                .child(dialog_field(
+                    t!("app.onboarding.invite_optional_label"),
+                    Input::new(&self.invite_input).disabled(busy),
+                ))
+            })
+    }
+}
+
+/// Opens the standardized modal dialog to edit an existing server's `ServerCard` connection details.
+pub fn open_edit_server_dialog(
+    store: Entity<AppStore>,
+    profile: ServerProfile,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let server_id = profile.id.clone();
+    let canonical_url = profile.card.to_canonical_url();
+    let host = profile.card.host.clone();
+    let port = profile.card.port.to_string();
+    let fp = profile.card.fingerprint.clone().unwrap_or_default();
+    let invite = profile.card.invite.clone().unwrap_or_default();
+
+    let card_url_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.card_url_placeholder").to_string())
+            .default_value(canonical_url)
+    });
+    let host_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.host_placeholder").to_string())
+            .default_value(host)
+    });
+    let port_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.port_placeholder").to_string())
+            .default_value(port)
+    });
+    let fp_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.fingerprint_placeholder").to_string())
+            .default_value(fp)
+    });
+    let invite_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.invite_placeholder").to_string())
+            .default_value(invite)
+    });
+
+    let body = cx.new(|_| EditServerDialogBody {
+        store: store.clone(),
+        server_id: server_id.clone(),
+        manual_mode: true,
+        manual_tls: profile.card.tls,
+        card_url_input,
+        host_input,
+        port_input,
+        fp_input,
+        invite_input,
+    });
+
+    let title: SharedString = t!("app.server_menu.edit_server_title").into();
+    let desc: SharedString = profile.display_name.into();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store
+            .read(cx)
+            .is_pending(&PendingOp::UpdateServer(server_id.clone()));
+        let body_save = body.clone();
+        let store_save = store.clone();
+        let server_id_save = server_id.clone();
+        standard_dialog(dialog, title.clone(), Some(desc.clone()), body.clone()).footer(
+            standard_dialog_footer_loading(
+                "edit-server-cancel",
+                "edit-server-confirm",
+                t!("app.common.save"),
+                ButtonVariant::Primary,
+                loading,
+                move |window, cx| {
+                    let Some(card) = body_save.read(cx).parse_card(cx) else {
+                        window.push_notification(
+                            Notification::error(t!("app.error.invalid_input")),
+                            cx,
+                        );
+                        return;
+                    };
+                    let sid = server_id_save.clone();
+                    with_store(&store_save, cx, |s, cx| {
+                        s.update_server_card(sid, card, true, window, cx);
+                    });
+                },
+            ),
+        )
     });
 }
 

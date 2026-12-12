@@ -24,6 +24,16 @@ pub trait ClientBackend: Send {
     /// Adds a new community server entry from a parsed [`ServerCard`].
     fn add_server(&mut self, card: ServerCard) -> Result<ServerProfile, AppError>;
 
+    /// Updates the saved [`ServerCard`] connection parameters for `server_id`.
+    fn update_server_card(
+        &mut self,
+        server_id: &str,
+        card: ServerCard,
+    ) -> Result<ServerProfile, AppError>;
+
+    /// Removes a locally saved community server profile and drops any local session for it.
+    fn remove_server(&mut self, server_id: &str) -> Result<(), AppError>;
+
     /// Replaces the pinned SPKI fingerprint for a mismatched server and reconnects.
     fn accept_presented_fingerprint(&mut self, server_id: &str) -> Result<ServerProfile, AppError>;
 

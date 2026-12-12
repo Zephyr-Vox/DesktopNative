@@ -29,7 +29,7 @@ use crate::ui::debug_panel::render_debug_panel;
 use crate::ui::member_list::render_member_directory;
 use crate::ui::onboarding::OnboardingView;
 use crate::ui::personal_settings::AppSettingsView;
-use crate::ui::server_rail::render_server_rail;
+use crate::ui::server_rail::{render_server_context_menu, render_server_rail};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::stage::render_main_stage;
 use crate::ui::title_bar::render_title_bar;
@@ -208,11 +208,13 @@ impl Render for RootView {
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 let current = this.store.read(cx).active_overlay();
                 if this.store.read(cx).member_menu().is_some()
+                    || this.store.read(cx).server_menu().is_some()
                     || this.store.read(cx).capsule_flyout().is_some()
                 {
                     let store = this.store.clone();
                     with_store(&store, cx, |s, cx| {
                         s.close_member_menu(cx);
+                        s.close_server_menu(cx);
                         s.close_capsule_flyout(cx);
                     });
                 } else if current != ActiveOverlay::None {
@@ -333,6 +335,14 @@ impl Render for RootView {
                     .when(debug_open, |row| {
                         row.child(render_debug_panel(&self.store, cx))
                     }),
+            )
+            .when_some(
+                self.store
+                    .read(cx)
+                    .server_menu()
+                    .cloned()
+                    .filter(|_| matches!(overlay, ActiveOverlay::None | ActiveOverlay::AddServer)),
+                |root, menu| root.child(render_server_context_menu(&self.store, &menu, cx)),
             )
             .when_some(
                 self.store

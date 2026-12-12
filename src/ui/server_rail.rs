@@ -1,19 +1,26 @@
 //! Far-left 56px server switcher rail for client-local multi-community navigation.
 
-use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
+use crate::app::{
+    ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
+};
 use crate::model::ServerConnectionState;
-use crate::ui::common::server_monogram;
-use crate::ui::tokens::SERVER_RAIL_WIDTH;
+use crate::ui::common::{
+    context_menu_button, context_menu_button_loading, secondary_tag, server_monogram, warning_tag,
+};
+use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
+use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, StyledExt as _, ThemeMode,
+    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, ThemeMode, ThemeStyled as _,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    h_flex,
     scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::{
-    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
+    prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -76,6 +83,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                         _ => None,
                     };
                     let srv_id = srv.id.clone();
+                    let srv_id_right = srv.id.clone();
 
                     div()
                         .id(("server-rail-item", idx))
@@ -90,6 +98,22 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             move |_, _, cx| {
                                 let srv_id = srv_id.clone();
                                 with_store(&store, cx, |s, cx| s.select_server(srv_id, cx));
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Right, {
+                            let store = store.clone();
+                            move |event, _, cx| {
+                                cx.stop_propagation();
+                                let srv_id = srv_id_right.clone();
+                                with_store(&store, cx, |s, cx| {
+                                    s.open_server_menu(
+                                        ServerContextMenu {
+                                            server_id: srv_id,
+                                            position: event.position,
+                                        },
+                                        cx,
+                                    );
+                                });
                             }
                         })
                         .when(is_active, |this| {
@@ -228,4 +252,236 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                         }),
                 ),
         )
+}
+
+/// Renders the cursor-anchored right-click context menu for a community server tile in the
+/// far-left rail (`Copy ServerCard`, `Edit Server Connection…`, `Sign Out`, and `Remove Server`).
+pub fn render_server_context_menu(
+    store: &Entity<AppStore>,
+    menu: &ServerContextMenu,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let Some(profile) = store
+        .read(cx)
+        .servers()
+        .iter()
+        .find(|s| s.id == menu.server_id)
+        .cloned()
+    else {
+        return div().into_any_element();
+    };
+
+    let server_id = profile.id.clone();
+    let display_name = profile.display_name.clone();
+    let endpoint = format!("{}:{}", profile.card.host, profile.card.port);
+    let card_url = profile.card.without_invite().to_canonical_url();
+    let is_authenticated = matches!(
+        profile.connection,
+        ServerConnectionState::Ready
+            | ServerConnectionState::Syncing
+            | ServerConnectionState::Reconnecting
+    );
+    let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
+    let removing = store
+        .read(cx)
+        .is_pending(&PendingOp::RemoveServer(server_id.clone()));
+    let updating = store
+        .read(cx)
+        .is_pending(&PendingOp::UpdateServer(server_id.clone()));
+    let busy = logging_out || removing || updating;
+
+    let store_out = store.clone();
+    let store_copy = store.clone();
+    let store_edit = store.clone();
+    let store_logout = store.clone();
+    let store_remove = store.clone();
+    let profile_for_edit = profile.clone();
+    let server_id_logout = server_id.clone();
+    let server_id_remove = server_id.clone();
+    let display_name_remove = display_name.clone();
+
+    deferred(
+        anchored()
+            .position(menu.position)
+            .anchor(Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(
+                v_flex()
+                    .id("server-rail-context-menu")
+                    .w(POPOVER_WIDTH)
+                    .popover_style(cx)
+                    .p_3()
+                    .gap_2p5()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down_out(move |event, _, cx| {
+                        // Guard against same-event dismissal when right-clicking another server
+                        // tile already opened a replacement menu at `event.position`.
+                        if event.button == MouseButton::Right
+                            && store_out
+                                .read(cx)
+                                .server_menu()
+                                .is_some_and(|active| active.position == event.position)
+                        {
+                            return;
+                        }
+                        with_store(&store_out, cx, |s, cx| s.close_server_menu(cx));
+                    })
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .size(px(32.))
+                                    .flex_shrink_0()
+                                    .rounded_lg()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .bg(cx.theme().secondary)
+                                    .text_color(cx.theme().secondary_foreground)
+                                    .child(server_monogram(&display_name)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(20.))
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(display_name),
+                                            )
+                                            .child(div().flex_shrink_0().child(
+                                                if profile.card.tls {
+                                                    secondary_tag(t!("app.server_menu.tls_pinned"))
+                                                } else {
+                                                    warning_tag(t!(
+                                                        "app.server_menu.plaintext_badge"
+                                                    ))
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(endpoint),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                context_menu_button(
+                                    "srv-ctx-copy-card",
+                                    IconName::Copy,
+                                    t!("app.server_menu.copy_card"),
+                                )
+                                .ghost()
+                                .on_click(move |_, window, cx| {
+                                    with_store(&store_copy, cx, |s, cx| s.close_server_menu(cx));
+                                    AppStore::copy_text(card_url.clone(), window, cx);
+                                }),
+                            )
+                            .child(
+                                context_menu_button(
+                                    "srv-ctx-edit-card",
+                                    IconName::Pencil,
+                                    t!("app.server_menu.edit_connection"),
+                                )
+                                .ghost()
+                                .disabled(busy)
+                                .on_click(move |_, window, cx| {
+                                    with_store(&store_edit, cx, |s, cx| s.close_server_menu(cx));
+                                    open_edit_server_dialog(
+                                        store_edit.clone(),
+                                        profile_for_edit.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .when(is_authenticated, |list| {
+                                list.child(
+                                    context_menu_button_loading(
+                                        "srv-ctx-logout",
+                                        IconName::LogOut,
+                                        t!("app.server_menu.logout"),
+                                        logging_out,
+                                    )
+                                    .ghost()
+                                    .disabled(busy && !logging_out)
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let sid = server_id_logout.clone();
+                                            with_store(&store_logout, cx, |s, cx| {
+                                                s.close_server_menu(cx);
+                                                s.logout_server(sid, window, cx);
+                                            });
+                                        },
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(
+                                context_menu_button(
+                                    "srv-ctx-remove",
+                                    IconName::Trash,
+                                    t!("app.server_menu.remove_server"),
+                                )
+                                .danger()
+                                .ghost()
+                                .disabled(busy)
+                                .on_click(move |_, window, cx| {
+                                    with_store(&store_remove, cx, |s, cx| s.close_server_menu(cx));
+                                    let sid = server_id_remove.clone();
+                                    let store_confirm = store_remove.clone();
+                                    open_confirm_dialog(
+                                        store_remove.clone(),
+                                        PendingOp::RemoveServer(sid.clone()),
+                                        "confirm-remove-server",
+                                        t!("app.confirm.remove_server_title"),
+                                        Some(display_name_remove.clone().into()),
+                                        t!("app.confirm.remove_server_desc"),
+                                        t!("app.server_menu.remove_server"),
+                                        move |window, cx| {
+                                            let sid = sid.clone();
+                                            with_store(&store_confirm, cx, |s, cx| {
+                                                s.remove_server(sid, true, window, cx);
+                                            });
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                    ),
+            ),
+    )
+    .with_priority(1)
+    .into_any_element()
 }

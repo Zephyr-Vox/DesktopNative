@@ -362,7 +362,14 @@ impl ClientBackend for MockBackend {
     }
 
     fn add_server(&mut self, card: ServerCard) -> Result<ServerProfile, AppError> {
-        let id = format!("server-{}", self.servers.len() + 1);
+        let mut suffix = self.servers.len() + 1;
+        let id = loop {
+            let candidate = format!("server-{suffix}");
+            if !self.servers.iter().any(|s| s.profile.id == candidate) {
+                break candidate;
+            }
+            suffix += 1;
+        };
         let display_name = card.host.clone();
         let mut srv = build_initial_servers().remove(0);
         srv.profile = ServerProfile {
@@ -393,6 +400,47 @@ impl ClientBackend for MockBackend {
         let profile = srv.profile.clone();
         self.servers.push(srv);
         Ok(profile)
+    }
+
+    fn update_server_card(
+        &mut self,
+        server_id: &str,
+        card: ServerCard,
+    ) -> Result<ServerProfile, AppError> {
+        let srv = self.server_mut(server_id)?;
+        let endpoint_changed = srv.profile.card.tls != card.tls
+            || srv.profile.card.host != card.host
+            || srv.profile.card.port != card.port
+            || srv.profile.card.fingerprint != card.fingerprint;
+        if srv.profile.display_name == srv.profile.card.host {
+            srv.profile.display_name = card.host.clone();
+        }
+        srv.profile.card = card.clone();
+        srv.profile.metadata.voice_endpoint.host = card.host;
+        srv.profile.metadata.voice_endpoint.port = card.port.saturating_add(1);
+        if endpoint_changed {
+            // Re-authenticating against a modified endpoint or TLS pin clears any prior session
+            // and drops active voice membership so stale credentials never leak across hosts.
+            if let Some(uid) = srv.current_user_id.take() {
+                srv.voice_memberships.retain(|m| m.user_id != uid);
+            }
+            srv.voice_authority = None;
+            srv.voice_stage = VoiceConnectionStage::Disconnected;
+            srv.speaking_users.clear();
+            srv.desktop_audio_users.clear();
+            srv.profile.connection = ServerConnectionState::Unauthenticated;
+        }
+        Ok(srv.profile.clone())
+    }
+
+    fn remove_server(&mut self, server_id: &str) -> Result<(), AppError> {
+        let idx = self
+            .servers
+            .iter()
+            .position(|s| s.profile.id == server_id)
+            .ok_or(AppError::NotFound)?;
+        self.servers.remove(idx);
+        Ok(())
     }
 
     fn accept_presented_fingerprint(&mut self, server_id: &str) -> Result<ServerProfile, AppError> {
@@ -2201,5 +2249,54 @@ mod tests {
         let snap = mock.snapshot("fresh-node").expect("activated snapshot");
         assert!(snap.is_owner());
         assert_eq!(snap.self_state.nickname, "Founder");
+    }
+
+    #[test]
+    fn server_card_update_and_remove_maintain_unique_server_ids() {
+        let mut mock = MockBackend::new();
+        let initial_count = mock.list_servers().len();
+
+        let new_card = ServerCard {
+            tls: false,
+            host: "127.0.0.1".into(),
+            port: 9000,
+            fingerprint: None,
+            invite: None,
+        };
+        let added = mock.add_server(new_card).expect("add server");
+        assert_eq!(mock.list_servers().len(), initial_count + 1);
+
+        let updated_card = ServerCard {
+            tls: false,
+            host: "voice.local".into(),
+            port: 9010,
+            fingerprint: None,
+            invite: Some("AB12CD34".into()),
+        };
+        let updated = mock
+            .update_server_card(&added.id, updated_card.clone())
+            .expect("update server card");
+        assert_eq!(updated.card, updated_card);
+        assert_eq!(updated.display_name, "voice.local");
+        assert_eq!(updated.metadata.voice_endpoint.host, "voice.local");
+
+        mock.remove_server(&added.id).expect("remove server");
+        assert_eq!(mock.list_servers().len(), initial_count);
+        assert_eq!(mock.remove_server(&added.id), Err(AppError::NotFound));
+
+        // Re-adding after removing an earlier entry must never produce duplicate IDs.
+        let readded = mock
+            .add_server(ServerCard {
+                tls: false,
+                host: "127.0.0.1".into(),
+                port: 9020,
+                fingerprint: None,
+                invite: None,
+            })
+            .expect("re-add server");
+        let ids: std::collections::BTreeSet<String> =
+            mock.list_servers().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids.len(), mock.list_servers().len());
+        assert!(ids.contains(&readded.id));
     }
 }

@@ -81,6 +81,15 @@ pub struct MemberContextMenu {
     pub show_directory_details: bool,
 }
 
+/// Active right-click server rail context menu anchored at the cursor click coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerContextMenu {
+    /// Local server profile identifier targeted by the context menu.
+    pub server_id: String,
+    /// Window-space cursor coordinates where the right-click occurred.
+    pub position: Point<Pixels>,
+}
+
 /// Active hover flyout anchored above one of the floating voice bar buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CapsuleFlyout {
@@ -112,6 +121,7 @@ pub struct AppStore {
     active_overlay: ActiveOverlay,
     member_menu: Option<MemberContextMenu>,
     member_menu_detail: Option<UserDetail>,
+    server_menu: Option<ServerContextMenu>,
     capsule_flyout: Option<CapsuleFlyout>,
     desktop_other_sources_open: bool,
     desktop_trigger_hovered: bool,
@@ -174,6 +184,7 @@ impl AppStore {
             active_overlay: ActiveOverlay::None,
             member_menu: None,
             member_menu_detail: None,
+            server_menu: None,
             capsule_flyout: None,
             desktop_other_sources_open: false,
             desktop_trigger_hovered: false,
@@ -712,6 +723,7 @@ impl AppStore {
         self.active_overlay = ActiveOverlay::None;
         self.member_menu = None;
         self.member_menu_detail = None;
+        self.server_menu = None;
         self.clear_capsule_flyout_state();
         self.precondition_conflict = false;
         self.created_invite_reveal = None;
@@ -795,6 +807,7 @@ impl AppStore {
         self.active_overlay = overlay;
         self.member_menu = None;
         self.member_menu_detail = None;
+        self.server_menu = None;
         self.clear_capsule_flyout_state();
         self.precondition_conflict = false;
         cx.notify();
@@ -992,6 +1005,7 @@ impl AppStore {
         } else {
             None
         };
+        self.server_menu = None;
         self.member_menu = Some(menu);
         cx.notify();
     }
@@ -1000,6 +1014,27 @@ impl AppStore {
     pub fn close_member_menu(&mut self, cx: &mut Context<Self>) {
         if self.member_menu.take().is_some() {
             self.member_menu_detail = None;
+            cx.notify();
+        }
+    }
+
+    /// Returns the currently open right-click server rail context menu, if any.
+    pub fn server_menu(&self) -> Option<&ServerContextMenu> {
+        self.server_menu.as_ref()
+    }
+
+    /// Opens or repositions the right-click server rail context menu at the cursor coordinates.
+    pub fn open_server_menu(&mut self, menu: ServerContextMenu, cx: &mut Context<Self>) {
+        self.member_menu = None;
+        self.member_menu_detail = None;
+        self.clear_capsule_flyout_state();
+        self.server_menu = Some(menu);
+        cx.notify();
+    }
+
+    /// Dismisses any open right-click server rail context menu.
+    pub fn close_server_menu(&mut self, cx: &mut Context<Self>) {
+        if self.server_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -1121,6 +1156,91 @@ impl AppStore {
         );
     }
 
+    /// Updates a saved server's [`ServerCard`] connection parameters, optionally closing the active dialog.
+    pub fn update_server_card(
+        &mut self,
+        server_id: String,
+        card: ServerCard,
+        close_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = PendingOp::UpdateServer(server_id.clone());
+        self.run_delayed_op(op, window, cx, move |this, window, cx| {
+            match this.backend.update_server_card(&server_id, card) {
+                Ok(_) => {
+                    if this.active_server_id == server_id {
+                        this.active_overlay = ActiveOverlay::None;
+                        this.selected_channel_id = None;
+                        this.local_voice_validating = false;
+                        this.local_audio.local_desktop_audio_sharing = false;
+                        this.local_audio.desktop_source = None;
+                        this.admin_cache.clear();
+                    }
+                    this.sync_from_backend();
+                    window.push_notification(
+                        Notification::success(t!("app.server_menu.server_updated")),
+                        cx,
+                    );
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
+                }
+                Err(err) => this.handle_error(err, window, cx),
+            }
+        });
+    }
+
+    /// Removes a saved community server profile and falls back to the next remaining server
+    /// (or empty onboarding when the last saved server is removed).
+    pub fn remove_server(
+        &mut self,
+        server_id: String,
+        close_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = PendingOp::RemoveServer(server_id.clone());
+        self.run_delayed_op(op, window, cx, move |this, window, cx| {
+            match this.backend.remove_server(&server_id) {
+                Ok(()) => {
+                    let removed_active = this.active_server_id == server_id;
+                    this.server_menu = None;
+                    this.server_activity_privacy.remove(&server_id);
+                    if removed_active {
+                        let remaining = this.backend.list_servers();
+                        this.active_server_id = remaining
+                            .first()
+                            .map(|srv| srv.id.clone())
+                            .unwrap_or_default();
+                        this.active_overlay = ActiveOverlay::None;
+                        this.member_menu = None;
+                        this.member_menu_detail = None;
+                        this.clear_capsule_flyout_state();
+                        this.selected_channel_id = None;
+                        this.local_voice_validating = false;
+                        this.local_audio.local_desktop_audio_sharing = false;
+                        this.local_audio.desktop_source = None;
+                        this.precondition_conflict = false;
+                        this.created_invite_reveal = None;
+                        this.admin_cache.clear();
+                    }
+                    this.sync_from_backend();
+                    if removed_active {
+                        this.selected_channel_id = this
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snap| snap.local_voice_channel_id());
+                    }
+                    if close_dialog {
+                        window.close_dialog(cx);
+                    }
+                }
+                Err(err) => this.handle_error(err, window, cx),
+            }
+        });
+    }
+
     /// Accepts the presented SPKI fingerprint on a mismatched server.
     pub fn accept_presented_fingerprint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let server_id = self.active_server_id.clone();
@@ -1237,18 +1357,31 @@ impl AppStore {
     /// Signs out of the active server and closes overlays.
     pub fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let server_id = self.active_server_id.clone();
+        self.logout_server(server_id, window, cx);
+    }
+
+    /// Signs out of the specified `server_id` (clearing overlays and caches if it is active).
+    pub fn logout_server(
+        &mut self,
+        server_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.run_delayed_op(
             PendingOp::Logout,
             window,
             cx,
             move |this, window, cx| match this.backend.logout(&server_id) {
                 Ok(()) => {
-                    this.active_overlay = ActiveOverlay::None;
-                    this.member_menu = None;
-                    this.member_menu_detail = None;
-                    this.clear_capsule_flyout_state();
-                    this.selected_channel_id = None;
-                    this.reset_async_state();
+                    this.server_menu = None;
+                    if this.active_server_id == server_id {
+                        this.active_overlay = ActiveOverlay::None;
+                        this.member_menu = None;
+                        this.member_menu_detail = None;
+                        this.clear_capsule_flyout_state();
+                        this.selected_channel_id = None;
+                        this.reset_async_state();
+                    }
                     this.sync_from_backend();
                 }
                 Err(err) => this.handle_error(err, window, cx),

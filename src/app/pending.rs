@@ -16,6 +16,10 @@ use std::collections::BTreeMap;
 pub enum PendingOp {
     /// Probing and persisting a new server card (`GET /metadata` + `GET /auth/status`).
     AddServer,
+    /// Updating the saved `ServerCard` connection settings for a specific server entry.
+    UpdateServer(String),
+    /// Removing a locally saved server entry and clearing its local session.
+    RemoveServer(String),
     /// Accepting a rotated TLS SPKI fingerprint and re-probing.
     AcceptFingerprint,
     /// Activating the first server owner (`POST /auth/activate`).
