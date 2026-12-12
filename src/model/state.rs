@@ -4,6 +4,7 @@ use crate::model::{
     Channel, ChannelGroup, ChannelMode, Permission, PresenceStatus, Role, ServerSnapshot,
     SnowflakeId, UserSummary, VoiceMembership,
 };
+use std::collections::HashMap;
 
 impl ServerSnapshot {
     /// Returns `true` if the current authenticated user holds the immutable `owner` role.
@@ -95,6 +96,52 @@ impl ServerSnapshot {
             .collect();
         channels.sort_by_key(|ch| (!ch.pinned, ch.position, ch.id));
         channels
+    }
+
+    /// Returns `true` if `group_id` currently owns at least one visible channel without allocating.
+    pub fn has_channels_in_group(&self, group_id: SnowflakeId) -> bool {
+        self.channels
+            .iter()
+            .any(|channel| channel.group_id == Some(group_id))
+    }
+
+    /// Builds an O(1) lookup index from user ID to [`UserSummary`] for hot UI render loops.
+    pub fn user_index(&self) -> HashMap<SnowflakeId, &UserSummary> {
+        let mut index = HashMap::with_capacity(self.users.len());
+        for user in &self.users {
+            index.insert(user.id, user);
+        }
+        index
+    }
+
+    /// Builds an O(1) map from user ID to their currently occupied visible voice [`Channel`],
+    /// avoiding O(users * (memberships + channels)) linear scans inside directory renders.
+    pub fn voice_channels_by_user(&self) -> HashMap<SnowflakeId, &Channel> {
+        let channels: HashMap<SnowflakeId, &Channel> =
+            self.channels.iter().map(|ch| (ch.id, ch)).collect();
+        let mut by_user = HashMap::with_capacity(self.voice_memberships.len());
+        for membership in &self.voice_memberships {
+            if let Some(&channel) = channels.get(&membership.channel_id) {
+                by_user.insert(membership.user_id, channel);
+            }
+        }
+        by_user
+    }
+
+    /// Groups active voice memberships by channel ID, with each channel's member list sorted by
+    /// `(joined_at ASC, user_id ASC)`, avoiding repeated per-channel scans during sidebar renders.
+    pub fn voice_members_by_channel(&self) -> HashMap<SnowflakeId, Vec<&VoiceMembership>> {
+        let mut grouped: HashMap<SnowflakeId, Vec<&VoiceMembership>> = HashMap::new();
+        for membership in &self.voice_memberships {
+            grouped
+                .entry(membership.channel_id)
+                .or_default()
+                .push(membership);
+        }
+        for members in grouped.values_mut() {
+            members.sort_by_key(|member| (member.joined_at, member.user_id));
+        }
+        grouped
     }
 
     /// Returns all visible voice channels sorted by `(position ASC, id ASC)`.
@@ -210,5 +257,142 @@ impl ServerSnapshot {
                 .then_with(|| a.key.cmp(&b.key))
         });
         roles
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{SelfState, UserPresence, Visibility, VoiceConnectionStage, VoiceStats};
+    use std::collections::BTreeSet;
+
+    fn sample_snapshot() -> ServerSnapshot {
+        let g1 = SnowflakeId::new(10);
+        let g2 = SnowflakeId::new(20);
+        let c1 = SnowflakeId::new(100);
+        let c2 = SnowflakeId::new(200);
+        let u1 = SnowflakeId::new(1);
+        let u2 = SnowflakeId::new(2);
+
+        ServerSnapshot {
+            server_name: "Test".into(),
+            server_version: "0.1.0".into(),
+            local_control_connection_id: "ws-1".into(),
+            self_state: SelfState {
+                id: u1,
+                username: "alice".into(),
+                nickname: "Alice".into(),
+                avatar: None,
+                server_role_keys: vec!["owner".into()],
+                server_permissions: BTreeSet::new(),
+                presence: UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+                voice_authority: None,
+            },
+            users: vec![
+                UserSummary {
+                    id: u1,
+                    nickname: "Alice".into(),
+                    avatar: None,
+                    presence: UserPresence {
+                        status: PresenceStatus::Online,
+                        activity: None,
+                    },
+                },
+                UserSummary {
+                    id: u2,
+                    nickname: "Bob".into(),
+                    avatar: None,
+                    presence: UserPresence {
+                        status: PresenceStatus::Online,
+                        activity: None,
+                    },
+                },
+            ],
+            roles: Vec::new(),
+            groups: vec![
+                ChannelGroup {
+                    id: g1,
+                    name: "Voice".into(),
+                    position: 1,
+                    visibility: Visibility::Public,
+                    version: 1,
+                },
+                ChannelGroup {
+                    id: g2,
+                    name: "Empty".into(),
+                    position: 2,
+                    visibility: Visibility::Public,
+                    version: 1,
+                },
+            ],
+            channels: vec![
+                Channel {
+                    id: c1,
+                    group_id: Some(g1),
+                    name: "Lobby".into(),
+                    mode: ChannelMode::Voice,
+                    temporary: false,
+                    visibility: Visibility::Public,
+                    capacity: 32,
+                    position: 1,
+                    pinned: false,
+                    version: 1,
+                },
+                Channel {
+                    id: c2,
+                    group_id: None,
+                    name: "Lounge".into(),
+                    mode: ChannelMode::Voice,
+                    temporary: false,
+                    visibility: Visibility::Public,
+                    capacity: 16,
+                    position: 2,
+                    pinned: false,
+                    version: 1,
+                },
+            ],
+            voice_memberships: vec![
+                VoiceMembership {
+                    channel_id: c1,
+                    user_id: u2,
+                    joined_at: 200,
+                },
+                VoiceMembership {
+                    channel_id: c1,
+                    user_id: u1,
+                    joined_at: 100,
+                },
+            ],
+            voice_stats: VoiceStats::default(),
+            voice_stage: VoiceConnectionStage::Disconnected,
+            speaking_users: BTreeSet::new(),
+            desktop_audio_users: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn indexed_snapshot_helpers_match_linear_queries() {
+        let snap = sample_snapshot();
+        assert!(snap.has_channels_in_group(SnowflakeId::new(10)));
+        assert!(!snap.has_channels_in_group(SnowflakeId::new(20)));
+
+        let users = snap.user_index();
+        assert_eq!(users[&SnowflakeId::new(1)].nickname, "Alice");
+        assert_eq!(users[&SnowflakeId::new(2)].nickname, "Bob");
+
+        let by_user = snap.voice_channels_by_user();
+        assert_eq!(by_user[&SnowflakeId::new(1)].id, SnowflakeId::new(100));
+        assert_eq!(by_user[&SnowflakeId::new(2)].id, SnowflakeId::new(100));
+
+        let by_channel = snap.voice_members_by_channel();
+        let ordered: Vec<SnowflakeId> = by_channel[&SnowflakeId::new(100)]
+            .iter()
+            .map(|m| m.user_id)
+            .collect();
+        assert_eq!(ordered, vec![SnowflakeId::new(1), SnowflakeId::new(2)]);
+        assert!(!by_channel.contains_key(&SnowflakeId::new(200)));
     }
 }
