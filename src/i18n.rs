@@ -51,29 +51,17 @@ pub fn current_app_locale() -> AppLocale {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
 
-    #[test]
-    fn locale_code_round_trip() {
-        assert_eq!(AppLocale::from_code(AppLocale::En.code()), AppLocale::En);
-        assert_eq!(
-            AppLocale::from_code(AppLocale::ZhCn.code()),
-            AppLocale::ZhCn
-        );
-        assert_eq!(AppLocale::from_code("unknown"), AppLocale::En);
-    }
-
-    #[test]
-    fn locale_yaml_has_complete_en_and_zh_cn_parity() {
-        let raw = include_str!("../locales/ui.yml");
+    // Parses an indentation-scoped single-locale YAML catalog into dotted leaf key paths.
+    fn collect_single_locale_yaml_keys(raw: &str, file_label: &str) -> BTreeSet<String> {
         let mut stack: Vec<(usize, String)> = Vec::new();
-        let mut en_keys = BTreeSet::new();
-        let mut zh_keys = BTreeSet::new();
+        let mut keys = BTreeSet::new();
 
-        // Parse indentation-scoped YAML keys and collect leaf locale entries.
         for line in raw.lines() {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("_version:") {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
             let indent = line.len() - line.trim_start_matches(' ').len();
@@ -92,33 +80,106 @@ mod tests {
                 continue;
             }
 
-            let full_prefix = stack
-                .iter()
-                .map(|(_, segment)| segment.as_str())
-                .collect::<Vec<_>>()
-                .join(".");
+            let mut parts: Vec<&str> = stack.iter().map(|(_, seg)| seg.as_str()).collect();
+            parts.push(key);
+            let full_key = parts.join(".");
             assert!(
                 !val.trim_matches('"').is_empty(),
-                "empty translation value for {full_prefix}.{key}"
+                "empty translation value for `{full_key}` in {file_label}"
             );
-            match key {
-                "en" => {
-                    en_keys.insert(full_prefix);
-                }
-                "zh-CN" => {
-                    zh_keys.insert(full_prefix);
-                }
-                other => panic!("unexpected locale key `{other}` under `{full_prefix}`"),
-            }
+            assert!(
+                keys.insert(full_key.clone()),
+                "duplicate translation key `{full_key}` in {file_label}"
+            );
         }
 
-        assert!(
-            !en_keys.is_empty(),
-            "expected non-empty translation catalog"
-        );
+        keys
+    }
+
+    // Loads every `<domain>.<locale>.yml` file under `locales/<locale>/` and returns domain -> keys.
+    fn load_locale_dir(locale_code: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("locales")
+            .join(locale_code);
+        let suffix = format!(".{locale_code}.yml");
+        let mut domains = BTreeMap::new();
+        let mut seen_global = BTreeSet::new();
+
+        for entry in std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", dir.display()))
+        {
+            let path = entry.expect("dir entry").path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 locale filename");
+            let domain = name
+                .strip_suffix(&suffix)
+                .unwrap_or_else(|| panic!("unexpected locale filename `{name}` in {locale_code}/"))
+                .to_string();
+            let raw = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            let keys = collect_single_locale_yaml_keys(&raw, name);
+            assert!(!keys.is_empty(), "locale file `{name}` must not be empty");
+            for k in &keys {
+                assert!(
+                    seen_global.insert(k.clone()),
+                    "key `{k}` duplicated across domain files in {locale_code}/"
+                );
+            }
+            domains.insert(domain, keys);
+        }
+
+        domains
+    }
+
+    #[test]
+    fn locale_code_round_trip() {
+        assert_eq!(AppLocale::from_code(AppLocale::En.code()), AppLocale::En);
         assert_eq!(
-            en_keys, zh_keys,
-            "en and zh-CN translation keys must match exactly"
+            AppLocale::from_code(AppLocale::ZhCn.code()),
+            AppLocale::ZhCn
+        );
+        assert_eq!(AppLocale::from_code("unknown"), AppLocale::En);
+    }
+
+    #[test]
+    fn multi_file_locales_have_complete_en_and_zh_cn_parity() {
+        let en_domains = load_locale_dir("en");
+        let zh_domains = load_locale_dir("zh-CN");
+
+        assert!(
+            en_domains.len() >= 2,
+            "expected multi-file locale layout under locales/<locale>/"
+        );
+
+        let en_files: BTreeSet<&String> = en_domains.keys().collect();
+        let zh_files: BTreeSet<&String> = zh_domains.keys().collect();
+        assert_eq!(
+            en_files, zh_files,
+            "en and zh-CN must have identical domain YAML files"
+        );
+
+        for (domain, en_keys) in &en_domains {
+            let zh_keys = &zh_domains[domain];
+            assert_eq!(
+                en_keys, zh_keys,
+                "en and zh-CN translation keys diverged in domain `{domain}`"
+            );
+        }
+
+        // Verify compile-time rust-i18n macro loaded and merged both locales across domains.
+        let locales = rust_i18n::available_locales!();
+        assert!(locales.iter().any(|l| l == "en"));
+        assert!(locales.iter().any(|l| l == "zh-CN"));
+        assert_eq!(rust_i18n::t!("app.common.save", locale = "en"), "Save");
+        assert_eq!(rust_i18n::t!("app.common.save", locale = "zh-CN"), "保存");
+        assert_eq!(
+            rust_i18n::t!("app.server_settings.title", locale = "zh-CN"),
+            "服务器管理"
         );
     }
 }
