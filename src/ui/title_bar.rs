@@ -11,7 +11,8 @@ use gpui_kit::component::{
     spinner::Spinner,
 };
 use gpui_kit::{
-    App, Entity, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+    App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -119,53 +120,67 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                 } else {
                     cx.theme().success
                 };
+                // Isolate the interactive voice jump button from `TitleBar`'s `WindowControlArea::Drag`
+                // hitbox: `occlude()` prevents Windows `WM_NCHITTEST` from returning `HTCAPTION`
+                // over the pill (avoiding caption drag/double-click maximize), while stopping
+                // left-button propagation after the child `Button` records `pending_mouse_down`
+                // guarantees `WM_NCLBUTTONDOWN` can never enter Win32's modal move loop and swallow
+                // the release event even on a fast pointer transition from the drag area.
                 row.child(
-                    Button::new("titlebar-active-voice")
-                        .ghost()
-                        .xsmall()
+                    div()
                         .flex_shrink_0()
-                        .tooltip(if voice_validating {
-                            t!("app.voice.validating_path")
-                        } else {
-                            t!("app.title_bar.focus_voice_channel")
-                        })
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(ActiveOverlay::None, cx);
-                                    s.select_channel(Some(channel_id), cx);
-                                });
-                            }
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
                         })
                         .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .max_w(px(180.))
-                                .min_w_0()
-                                .child(if voice_validating {
-                                    Spinner::new()
-                                        .xsmall()
-                                        .color(status_color)
-                                        .into_any_element()
+                            Button::new("titlebar-active-voice")
+                                .ghost()
+                                .xsmall()
+                                .tooltip(if voice_validating {
+                                    t!("app.voice.validating_path")
                                 } else {
-                                    div()
-                                        .size(px(6.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(status_color)
-                                        .into_any_element()
+                                    t!("app.title_bar.focus_voice_channel")
+                                })
+                                .on_click({
+                                    let store = store.clone();
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        with_store(&store, cx, |s, cx| {
+                                            s.set_overlay(ActiveOverlay::None, cx);
+                                            s.select_channel(Some(channel_id), cx);
+                                        });
+                                    }
                                 })
                                 .child(
-                                    div()
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .max_w(px(180.))
                                         .min_w_0()
-                                        .line_height(px(16.))
-                                        .text_xs()
-                                        .text_color(status_color)
-                                        .truncate()
-                                        .child(channel_name),
+                                        .child(if voice_validating {
+                                            Spinner::new()
+                                                .xsmall()
+                                                .color(status_color)
+                                                .into_any_element()
+                                        } else {
+                                            div()
+                                                .size(px(6.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(status_color)
+                                                .into_any_element()
+                                        })
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .line_height(px(16.))
+                                                .text_xs()
+                                                .text_color(status_color)
+                                                .truncate()
+                                                .child(channel_name),
+                                        ),
                                 ),
                         ),
                 )

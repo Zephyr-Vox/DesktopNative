@@ -783,8 +783,20 @@ impl AppStore {
     }
 
     /// Selects a channel to preview or focus in the center stage without changing voice.
+    ///
+    /// Automatically expands the channel's parent group in the left sidebar if it was collapsed,
+    /// so jumping to a channel from the title bar or floating voice capsule reveals it in context.
     pub fn select_channel(&mut self, channel_id: Option<SnowflakeId>, cx: &mut Context<Self>) {
         self.selected_channel_id = channel_id;
+        if let Some(ch_id) = channel_id
+            && let Some(group_id) = self
+                .snapshot
+                .as_ref()
+                .and_then(|snap| snap.channel_by_id(ch_id))
+                .and_then(|ch| ch.group_id)
+        {
+            self.collapsed_groups.remove(&group_id);
+        }
         cx.notify();
     }
 
