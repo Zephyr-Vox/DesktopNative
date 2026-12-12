@@ -1,0 +1,261 @@
+//! Voice channel lifecycle, local audio controls, and dynamic device hot-plug state on [`AppStore`].
+
+use crate::app::{AppStore, PendingOp};
+use crate::audio::SoundCue;
+use crate::model::{
+    AudioDeviceEntry, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
+    SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
+};
+use crate::runtime::LocalAudioCommand;
+use gpui_kit::{Context, Window};
+
+impl AppStore {
+    /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
+    /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
+    pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        self.input_devices = devices;
+        if !self
+            .input_devices
+            .iter()
+            .any(|dev| dev.id == self.local_audio.input_device)
+        {
+            self.local_audio.input_device = SYSTEM_DEFAULT_DEVICE_ID.to_string();
+            self.runtime
+                .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
+                    self.local_audio.clone(),
+                ));
+        }
+        cx.notify();
+    }
+
+    /// Replaces the enumerated output device list (for AudioKit hot-plug updates) and falls back
+    /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
+    pub fn set_output_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        self.output_devices = devices;
+        if !self
+            .output_devices
+            .iter()
+            .any(|dev| dev.id == self.local_audio.output_device)
+        {
+            self.local_audio.output_device = SYSTEM_DEFAULT_DEVICE_ID.to_string();
+            self.runtime
+                .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
+                    self.local_audio.clone(),
+                ));
+        }
+        cx.notify();
+    }
+
+    /// Replaces the running OS application window list used by the desktop audio capture submenu.
+    pub fn set_running_audio_windows(
+        &mut self,
+        windows: Vec<DesktopAudioSourceEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.running_audio_windows = windows;
+        if let Some(active) = self.local_audio.desktop_source.as_deref() {
+            let exists_primary = self
+                .desktop_audio_sources
+                .iter()
+                .any(|src| src.id == active);
+            let exists_window = self
+                .running_audio_windows
+                .iter()
+                .any(|src| src.id == active);
+            if !exists_primary && !exists_window {
+                self.local_audio.desktop_source = None;
+                self.local_audio.local_desktop_audio_sharing = false;
+                self.runtime
+                    .send_audio_command(LocalAudioCommand::StopDesktopAudio);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Toggles local microphone mute via the 4-state voice mute matrix (opening the mic
+    /// automatically undeafens speakers) and forwards the updated audio state to the runtime.
+    pub fn toggle_local_mic(&mut self, cx: &mut Context<Self>) {
+        self.local_audio.mute_state = self.local_audio.mute_state.toggle_mic();
+        self.runtime
+            .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
+                self.local_audio.clone(),
+            ));
+        self.sync_tray_voice_state();
+        if self.local_audio.is_mic_muted() {
+            self.play_cue(SoundCue::MicMute);
+        } else {
+            self.play_cue(SoundCue::MicUnmute);
+        }
+        cx.notify();
+    }
+
+    /// Toggles local speaker deafen via the 4-state voice mute matrix (deafening saves the prior
+    /// mic state and undeafening restores it) and forwards the updated state to the runtime.
+    pub fn toggle_local_deafen(&mut self, cx: &mut Context<Self>) {
+        self.local_audio.mute_state = self.local_audio.mute_state.toggle_deafen();
+        self.runtime
+            .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
+                self.local_audio.clone(),
+            ));
+        self.sync_tray_voice_state();
+        if self.local_audio.is_deafened() {
+            self.play_cue(SoundCue::SpeakerDeafen);
+        } else {
+            self.play_cue(SoundCue::SpeakerUndeafen);
+        }
+        cx.notify();
+    }
+
+    // Plays a local UI sound cue scaled by the current output volume setting.
+    pub(super) fn play_cue(&self, cue: SoundCue) {
+        self.sound.play(cue, self.local_audio.output_volume);
+    }
+
+    // Pushes current local voice status to the platform tray host boundary.
+    pub(super) fn sync_tray_voice_state(&self) {
+        let in_voice = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id())
+            .is_some();
+        self.window_host.sync_tray_state(
+            in_voice,
+            self.local_audio.is_mic_muted(),
+            self.local_audio.is_deafened(),
+        );
+    }
+
+    /// Starts or switches local desktop audio capture (UDP stream type 2) to `source`.
+    pub fn start_local_desktop_audio(&mut self, source: impl Into<String>, cx: &mut Context<Self>) {
+        let source_id = source.into();
+        self.local_audio.desktop_source = Some(source_id.clone());
+        self.local_audio.local_desktop_audio_sharing = true;
+        self.runtime
+            .send_audio_command(LocalAudioCommand::StartDesktopAudio { source_id });
+        cx.notify();
+    }
+
+    /// Stops local desktop audio capture and clears the active source selection.
+    pub fn stop_local_desktop_audio(&mut self, cx: &mut Context<Self>) {
+        self.local_audio.desktop_source = None;
+        self.local_audio.local_desktop_audio_sharing = false;
+        self.runtime
+            .send_audio_command(LocalAudioCommand::StopDesktopAudio);
+        cx.notify();
+    }
+
+    /// Updates client-local audio preferences and forwards them immediately to the runtime.
+    pub fn update_local_audio(
+        &mut self,
+        f: impl FnOnce(&mut LocalAudioSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.local_audio);
+        self.runtime
+            .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
+                self.local_audio.clone(),
+            ));
+        cx.notify();
+    }
+
+    /// Adjusts local per-user audio mix settings for `user_id` and forwards them to the runtime.
+    pub fn update_user_audio(
+        &mut self,
+        user_id: SnowflakeId,
+        f: impl FnOnce(&mut LocalUserAudio),
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self.user_audio.entry(user_id).or_default();
+        f(entry);
+        let updated = *entry;
+        self.runtime
+            .send_audio_command(LocalAudioCommand::UpdateUserAudio {
+                user_id,
+                audio: updated,
+            });
+        cx.notify();
+    }
+
+    /// Joins, moves to, or takes over a voice channel asynchronously via the active runtime.
+    ///
+    /// Plays [`SoundCue::ChannelJoin`] once the control-plane join succeeds and any post-join
+    /// UDP path validation (`VoicePathValidatingChanged`) finishes.
+    pub fn join_voice_channel(
+        &mut self,
+        channel_id: SnowflakeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_joining_voice() || self.is_pending(&PendingOp::VoiceLeave) {
+            return;
+        }
+        let already_local = self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.local_voice_channel_id() == Some(channel_id));
+        if already_local {
+            self.select_channel(Some(channel_id), cx);
+            return;
+        }
+
+        let prev_channel = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
+        let server_id = self.active_server_id.clone();
+        let runtime = self.runtime.clone();
+
+        self.run_rpc_op(
+            PendingOp::VoiceJoin(channel_id),
+            window,
+            cx,
+            async move { runtime.join_voice_channel(server_id, channel_id).await },
+            move |this, _val, _window, cx| {
+                this.select_channel(Some(channel_id), cx);
+                if prev_channel != Some(channel_id) {
+                    if this.local_voice_validating {
+                        this.pending_join_cue_channel = Some(channel_id);
+                    } else {
+                        this.pending_join_cue_channel = None;
+                        this.play_cue(SoundCue::ChannelJoin);
+                    }
+                }
+                this.sync_tray_voice_state();
+            },
+        );
+    }
+
+    /// Leaves the currently held voice channel and returns to Community Overview when the
+    /// departed channel was the one focused on the main stage.
+    pub fn leave_voice_channel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_joining_voice() {
+            return;
+        }
+        let server_id = self.active_server_id.clone();
+        let left_channel_id = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
+        let runtime = self.runtime.clone();
+
+        self.run_rpc_op(
+            PendingOp::VoiceLeave,
+            window,
+            cx,
+            async move { runtime.leave_voice_channel(server_id).await },
+            move |this, _val, _window, _cx| {
+                this.local_voice_validating = false;
+                this.pending_join_cue_channel = None;
+                this.local_audio.local_desktop_audio_sharing = false;
+                this.local_audio.desktop_source = None;
+                this.runtime
+                    .send_audio_command(LocalAudioCommand::StopDesktopAudio);
+                if left_channel_id.is_some() && this.selected_channel_id == left_channel_id {
+                    this.selected_channel_id = None;
+                }
+                this.sync_tray_voice_state();
+                this.play_cue(SoundCue::ChannelLeave);
+            },
+        );
+    }
+}

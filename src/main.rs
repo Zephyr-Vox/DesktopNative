@@ -9,12 +9,13 @@ pub mod i18n;
 pub mod mock;
 pub mod model;
 pub mod platform;
+pub mod runtime;
 pub mod ui;
 
 use crate::app::AppStore;
 use crate::fonts::{apply_global_font, load_embedded_fonts};
 use crate::i18n::{AppLocale, set_app_locale};
-use crate::mock::MockBackend;
+use crate::mock::MockRuntime;
 use crate::platform::UiShellWindowHost;
 use crate::ui::dialogs::handle_window_close_request;
 use crate::ui::tokens::{
@@ -64,10 +65,15 @@ fn main() {
             // destroy and reopen the UI window while voice and WebSocket state stay resident.
             cx.set_quit_mode(QuitMode::Explicit);
 
+            // Spawn the active runtime implementation (MockRuntime for offline UI development;
+            // swap to the real Tokio + RustSDK + AudioKit runtime here when ready).
+            let (runtime, channels) = MockRuntime::spawn();
+
             // Create the central app-scoped store so its lifecycle outlives any individual window.
             let store = cx.new(|cx| {
-                AppStore::new_with_host(
-                    Box::new(MockBackend::new()),
+                AppStore::new(
+                    runtime,
+                    channels,
                     Rc::new(UiShellWindowHost),
                     initial_locale,
                     cx,

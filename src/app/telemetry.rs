@@ -1,0 +1,46 @@
+//! High-frequency, droppable voice telemetry GPUI entity isolated from the primary `AppStore`.
+//!
+//! Updating speaking indicators and `voice.stats` in a dedicated entity allows full-screen
+//! settings and onboarding overlays to ignore 30Hz voice telemetry ticks completely while the
+//! live workspace stays responsive.
+
+use crate::model::{SnowflakeId, VoiceStats};
+use crate::runtime::VoiceTelemetry;
+use gpui_kit::Context;
+
+/// GPUI entity storing the latest voice diagnostic and speaking-activity telemetry projection.
+pub struct VoiceTelemetryStore {
+    current: VoiceTelemetry,
+}
+
+impl VoiceTelemetryStore {
+    /// Creates a new [`VoiceTelemetryStore`] seeded with `initial` telemetry.
+    pub fn new(initial: VoiceTelemetry) -> Self {
+        Self { current: initial }
+    }
+
+    /// Replaces the stored telemetry snapshot and notifies observers only when content changed.
+    pub fn update_telemetry(&mut self, next: VoiceTelemetry, cx: &mut Context<Self>) {
+        if self.current != next {
+            self.current = next;
+            cx.notify();
+        }
+    }
+
+    /// Returns `true` when `user_id` is currently reported as speaking on `server_id`.
+    pub fn is_speaking(&self, server_id: &str, user_id: SnowflakeId) -> bool {
+        self.current.server_id == server_id && self.current.speaking_users.contains(&user_id)
+    }
+
+    /// Returns `true` when `user_id` is currently streaming remote desktop audio on `server_id`.
+    pub fn has_desktop_audio(&self, server_id: &str, user_id: SnowflakeId) -> bool {
+        self.current.server_id == server_id && self.current.desktop_audio_users.contains(&user_id)
+    }
+
+    /// Returns the latest `voice.stats` telemetry payload for `server_id`, if active.
+    pub fn voice_stats(&self, server_id: &str) -> Option<&VoiceStats> {
+        (self.current.server_id == server_id)
+            .then_some(self.current.stats.as_ref())
+            .flatten()
+    }
+}
