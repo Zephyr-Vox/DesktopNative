@@ -548,10 +548,13 @@ fn render_floating_voice_capsule(
 
     h_flex()
         .w_full()
+        .px_4()
         .pb_5()
         .justify_center()
         .child(
             h_flex()
+                .max_w_full()
+                .min_w_0()
                 .p_2()
                 .gap_2()
                 .items_center()
@@ -560,8 +563,12 @@ fn render_floating_voice_capsule(
                 .border_1()
                 .border_color(cx.theme().border)
                 .child(
+                    // Allow only the room-name pill to shrink and ellipsize if auxiliary sidebars
+                    // (such as the docked F12 Debug Panel) temporarily narrow the center stage.
                     Button::new("capsule-active-room")
                         .ghost()
+                        .flex_shrink(1.0)
+                        .min_w_0()
                         .px_2()
                         .tooltip(if validating_path {
                             t!("app.voice.validating_path")

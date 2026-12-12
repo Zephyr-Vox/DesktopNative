@@ -5,7 +5,8 @@ use crate::i18n::AppLocale;
 use crate::model::{LocalAudioSettings, LocalInputMode};
 use crate::ui::common::{labeled_button, setting_dropdown_button};
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row, tabular_numerals,
+    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
+    section_heading, setting_item_row, tabular_numerals,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -694,6 +695,7 @@ impl Render for AppSettingsView {
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
             .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
+            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_client").to_string())
                     .page(self.build_audio_page(cx))

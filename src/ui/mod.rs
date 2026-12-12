@@ -130,6 +130,7 @@ impl RootView {
         div()
             .flex_1()
             .h_full()
+            .p_4()
             .flex()
             .items_center()
             .justify_center()

@@ -15,6 +15,29 @@ use std::sync::{Arc, LazyLock};
 // Standard Layout Dimensions
 // ---------------------------------------------------------------------------
 
+/// Default initial desktop window width (`1280px`) on startup.
+pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1280.);
+
+/// Default initial desktop window height (`800px`) on startup.
+pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
+
+/// Minimum desktop window width (`1280px`) derived from the widest fixed layouts:
+/// - Main 3-column workspace (`56 + 240 + 232 = 528px`) plus the full floating voice
+///   capsule (`~591px` + `32px` margins = `623px`, total `1151px`).
+/// - Server Settings Channels & ACL 3-column workspace (`236..260px` sidebar + `32px`
+///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1117..1141px`).
+/// - Server Settings Members table (`237 + 32 + 34 + 32 + 196 + 348 = 879px` fixed plus
+///   comfortable display-name width) and 5 single-row Metrics KPI cards (`1031px`).
+///
+/// Aligns with standard 720p (`1280x720`) desktop geometry while leaving generous headroom
+/// for Linux X11 client-side shadow insets (`40px` horizontal).
+pub const WINDOW_MIN_WIDTH: Pixels = px(1280.);
+
+/// Minimum desktop window height (`720px`) guaranteeing the tallest non-scrolling onboarding
+/// forms, native modal dialogs, voice flyouts, and the 3-column Channels editor fit cleanly
+/// without vertical clipping across Windows, macOS, Wayland, and Linux X11 CSD frames.
+pub const WINDOW_MIN_HEIGHT: Pixels = px(720.);
+
 /// Unified height for primary panel headers across the workspace and settings overlays.
 pub const HEADER_HEIGHT: Pixels = px(48.);
 
@@ -35,6 +58,13 @@ pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(232.);
 
 /// Default width for the resizable `Settings` navigation sidebar.
 pub const SETTINGS_SIDEBAR_WIDTH: Pixels = px(236.);
+
+/// Lower resize bound for the `Settings` navigation sidebar so navigation labels stay legible.
+pub const SETTINGS_SIDEBAR_MIN_WIDTH: Pixels = px(180.);
+
+/// Upper resize bound for the `Settings` navigation sidebar so dragging it wider cannot
+/// crush the 3-column Channels/ACL workspace or Members table at [`WINDOW_MIN_WIDTH`].
+pub const SETTINGS_SIDEBAR_MAX_WIDTH: Pixels = px(260.);
 
 /// Fixed width for the docked Stage-1 UI Debug Panel (`F12`).
 pub const DEBUG_PANEL_WIDTH: Pixels = px(276.);
@@ -198,4 +228,36 @@ pub fn setting_item_row(
         .gap_4()
         .child(header)
         .child(control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_min_size_covers_widest_layouts_and_stays_within_defaults() {
+        let def_w = f32::from(WINDOW_DEFAULT_WIDTH);
+        let def_h = f32::from(WINDOW_DEFAULT_HEIGHT);
+        let min_w = f32::from(WINDOW_MIN_WIDTH);
+        let min_h = f32::from(WINDOW_MIN_HEIGHT);
+
+        assert!(def_w >= min_w);
+        assert!(def_h >= min_h);
+
+        // Main 3-column workspace center stage must accommodate the full floating voice capsule
+        // (`~591px`) plus its `px_4` (`32px`) horizontal margins (`623px`).
+        let fixed_sidebars = f32::from(SERVER_RAIL_WIDTH)
+            + f32::from(CHANNEL_SIDEBAR_WIDTH)
+            + f32::from(MEMBER_SIDEBAR_WIDTH);
+        assert!(min_w - fixed_sidebars >= 624.0);
+
+        // Settings sidebar resize bounds must bracket the default width and still leave enough
+        // horizontal space for the 3-column Channels + ACL workspace at `WINDOW_MIN_WIDTH`.
+        let sb_min = f32::from(SETTINGS_SIDEBAR_MIN_WIDTH);
+        let sb_def = f32::from(SETTINGS_SIDEBAR_WIDTH);
+        let sb_max = f32::from(SETTINGS_SIDEBAR_MAX_WIDTH);
+        assert!(sb_min <= sb_def && sb_def <= sb_max);
+        let channels_acl_remaining = min_w - sb_max - 32.0 - 196.0 - 216.0;
+        assert!(channels_acl_remaining >= 440.0);
+    }
 }

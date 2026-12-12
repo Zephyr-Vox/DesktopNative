@@ -167,6 +167,7 @@ pub fn render_capsule_hover_slot<T: IntoElement>(
     div()
         .id(slot_id)
         .relative()
+        .flex_shrink_0()
         .on_hover({
             let store = store.clone();
             move |hovered, _, cx| {
@@ -233,6 +234,7 @@ pub fn render_capsule_click_slot<T: IntoElement>(
     div()
         .id(slot_id)
         .relative()
+        .flex_shrink_0()
         .on_hover({
             let store = store.clone();
             move |hovered, _, cx| {

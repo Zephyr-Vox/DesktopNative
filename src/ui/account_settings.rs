@@ -11,7 +11,8 @@ use crate::ui::common::{
     labeled_button, labeled_button_loading, secondary_tag, setting_dropdown_button, user_avatar,
 };
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row, tabular_numerals,
+    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
+    section_heading, setting_item_row, tabular_numerals,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -587,6 +588,7 @@ impl Render for AccountSettingsView {
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
             .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
+            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_account").to_string())
                     .page(self.build_profile_page())

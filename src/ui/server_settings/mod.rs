@@ -17,8 +17,8 @@ use crate::ui::server_settings::members::MembersInvitesState;
 use crate::ui::server_settings::mutes::MutesTabState;
 use crate::ui::server_settings::rbac::RbacTabState;
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_WIDTH, compact_card, header_bar, meta_text, modal_heading, section_heading,
-    tabular_numerals,
+    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, compact_card,
+    header_bar, meta_text, modal_heading, section_heading, tabular_numerals,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -807,6 +807,7 @@ impl Render for ServerSettingsView {
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
             .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
+            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
             .section(general_section);
 
         if !community_pages.is_empty() {

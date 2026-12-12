@@ -14,10 +14,13 @@ use crate::app::AppStore;
 use crate::fonts::{apply_global_font, load_embedded_fonts};
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::mock::MockBackend;
+use crate::ui::tokens::{
+    WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+};
 use crate::ui::{RootView, bind_keys};
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::{
-    AppContext as _, Bounds, Size, TaskExt as _, WindowBounds, WindowDecorations, WindowOptions, px,
+    AppContext as _, Bounds, Size, TaskExt as _, WindowBounds, WindowDecorations, WindowOptions,
 };
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -53,10 +56,14 @@ fn main() {
             bind_keys(cx);
 
             // Open the main desktop window with client-side chrome compatible with `TitleBar`.
-            let bounds = Bounds::centered(None, Size::new(px(1280.), px(800.)), cx);
+            let bounds = Bounds::centered(
+                None,
+                Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
+                cx,
+            );
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(Size::new(px(1024.), px(680.))),
+                window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
                 window_decorations: Some(WindowDecorations::Client),
                 app_id: Some("com.zephyrvox.client".to_string()),
                 ..TitleBar::window_options()
