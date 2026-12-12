@@ -2,10 +2,15 @@
 //! Column 1 lists channel groups (+ Ungrouped), Column 2 lists channels inside the selected
 //! group, and Column 3 edits the selected group or channel's general properties and ACLs.
 
-use crate::app::{AppStore, with_store};
+use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{IconLabel, labeled_button, secondary_tag, warning_tag};
-use crate::ui::dialogs::{dialog_field, dialog_form, standard_dialog, standard_dialog_footer};
+use crate::ui::common::{
+    IconLabel, labeled_button, labeled_button_loading, render_list_skeleton, secondary_tag,
+    warning_tag,
+};
+use crate::ui::dialogs::{
+    dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
+};
 use crate::ui::select_items::{
     MemberOption, ParentGroupOption, RoleOption, build_member_options_from_summaries,
     build_parent_group_options, build_role_options,
@@ -25,6 +30,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     radio::{Radio, RadioGroup},
     select::{SearchableVec, Select, SelectEvent, SelectState},
+    spinner::Spinner,
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex, window_paddings,
@@ -400,6 +406,8 @@ impl ServerSettingsView {
                                 let bucket_active = selected_group == Some(gid);
                                 let editing_group = target == Some(ManagedTarget::Group(gid));
                                 let has_children = !snap.sorted_channels_in_group(gid).is_empty();
+                                let group_busy =
+                                    store.read(cx).is_pending(&PendingOp::GroupMutate(gid));
                                 let icon = if group.visibility == Visibility::Private {
                                     IconName::Lock
                                 } else {
@@ -419,6 +427,7 @@ impl ServerSettingsView {
                                             .danger()
                                             .xsmall()
                                             .flex_shrink_0()
+                                            .loading(group_busy)
                                             .disabled(has_children)
                                             .when(has_children, |btn| {
                                                 btn.tooltip(t!(
@@ -540,6 +549,8 @@ impl ServerSettingsView {
                                 let cid = ch.id;
                                 let etag = ch.etag();
                                 let selected = target == Some(ManagedTarget::Channel(cid));
+                                let ch_busy =
+                                    store.read(cx).is_pending(&PendingOp::ChannelMutate(cid));
                                 let icon = match ch.mode {
                                     ChannelMode::Voice => IconName::Volume2,
                                     ChannelMode::Text => IconName::Hash,
@@ -566,6 +577,7 @@ impl ServerSettingsView {
                                             .danger()
                                             .xsmall()
                                             .flex_shrink_0()
+                                            .loading(ch_busy)
                                             .icon(Icon::new(IconName::Trash))
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation();
@@ -687,6 +699,7 @@ impl ServerSettingsView {
         });
         let position_input = cx.new(|cx| InputState::new(window, cx).default_value("10"));
         let body = cx.new(|_| CreateGroupDialogBody {
+            store: self.store.clone(),
             name_input,
             position_input,
             visibility: Visibility::Public,
@@ -695,16 +708,18 @@ impl ServerSettingsView {
         let store = self.store.clone();
         let title: SharedString = t!("app.server_settings.channels.new_group").into();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let loading = store.read(cx).is_pending(&PendingOp::CreateGroup);
             let body_save = body.clone();
             let store_save = store.clone();
             let view_save = view.clone();
             standard_dialog(dialog, title.clone(), None, body.clone()).footer(
-                standard_dialog_footer(
+                standard_dialog_footer_loading(
                     "new-group-cancel",
                     "new-group-confirm",
                     t!("app.common.create"),
                     ButtonVariant::Primary,
+                    loading,
                     move |window, cx| {
                         let (name, position, visibility) = {
                             let st = body_save.read(cx);
@@ -722,7 +737,8 @@ impl ServerSettingsView {
                         } else {
                             name
                         };
-                        let created = store_save.update(cx, |s, cx| {
+                        let view_after = view_save.clone();
+                        store_save.update(cx, |s, cx| {
                             s.create_group(
                                 CreateGroupInput {
                                     name: final_name,
@@ -731,17 +747,16 @@ impl ServerSettingsView {
                                 },
                                 window,
                                 cx,
-                            )
+                                move |group, _, cx| {
+                                    view_after.update(cx, |this, cx| {
+                                        this.channels.selected_group = Some(group.id);
+                                        this.channels.target = Some(ManagedTarget::Group(group.id));
+                                        this.channels.hydrated_key.clear();
+                                        cx.notify();
+                                    });
+                                },
+                            );
                         });
-                        if let Some(group) = created {
-                            view_save.update(cx, |this, cx| {
-                                this.channels.selected_group = Some(group.id);
-                                this.channels.target = Some(ManagedTarget::Group(group.id));
-                                this.channels.hydrated_key.clear();
-                                cx.notify();
-                            });
-                        }
-                        window.close_dialog(cx);
                     },
                 ),
             )
@@ -764,6 +779,7 @@ impl ServerSettingsView {
         let capacity_input = cx.new(|cx| InputState::new(window, cx).default_value("64"));
         let temp_only = !can_create_ch && can_create_temp;
         let body = cx.new(|_| CreateChannelDialogBody {
+            store: self.store.clone(),
             name_input,
             capacity_input,
             mode: ChannelMode::Voice,
@@ -787,16 +803,18 @@ impl ServerSettingsView {
                 });
         let title: SharedString = t!("app.server_settings.channels.new_channel").into();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let loading = store.read(cx).is_pending(&PendingOp::CreateChannel);
             let body_save = body.clone();
             let store_save = store.clone();
             let view_save = view.clone();
             standard_dialog(dialog, title.clone(), group_desc.clone(), body.clone()).footer(
-                standard_dialog_footer(
+                standard_dialog_footer_loading(
                     "new-ch-cancel",
                     "new-ch-confirm",
                     t!("app.common.create"),
                     ButtonVariant::Primary,
+                    loading,
                     move |window, cx| {
                         let (name, mode, temporary, visibility, capacity) = {
                             let st = body_save.read(cx);
@@ -816,7 +834,8 @@ impl ServerSettingsView {
                         } else {
                             name
                         };
-                        let created = store_save.update(cx, |s, cx| {
+                        let view_after = view_save.clone();
+                        store_save.update(cx, |s, cx| {
                             s.create_channel(
                                 CreateChannelInput {
                                     group_id: parent_group,
@@ -830,17 +849,16 @@ impl ServerSettingsView {
                                 },
                                 window,
                                 cx,
-                            )
+                                move |ch, _, cx| {
+                                    view_after.update(cx, |this, cx| {
+                                        this.channels.selected_group = ch.group_id;
+                                        this.channels.target = Some(ManagedTarget::Channel(ch.id));
+                                        this.channels.hydrated_key.clear();
+                                        cx.notify();
+                                    });
+                                },
+                            );
                         });
-                        if let Some(ch) = created {
-                            view_save.update(cx, |this, cx| {
-                                this.channels.selected_group = ch.group_id;
-                                this.channels.target = Some(ManagedTarget::Channel(ch.id));
-                                this.channels.hydrated_key.clear();
-                                cx.notify();
-                            });
-                        }
-                        window.close_dialog(cx);
                     },
                 ),
             )
@@ -855,6 +873,7 @@ impl ServerSettingsView {
     ) -> impl IntoElement {
         let gid = group.id;
         let etag = group.etag();
+        let busy = self.store.read(cx).is_pending(&PendingOp::GroupMutate(gid));
 
         v_flex()
             .flex_1()
@@ -867,7 +886,7 @@ impl ServerSettingsView {
                     .gap_4()
                     .child(setting_field_row(
                         t!("app.server_settings.channels.name"),
-                        Input::new(&self.channels.name_input).w_64(),
+                        Input::new(&self.channels.name_input).w_64().disabled(busy),
                     ))
                     .child(
                         div()
@@ -876,7 +895,9 @@ impl ServerSettingsView {
                             .border_color(cx.theme().border)
                             .child(setting_field_row(
                                 t!("app.server_settings.channels.position"),
-                                Input::new(&self.channels.position_input).w_64(),
+                                Input::new(&self.channels.position_input)
+                                    .w_64()
+                                    .disabled(busy),
                             )),
                     )
                     .child(
@@ -886,7 +907,7 @@ impl ServerSettingsView {
                             .border_color(cx.theme().border)
                             .child(setting_field_row(
                                 t!("app.server_settings.channels.visibility"),
-                                self.render_visibility_picker(cx),
+                                self.render_visibility_picker(busy, cx),
                             )),
                     ),
             )
@@ -901,6 +922,7 @@ impl ServerSettingsView {
                     .child(
                         Button::new("grp-save-btn")
                             .primary()
+                            .loading(busy)
                             .label(t!("app.common.save"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let name = this.channels.name_input.read(cx).value().to_string();
@@ -936,6 +958,10 @@ impl ServerSettingsView {
     fn render_channel_editor(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement {
         let cid = channel.id;
         let etag = channel.etag();
+        let busy = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::ChannelMutate(cid));
         let moving_group = self.channels.parent_group != channel.group_id;
         let mode_label = match channel.mode {
             ChannelMode::Voice => t!("app.channel.mode_voice"),
@@ -962,7 +988,7 @@ impl ServerSettingsView {
                     )
                     .child(setting_field_row(
                         t!("app.server_settings.channels.name"),
-                        Input::new(&self.channels.name_input).w_64(),
+                        Input::new(&self.channels.name_input).w_64().disabled(busy),
                     ))
                     .child(
                         v_flex()
@@ -976,6 +1002,7 @@ impl ServerSettingsView {
                                 div().w_64().flex_shrink_0().child(
                                     Select::new(&self.channels.parent_group_select)
                                         .w_full()
+                                        .disabled(busy)
                                         .highlight_matches(true)
                                         .search_placeholder(
                                             t!("app.common.search_group").to_string(),
@@ -997,7 +1024,7 @@ impl ServerSettingsView {
                             .border_color(cx.theme().border)
                             .child(setting_field_row(
                                 t!("app.server_settings.channels.visibility"),
-                                self.render_visibility_picker(cx),
+                                self.render_visibility_picker(busy, cx),
                             )),
                     )
                     .when(channel.mode == ChannelMode::Voice, |col| {
@@ -1008,7 +1035,9 @@ impl ServerSettingsView {
                                 .border_color(cx.theme().border)
                                 .child(setting_field_row(
                                     t!("app.server_settings.channels.capacity"),
-                                    Input::new(&self.channels.capacity_input).w_64(),
+                                    Input::new(&self.channels.capacity_input)
+                                        .w_64()
+                                        .disabled(busy),
                                 )),
                         )
                     })
@@ -1019,7 +1048,9 @@ impl ServerSettingsView {
                             .border_color(cx.theme().border)
                             .child(setting_field_row(
                                 t!("app.server_settings.channels.position"),
-                                Input::new(&self.channels.position_input).w_64(),
+                                Input::new(&self.channels.position_input)
+                                    .w_64()
+                                    .disabled(busy),
                             )),
                     )
                     .child(
@@ -1031,6 +1062,7 @@ impl ServerSettingsView {
                                 t!("app.common.pinned"),
                                 Switch::new("ch-pinned-switch")
                                     .checked(self.channels.pinned)
+                                    .disabled(busy)
                                     .on_change(cx.listener(|this, val, _, cx| {
                                         this.channels.pinned = *val;
                                         cx.notify();
@@ -1049,6 +1081,7 @@ impl ServerSettingsView {
                     .child(
                         Button::new("ch-save-btn")
                             .primary()
+                            .loading(busy)
                             .label(t!("app.common.save"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let name = this.channels.name_input.read(cx).value().to_string();
@@ -1101,10 +1134,19 @@ impl ServerSettingsView {
         store: &Entity<AppStore>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (entries, etag, has_private_parent) = match target {
+        store.update(cx, |s, cx| match target {
+            ManagedTarget::Group(gid) => s.ensure_group_access(gid, cx),
+            ManagedTarget::Channel(cid) => s.ensure_channel_access(cid, cx),
+        });
+        let (entries, etag, has_private_parent, acl_busy) = match target {
             ManagedTarget::Group(gid) => {
                 let etag = snap.group_by_id(gid).map(|g| g.etag()).unwrap_or_default();
-                (store.read(cx).list_group_access(gid), etag, false)
+                let entries = store
+                    .read(cx)
+                    .group_access_resource(gid)
+                    .and_then(|res| res.data().cloned());
+                let busy = store.read(cx).is_pending(&PendingOp::GroupAclMutate(gid));
+                (entries, etag, false, busy)
             }
             ManagedTarget::Channel(cid) => {
                 let ch = snap.channel_by_id(cid);
@@ -1113,7 +1155,12 @@ impl ServerSettingsView {
                     .and_then(|c| c.group_id)
                     .and_then(|gid| snap.group_by_id(gid))
                     .is_some_and(|g| g.visibility == Visibility::Private);
-                (store.read(cx).list_channel_access(cid), etag, priv_parent)
+                let entries = store
+                    .read(cx)
+                    .channel_access_resource(cid)
+                    .and_then(|res| res.data().cloned());
+                let busy = store.read(cx).is_pending(&PendingOp::ChannelAclMutate(cid));
+                (entries, etag, priv_parent, busy)
             }
         };
         let grant_parent = self.channels.grant_parent;
@@ -1130,6 +1177,7 @@ impl ServerSettingsView {
                         this.child(
                             Checkbox::new("acl-grant-parent")
                                 .checked(grant_parent)
+                                .disabled(acl_busy)
                                 .label(
                                     t!("app.server_settings.channels.acl_grant_parent").to_string(),
                                 )
@@ -1148,6 +1196,7 @@ impl ServerSettingsView {
                                 div().w_56().flex_shrink_0().child(
                                     Select::new(&self.channels.acl_role_select)
                                         .w_full()
+                                        .disabled(acl_busy)
                                         .highlight_matches(true)
                                         .search_placeholder(
                                             t!("app.common.search_role").to_string(),
@@ -1155,14 +1204,15 @@ impl ServerSettingsView {
                                 ),
                             )
                             .child(
-                                labeled_button(
+                                labeled_button_loading(
                                     "acl-grant-role-btn",
                                     IconName::Plus,
                                     t!("app.common.add"),
                                     Size::Medium,
+                                    acl_busy,
                                 )
                                 .outline()
-                                .disabled(self.channels.acl_role_key.is_none())
+                                .disabled(self.channels.acl_role_key.is_none() || acl_busy)
                                 .on_click({
                                     let store = store.clone();
                                     let etag = etag.clone();
@@ -1202,6 +1252,7 @@ impl ServerSettingsView {
                                 div().w_56().flex_shrink_0().child(
                                     Select::new(&self.channels.acl_member_select)
                                         .w_full()
+                                        .disabled(acl_busy)
                                         .highlight_matches(true)
                                         .search_placeholder(
                                             t!("app.common.search_member").to_string(),
@@ -1216,7 +1267,7 @@ impl ServerSettingsView {
                                     Size::Medium,
                                 )
                                 .outline()
-                                .disabled(self.channels.acl_member_id.is_none())
+                                .disabled(self.channels.acl_member_id.is_none() || acl_busy)
                                 .on_click({
                                     let store = store.clone();
                                     let etag = etag.clone();
@@ -1254,81 +1305,101 @@ impl ServerSettingsView {
                     .pt_4()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .when(entries.is_empty(), |box_el| {
-                        box_el.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(t!("app.server_settings.channels.acl_empty")),
-                        )
-                    })
-                    .children(entries.into_iter().enumerate().map(|(idx, entry)| {
-                        let access_id = entry.id;
-                        let label = match &entry.principal {
-                            AccessPrincipal::Role(key) => format!("role:{key}"),
-                            AccessPrincipal::User(uid) => snap
-                                .user_by_id(*uid)
-                                .map(|u| u.nickname.clone())
-                                .unwrap_or_else(|| uid.to_string()),
-                        };
-                        let store = store.clone();
-                        let etag = etag.clone();
-
-                        h_flex()
+                    .child(match entries {
+                        None => render_list_skeleton(3, false, cx).into_any_element(),
+                        Some(entries) => v_flex()
                             .w_full()
-                            .justify_between()
-                            .items_center()
-                            .gap_3()
-                            .when(idx > 0, |row| {
-                                row.mt_3()
-                                    .pt_3()
-                                    .border_t_1()
-                                    .border_color(cx.theme().border)
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(px(20.))
-                                    .truncate()
-                                    .text_sm()
-                                    .child(label),
-                            )
-                            .child(
-                                labeled_button(
-                                    ("acl-del", access_id.raw() as u64),
-                                    IconName::Trash,
-                                    t!("app.common.remove"),
-                                    Size::Small,
+                            .when(entries.is_empty(), |box_el| {
+                                box_el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.server_settings.channels.acl_empty")),
                                 )
-                                .danger()
-                                .outline()
-                                .flex_shrink_0()
-                                .on_click(move |_, window, cx| {
-                                    with_store(&store, cx, |s, cx| match target {
-                                        ManagedTarget::Group(gid) => {
-                                            s.delete_group_access(
-                                                gid, access_id, &etag, window, cx,
-                                            );
-                                        }
-                                        ManagedTarget::Channel(cid) => {
-                                            s.delete_channel_access(
-                                                cid, access_id, &etag, window, cx,
-                                            );
-                                        }
-                                    });
-                                }),
-                            )
-                    })),
+                            })
+                            .children(entries.into_iter().enumerate().map(|(idx, entry)| {
+                                let access_id = entry.id;
+                                let label = match &entry.principal {
+                                    AccessPrincipal::Role(key) => format!("role:{key}"),
+                                    AccessPrincipal::User(uid) => snap
+                                        .user_by_id(*uid)
+                                        .map(|u| u.nickname.clone())
+                                        .unwrap_or_else(|| uid.to_string()),
+                                };
+                                let store = store.clone();
+                                let etag = etag.clone();
+
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_3()
+                                    .when(idx > 0, |row| {
+                                        row.mt_3()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .child(label),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .flex_shrink_0()
+                                            .when(acl_busy && idx == 0, |row| {
+                                                row.child(
+                                                    Spinner::new()
+                                                        .xsmall()
+                                                        .color(cx.theme().primary),
+                                                )
+                                            })
+                                            .child(
+                                                labeled_button(
+                                                    ("acl-del", access_id.raw() as u64),
+                                                    IconName::Trash,
+                                                    t!("app.common.remove"),
+                                                    Size::Small,
+                                                )
+                                                .danger()
+                                                .outline()
+                                                .disabled(acl_busy)
+                                                .on_click(move |_, window, cx| {
+                                                    with_store(&store, cx, |s, cx| match target {
+                                                        ManagedTarget::Group(gid) => {
+                                                            s.delete_group_access(
+                                                                gid, access_id, &etag, window, cx,
+                                                            );
+                                                        }
+                                                        ManagedTarget::Channel(cid) => {
+                                                            s.delete_channel_access(
+                                                                cid, access_id, &etag, window, cx,
+                                                            );
+                                                        }
+                                                    });
+                                                }),
+                                            ),
+                                    )
+                            }))
+                            .into_any_element(),
+                    }),
             )
     }
 
     // Renders the Public / Private visibility segmented toggle for two-column setting rows.
-    fn render_visibility_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_visibility_picker(&self, disabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
         ToggleGroup::new("ch-visibility-group")
             .outline()
             .segmented()
             .single()
+            .disabled(disabled)
             .child(
                 Toggle::new("vis-public")
                     .px_3()
@@ -1355,6 +1426,7 @@ impl ServerSettingsView {
 
 // Stateful body view for the native Create Group dialog.
 struct CreateGroupDialogBody {
+    store: Entity<AppStore>,
     name_input: Entity<InputState>,
     position_input: Entity<InputState>,
     visibility: Visibility,
@@ -1363,10 +1435,11 @@ struct CreateGroupDialogBody {
 impl Render for CreateGroupDialogBody {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let vis = self.visibility;
+        let loading = self.store.read(cx).is_pending(&PendingOp::CreateGroup);
         dialog_form()
             .child(dialog_field(
                 t!("app.server_settings.channels.name"),
-                Input::new(&self.name_input),
+                Input::new(&self.name_input).disabled(loading),
             ))
             .child(dialog_field(
                 t!("app.server_settings.channels.visibility"),
@@ -1374,6 +1447,7 @@ impl Render for CreateGroupDialogBody {
                     .outline()
                     .segmented()
                     .single()
+                    .disabled(loading)
                     .child(
                         Toggle::new("new-grp-vis-pub")
                             .px_3()
@@ -1398,7 +1472,7 @@ impl Render for CreateGroupDialogBody {
             ))
             .child(dialog_field(
                 t!("app.server_settings.channels.position"),
-                Input::new(&self.position_input),
+                Input::new(&self.position_input).disabled(loading),
             ))
     }
 }
@@ -1411,6 +1485,7 @@ const CHANNEL_MODES: [ChannelMode; 3] = [
 
 // Stateful body view for the native Create Channel dialog with integrated Temporary Voice option.
 struct CreateChannelDialogBody {
+    store: Entity<AppStore>,
     name_input: Entity<InputState>,
     capacity_input: Entity<InputState>,
     mode: ChannelMode,
@@ -1425,18 +1500,19 @@ impl Render for CreateChannelDialogBody {
         let mode_idx = CHANNEL_MODES.iter().position(|m| *m == self.mode);
         let is_voice = self.mode == ChannelMode::Voice;
         let vis = self.visibility;
+        let loading = self.store.read(cx).is_pending(&PendingOp::CreateChannel);
         let temp_locked = !self.can_create_permanent && self.can_create_temporary;
 
         dialog_form()
             .child(dialog_field(
                 t!("app.server_settings.channels.name"),
-                Input::new(&self.name_input),
+                Input::new(&self.name_input).disabled(loading),
             ))
             .child(dialog_field(
                 t!("app.server_settings.channels.mode"),
                 RadioGroup::horizontal("new-ch-mode-group")
                     .selected_index(mode_idx)
-                    .disabled(temp_only_lock(temp_locked))
+                    .disabled(temp_only_lock(temp_locked) || loading)
                     .on_change(cx.listener(|this, idx, _, cx| {
                         if let Some(&mode) = CHANNEL_MODES.get(*idx) {
                             this.mode = mode;
@@ -1486,7 +1562,7 @@ impl Render for CreateChannelDialogBody {
                         .child(
                             Switch::new("new-ch-temp-switch")
                                 .checked(self.temporary)
-                                .disabled(temp_locked)
+                                .disabled(temp_locked || loading)
                                 .on_change(cx.listener(|this, val, _, cx| {
                                     this.temporary = *val;
                                     cx.notify();
@@ -1500,6 +1576,7 @@ impl Render for CreateChannelDialogBody {
                     .outline()
                     .segmented()
                     .single()
+                    .disabled(loading)
                     .child(
                         Toggle::new("new-ch-vis-pub")
                             .px_3()
@@ -1525,7 +1602,7 @@ impl Render for CreateChannelDialogBody {
             .when(is_voice, |col| {
                 col.child(dialog_field(
                     t!("app.server_settings.channels.capacity"),
-                    Input::new(&self.capacity_input),
+                    Input::new(&self.capacity_input).disabled(loading),
                 ))
             })
     }

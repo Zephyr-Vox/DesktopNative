@@ -16,13 +16,15 @@ pub mod title_bar;
 pub mod tokens;
 pub mod voice_flyouts;
 
-use crate::app::{ActiveOverlay, AppStore, with_store};
+use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::fonts::app_root_font;
 use crate::i18n::AppLocale;
 use crate::model::{AuthRevokedReason, ServerConnectionState};
 use crate::ui::account_settings::AccountSettingsView;
 use crate::ui::channel_tree::render_channel_sidebar;
-use crate::ui::common::{IconLabel, auth_revoked_message, render_member_context_menu};
+use crate::ui::common::{
+    IconLabel, auth_revoked_message, render_member_context_menu, render_workspace_skeleton,
+};
 use crate::ui::debug_panel::render_debug_panel;
 use crate::ui::member_list::render_member_directory;
 use crate::ui::onboarding::OnboardingView;
@@ -150,6 +152,7 @@ impl RootView {
                         Button::new("auth-revoked-return")
                             .primary()
                             .w_full()
+                            .loading(self.store.read(cx).is_pending(&PendingOp::Logout))
                             .label(t!("app.auth_revoked.return_login"))
                             .on_click({
                                 let store = self.store.clone();
@@ -178,13 +181,8 @@ impl Render for RootView {
         let snapshot = store_ref.snapshot().cloned();
         let right_open = store_ref.right_sidebar_open();
         let debug_open = store_ref.debug_panel_open();
+        let show_workspace_skeleton = store_ref.show_workspace_skeleton();
 
-        let is_syncing = active_profile.as_ref().is_some_and(|p| {
-            matches!(
-                p.connection,
-                ServerConnectionState::Syncing | ServerConnectionState::Reconnecting
-            )
-        });
         let show_plaintext_banner = active_profile.as_ref().is_some_and(|p| {
             !p.card.tls
                 && matches!(
@@ -229,30 +227,6 @@ impl Render for RootView {
                 with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
             }))
             .child(render_title_bar(&self.store, cx))
-            .when(is_syncing, |col| {
-                let msg = match active_profile.as_ref().map(|p| &p.connection) {
-                    Some(ServerConnectionState::Reconnecting) => t!("app.banner.reconnecting"),
-                    _ => t!("app.banner.syncing"),
-                };
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .px_4()
-                        .py_1()
-                        .gap_2()
-                        .items_center()
-                        .justify_center()
-                        .bg(cx.theme().secondary)
-                        .border_b_1()
-                        .border_color(cx.theme().warning)
-                        .child(
-                            IconLabel::new(IconName::RefreshCw, msg)
-                                .xsmall()
-                                .color(cx.theme().warning)
-                                .no_truncate(),
-                        ),
-                )
-            })
             .when(show_plaintext_banner, |col| {
                 col.child(
                     h_flex()
@@ -310,6 +284,9 @@ impl Render for RootView {
                                         unreachable!()
                                     };
                                     self.render_revoked_view(reason, cx).into_any_element()
+                                }
+                                _ if show_workspace_skeleton => {
+                                    render_workspace_skeleton(right_open, cx).into_any_element()
                                 }
                                 (Some(profile), Some(snap))
                                     if matches!(

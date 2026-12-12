@@ -1,21 +1,25 @@
 //! Members management table and Invites management panels inside Server Settings.
 
-use crate::app::{AppStore, with_store};
+use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{accent_tag, danger_tag, labeled_button, secondary_tag, user_avatar};
+use crate::ui::common::{
+    accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
+    secondary_tag, user_avatar,
+};
 use crate::ui::dialogs::open_rename_member_dialog;
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::{modal_heading, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectState},
+    spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -155,7 +159,14 @@ impl ServerSettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let store = self.store.clone();
-        let users = store.read(cx).list_users();
+        store.update(cx, |s, cx| s.ensure_users(cx));
+        let Some(users) = store.read(cx).users_resource().data().cloned() else {
+            return GroupBox::new()
+                .id("members-list-box")
+                .outline()
+                .child(render_list_skeleton(5, true, cx))
+                .into_any_element();
+        };
         let can_update = snap.has_server_perm(Permission::UserUpdate);
         let can_kick = snap.has_server_perm(Permission::UserKick);
         let can_delete = snap.has_server_perm(Permission::UserDelete);
@@ -172,6 +183,7 @@ impl ServerSettingsView {
                         let is_self = uid == snap.self_state.id;
                         let is_owner = user.roles.iter().any(|r| r == "owner");
                         let destructive_protected = is_self || is_owner;
+                        let row_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
 
                         h_flex()
                             .w_full()
@@ -242,6 +254,9 @@ impl ServerSettingsView {
                                     .justify_end()
                                     .gap_2()
                                     .items_center()
+                                    .when(row_busy, |row| {
+                                        row.child(Spinner::new().xsmall().color(cx.theme().primary))
+                                    })
                                     .when(can_update, |row| {
                                         let store = store.clone();
                                         let current_nick = current_nick.clone();
@@ -249,6 +264,7 @@ impl ServerSettingsView {
                                             Button::new(("usr-rename", uid.raw() as u64))
                                                 .outline()
                                                 .small()
+                                                .disabled(row_busy)
                                                 .label(t!(
                                                     "app.server_settings.members.edit_nickname"
                                                 ))
@@ -268,6 +284,7 @@ impl ServerSettingsView {
                                             Button::new(("usr-reset-pw", uid.raw() as u64))
                                                 .outline()
                                                 .small()
+                                                .disabled(row_busy)
                                                 .label(t!(
                                                     "app.server_settings.members.reset_password"
                                                 ))
@@ -291,6 +308,7 @@ impl ServerSettingsView {
                                             Button::new(("usr-kick", uid.raw() as u64))
                                                 .outline()
                                                 .small()
+                                                .disabled(row_busy)
                                                 .label(t!("app.server_settings.members.kick"))
                                                 .on_click({
                                                     let store = store.clone();
@@ -315,6 +333,7 @@ impl ServerSettingsView {
                                                 })
                                                 .small()
                                                 .w(px(74.))
+                                                .disabled(row_busy)
                                                 .label(if banned {
                                                     t!("app.server_settings.members.unban")
                                                 } else {
@@ -338,6 +357,7 @@ impl ServerSettingsView {
                                                 .danger()
                                                 .outline()
                                                 .small()
+                                                .disabled(row_busy)
                                                 .icon(Icon::new(IconName::Trash))
                                                 .on_click({
                                                     let store = store.clone();
@@ -352,6 +372,7 @@ impl ServerSettingsView {
                             )
                     })),
             )
+            .into_any_element()
     }
 
     /// Renders the Registration Invites management tab (`invite.manage`).
@@ -364,7 +385,9 @@ impl ServerSettingsView {
     ) -> impl IntoElement {
         let store = self.store.clone();
         self.members.sync_invite_roles(snap, window, cx);
-        let invites = store.read(cx).list_invites();
+        store.update(cx, |s, cx| s.ensure_invites(cx));
+        let invites = store.read(cx).invites_resource().data().cloned();
+        let creating_invite = store.read(cx).is_pending(&PendingOp::CreateInvite);
         let reveal = store.read(cx).created_invite_reveal().cloned();
 
         v_flex()
@@ -479,6 +502,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.members.invite_role_select)
                                             .w_full()
+                                            .disabled(creating_invite)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_role").to_string(),
@@ -502,7 +526,11 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.uses")),
                                 )
-                                .child(Input::new(&self.members.invite_uses_input).w_64()),
+                                .child(
+                                    Input::new(&self.members.invite_uses_input)
+                                        .w_64()
+                                        .disabled(creating_invite),
+                                ),
                         )
                         .child(
                             h_flex()
@@ -520,7 +548,11 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .child(t!("app.server_settings.invites.expires_in_hours")),
                                 )
-                                .child(Input::new(&self.members.invite_hours_input).w_64()),
+                                .child(
+                                    Input::new(&self.members.invite_hours_input)
+                                        .w_64()
+                                        .disabled(creating_invite),
+                                ),
                         )
                         .child(
                             h_flex()
@@ -530,11 +562,12 @@ impl ServerSettingsView {
                                 .border_t_1()
                                 .border_color(cx.theme().border)
                                 .child(
-                                    labeled_button(
+                                    labeled_button_loading(
                                         "inv-create-btn",
                                         IconName::Plus,
                                         t!("app.server_settings.invites.create_invite"),
                                         Size::Medium,
+                                        creating_invite,
                                     )
                                     .primary()
                                     .on_click(cx.listener(
@@ -576,11 +609,14 @@ impl ServerSettingsView {
                 GroupBox::new()
                     .id("invites-list-box")
                     .outline()
-                    .child(
-                        v_flex()
+                    .child(match invites {
+                        None => render_list_skeleton(3, false, cx).into_any_element(),
+                        Some(invites) => v_flex()
                             .w_full()
                             .children(invites.into_iter().enumerate().map(|(idx, inv)| {
                                 let inv_id = inv.id;
+                                let deleting =
+                                    store.read(cx).is_pending(&PendingOp::DeleteInvite(inv_id));
                                 h_flex()
                                     .w_full()
                                     .gap_4()
@@ -622,11 +658,12 @@ impl ServerSettingsView {
                                             .child(format!("#{}", inv.id)),
                                     )
                                     .child(
-                                        labeled_button(
+                                        labeled_button_loading(
                                             ("inv-del", inv_id.raw() as u64),
                                             IconName::Trash,
                                             t!("app.common.delete"),
                                             Size::Small,
+                                            deleting,
                                         )
                                         .danger()
                                         .outline()
@@ -640,8 +677,9 @@ impl ServerSettingsView {
                                             }
                                         }),
                                     )
-                            })),
-                    ),
+                            }))
+                            .into_any_element(),
+                    }),
             )
     }
 }

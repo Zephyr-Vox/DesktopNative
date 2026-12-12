@@ -6,10 +6,12 @@ pub mod members;
 pub mod mutes;
 pub mod rbac;
 
-use crate::app::{ActiveOverlay, AppStore, ServerSettingsTab, with_store};
+use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{Permission, ServerProfile, ServerSnapshot};
-use crate::ui::common::{labeled_button, secondary_tag, success_tag, warning_tag};
+use crate::ui::common::{
+    labeled_button, labeled_button_loading, secondary_tag, success_tag, warning_tag,
+};
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
 use crate::ui::server_settings::mutes::MutesTabState;
@@ -30,6 +32,7 @@ use gpui_kit::component::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings, SettingsState,
     },
+    skeleton::Skeleton,
     v_flex,
 };
 use gpui_kit::{
@@ -58,6 +61,7 @@ impl ServerSettingsView {
         let locale = store.read(cx).locale();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
 
         Self {
             store,
@@ -69,7 +73,7 @@ impl ServerSettingsView {
             last_synced_tab: None,
             last_visible_tabs: Vec::new(),
             last_locale: locale,
-            _subscriptions: vec![settings_sub],
+            _subscriptions: vec![settings_sub, store_sub],
         }
     }
 
@@ -410,8 +414,15 @@ impl ServerSettingsView {
                         SettingItem::render({
                             let store = store.clone();
                             move |_, _, cx| {
-                                let Some(metrics) = store.read(cx).get_metrics() else {
-                                    return div().into_any_element();
+                                let Some(metrics) =
+                                    store.read(cx).metrics_resource().data().cloned()
+                                else {
+                                    return h_flex()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .gap_3()
+                                        .children((0..5).map(|_| metric_kpi_skeleton(cx)))
+                                        .into_any_element();
                                 };
                                 h_flex()
                                     .w_full()
@@ -462,8 +473,14 @@ impl ServerSettingsView {
                             SettingField::render({
                                 let store = store.clone();
                                 move |_, _, cx| {
-                                    let Some(metrics) = store.read(cx).get_metrics() else {
-                                        return div().into_any_element();
+                                    let Some(metrics) =
+                                        store.read(cx).metrics_resource().data().cloned()
+                                    else {
+                                        return Skeleton::new()
+                                            .w(px(72.))
+                                            .h(px(22.))
+                                            .rounded_md()
+                                            .into_any_element();
                                     };
                                     if metrics.load.overloaded {
                                         warning_tag(t!("app.voice.congestion_overloaded"))
@@ -483,8 +500,14 @@ impl ServerSettingsView {
                             SettingField::render({
                                 let store = store.clone();
                                 move |_, _, cx| {
-                                    let Some(metrics) = store.read(cx).get_metrics() else {
-                                        return div().into_any_element();
+                                    let Some(metrics) =
+                                        store.read(cx).metrics_resource().data().cloned()
+                                    else {
+                                        return Skeleton::new()
+                                            .w(px(220.))
+                                            .h(px(16.))
+                                            .rounded_sm()
+                                            .into_any_element();
                                     };
                                     div()
                                         .text_sm()
@@ -513,8 +536,72 @@ impl ServerSettingsView {
                         SettingItem::render({
                             let store = store.clone();
                             move |_, _, cx| {
-                                let Some(metrics) = store.read(cx).get_metrics() else {
-                                    return div().into_any_element();
+                                let Some(metrics) =
+                                    store.read(cx).metrics_resource().data().cloned()
+                                else {
+                                    return v_flex()
+                                        .w_full()
+                                        .gap_3()
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .child(
+                                                    Skeleton::new()
+                                                        .secondary()
+                                                        .w(px(120.))
+                                                        .h(px(12.))
+                                                        .rounded_sm(),
+                                                )
+                                                .child(
+                                                    Skeleton::new()
+                                                        .secondary()
+                                                        .w(px(88.))
+                                                        .h(px(12.))
+                                                        .rounded_sm(),
+                                                ),
+                                        )
+                                        .child(Skeleton::new().w_full().h(px(8.)).rounded_full())
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .pt_2()
+                                                .border_t_1()
+                                                .border_color(cx.theme().border)
+                                                .grid()
+                                                .grid_cols(4)
+                                                .gap_x_4()
+                                                .gap_y_3()
+                                                .children((0..8).map(|_| {
+                                                    v_flex()
+                                                        .w_full()
+                                                        .gap_1p5()
+                                                        .child(
+                                                            h_flex()
+                                                                .justify_between()
+                                                                .child(
+                                                                    Skeleton::new()
+                                                                        .secondary()
+                                                                        .w(px(48.))
+                                                                        .h(px(12.))
+                                                                        .rounded_sm(),
+                                                                )
+                                                                .child(
+                                                                    Skeleton::new()
+                                                                        .secondary()
+                                                                        .w(px(28.))
+                                                                        .h(px(12.))
+                                                                        .rounded_sm(),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            Skeleton::new()
+                                                                .w_full()
+                                                                .h(px(4.))
+                                                                .rounded_full(),
+                                                        )
+                                                })),
+                                        )
+                                        .into_any_element();
                                 };
                                 v_flex()
                                     .w_full()
@@ -625,8 +712,14 @@ impl ServerSettingsView {
                     .title(t!("app.server_settings.group_latency").to_string())
                     .item(
                         SettingItem::render(move |_, _, cx| {
-                            let Some(metrics) = store.read(cx).get_metrics() else {
-                                return div().into_any_element();
+                            let Some(metrics) = store.read(cx).metrics_resource().data().cloned()
+                            else {
+                                return h_flex()
+                                    .w_full()
+                                    .flex_wrap()
+                                    .gap_3()
+                                    .children((0..3).map(|_| metric_kpi_skeleton(cx)))
+                                    .into_any_element();
                             };
                             h_flex()
                                 .w_full()
@@ -733,6 +826,11 @@ impl Render for ServerSettingsView {
         let active_page_ix = self.settings_state.read(cx).selected_index().page_ix;
         let is_metrics_active =
             visible_tabs.get(active_page_ix) == Some(&ServerSettingsTab::Metrics);
+        if is_metrics_active {
+            self.store.update(cx, |s, cx| s.ensure_metrics(cx));
+        }
+        let metrics_busy = self.store.read(cx).metrics_resource().is_busy();
+        let reloading_conflict = self.store.read(cx).is_pending(&PendingOp::ReloadConflict);
 
         v_flex()
             .size_full()
@@ -786,13 +884,14 @@ impl Render for ServerSettingsView {
                             Button::new("conflict-reload-btn")
                                 .primary()
                                 .small()
+                                .loading(reloading_conflict)
                                 .label(t!("app.common.reload_latest"))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.channels.hydrated_key.clear();
                                     this.rbac.config_hydrated_key.clear();
                                     let store = this.store.clone();
                                     with_store(&store, cx, |s, cx| {
-                                        s.reload_after_conflict(cx);
+                                        s.reload_after_conflict(window, cx);
                                     });
                                 })),
                         ),
@@ -809,7 +908,7 @@ impl Render for ServerSettingsView {
                     .w_full()
                     .child(settings)
                     .when(is_metrics_active, |pane| {
-                        let view = view.clone();
+                        let store = self.store.clone();
                         pane.child(
                             div()
                                 .absolute()
@@ -819,16 +918,17 @@ impl Render for ServerSettingsView {
                                 .flex()
                                 .items_center()
                                 .child(
-                                    labeled_button(
+                                    labeled_button_loading(
                                         "metrics-refresh",
                                         IconName::RefreshCw,
                                         t!("app.common.refresh"),
                                         Size::Small,
+                                        metrics_busy,
                                     )
                                     .outline()
                                     .on_click(
                                         move |_, _, cx| {
-                                            view.update(cx, |_, cx| cx.notify());
+                                            with_store(&store, cx, |s, cx| s.refresh_metrics(cx));
                                         },
                                     ),
                                 ),
@@ -858,4 +958,20 @@ fn metric_kpi(label: SharedString, value: String, cx: &App) -> impl IntoElement 
         .gap_1()
         .child(meta_text(label, cx))
         .child(modal_heading(value).font_features(tabular_numerals()))
+}
+
+// Renders an animated skeleton placeholder matching `metric_kpi` geometry during initial fetch.
+fn metric_kpi_skeleton(cx: &App) -> impl IntoElement {
+    compact_card(cx)
+        .flex_1()
+        .min_w(px(136.))
+        .gap_2()
+        .child(
+            Skeleton::new()
+                .secondary()
+                .w(px(84.))
+                .h(px(12.))
+                .rounded_sm(),
+        )
+        .child(Skeleton::new().w(px(54.)).h(px(22.)).rounded_sm())
 }

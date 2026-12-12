@@ -2,11 +2,13 @@
 //! placeholder, and community overview landing view.
 
 use crate::app::{
-    ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, MemberContextMenu, with_store,
+    ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, MemberContextMenu, PendingOp,
+    with_store,
 };
 use crate::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
 use crate::ui::common::{
-    IconLabel, accent_tag, avatar_with_status, labeled_button, secondary_tag, signal_status_button,
+    IconLabel, accent_tag, avatar_with_status, labeled_button_loading, secondary_tag,
+    signal_status_button,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -23,6 +25,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
     v_flex, window_paddings,
 };
 use gpui_kit::{
@@ -176,6 +179,9 @@ fn render_stage_header(
                     let count = snap.members_in_channel(channel.id).len();
                     let full = count >= usize::from(channel.capacity);
                     let ch_id = channel.id;
+                    let joining_this = store.read(cx).joining_voice_channel_id() == Some(ch_id);
+                    let voice_busy = store.read(cx).is_joining_voice()
+                        || store.read(cx).is_pending(&PendingOp::VoiceLeave);
                     let label = if full {
                         t!("app.channel.channel_full")
                     } else if local_voice_ch.is_some() {
@@ -184,14 +190,15 @@ fn render_stage_header(
                         t!("app.channel.join_voice")
                     };
                     this.child(
-                        labeled_button(
+                        labeled_button_loading(
                             "stage-header-join-voice",
                             IconName::Volume2,
                             label,
                             Size::Small,
+                            joining_this,
                         )
                         .primary()
-                        .disabled(full)
+                        .disabled(full || (voice_busy && !joining_this))
                         .on_click({
                             let store = store.clone();
                             move |_, window, cx| {
@@ -282,8 +289,11 @@ fn render_voice_stage(
                         .child(t!("app.channel.empty_voice")),
                 )
                 .when(!local_joined, |this| {
+                    let joining_this = store.read(cx).joining_voice_channel_id() == Some(ch_id);
+                    let voice_busy = store.read(cx).is_joining_voice()
+                        || store.read(cx).is_pending(&PendingOp::VoiceLeave);
                     this.child(
-                        labeled_button(
+                        labeled_button_loading(
                             "stage-empty-join",
                             IconName::Volume2,
                             if snap.local_voice_channel_id().is_some() {
@@ -292,9 +302,10 @@ fn render_voice_stage(
                                 t!("app.channel.join_voice").to_string()
                             },
                             Size::Medium,
+                            joining_this,
                         )
                         .primary()
-                        .disabled(full)
+                        .disabled(full || (voice_busy && !joining_this))
                         .on_click({
                             let store = store.clone();
                             move |_, window, cx| {
@@ -464,6 +475,9 @@ fn render_floating_voice_capsule(
         .unwrap_or_else(|| channel_id.to_string());
 
     if snap.other_device_owns_voice() {
+        let joining_this = store.read(cx).joining_voice_channel_id() == Some(channel_id);
+        let voice_busy =
+            store.read(cx).is_joining_voice() || store.read(cx).is_pending(&PendingOp::VoiceLeave);
         return h_flex()
             .w_full()
             .px_4()
@@ -496,6 +510,8 @@ fn render_floating_voice_capsule(
                             .primary()
                             .small()
                             .flex_shrink_0()
+                            .loading(joining_this)
+                            .disabled(voice_busy && !joining_this)
                             .label(t!("app.voice.take_over"))
                             .on_click({
                                 let store = store.clone();
@@ -514,6 +530,9 @@ fn render_floating_voice_capsule(
     let stats = snap.voice_stats.clone();
     let encrypted = auth.encrypted;
     let active_flyout = store.read(cx).capsule_flyout();
+    let validating_path = store.read(cx).is_voice_validating();
+    let leaving_voice = store.read(cx).is_pending(&PendingOp::VoiceLeave);
+    let joining_any = store.read(cx).is_joining_voice();
 
     // Build only the currently hovered flyout panel so idle frames allocate nothing.
     let mic_flyout =
@@ -544,7 +563,11 @@ fn render_floating_voice_capsule(
                     Button::new("capsule-active-room")
                         .ghost()
                         .px_2()
-                        .tooltip(t!("app.title_bar.focus_voice_channel"))
+                        .tooltip(if validating_path {
+                            t!("app.voice.validating_path")
+                        } else {
+                            t!("app.title_bar.focus_voice_channel")
+                        })
                         .on_click({
                             let store = store.clone();
                             move |_, _, cx| {
@@ -559,19 +582,26 @@ fn render_floating_voice_capsule(
                                 .gap_2()
                                 .max_w(px(164.))
                                 .min_w_0()
-                                .child(
+                                .child(if validating_path {
+                                    Spinner::new()
+                                        .xsmall()
+                                        .color(cx.theme().warning)
+                                        .into_any_element()
+                                } else {
                                     div()
                                         .size(px(8.))
                                         .flex_shrink_0()
                                         .rounded_full()
-                                        .bg(cx.theme().success),
-                                )
+                                        .bg(cx.theme().success)
+                                        .into_any_element()
+                                })
                                 .child(
                                     div()
                                         .min_w_0()
                                         .line_height(px(20.))
                                         .text_sm()
                                         .font_medium()
+                                        .when(validating_path, |d| d.text_color(cx.theme().warning))
                                         .truncate()
                                         .child(channel_name),
                                 ),
@@ -693,26 +723,51 @@ fn render_floating_voice_capsule(
                     CapsuleFlyout::Signal,
                     Anchor::BottomRight,
                     store,
-                    signal_status_button(
-                        "capsule-stats-btn",
-                        stats.congestion_level,
-                        format!("{}ms", stats.latency_ms),
-                        Size::Medium,
-                        cx,
-                    )
-                    .w(VOICE_LATENCY_BUTTON_WIDTH)
-                    .outline(),
+                    if validating_path {
+                        Button::new("capsule-stats-btn")
+                            .w(VOICE_LATENCY_BUTTON_WIDTH)
+                            .outline()
+                            .accessibility_label(t!("app.voice.validating_path"))
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .gap_1p5()
+                                    .child(Spinner::new().xsmall().color(cx.theme().warning))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .line_height(px(20.))
+                                            .text_xs()
+                                            .text_color(cx.theme().warning)
+                                            .truncate()
+                                            .child(t!("app.voice.connecting_short")),
+                                    ),
+                            )
+                    } else {
+                        signal_status_button(
+                            "capsule-stats-btn",
+                            stats.congestion_level,
+                            format!("{}ms", stats.latency_ms),
+                            Size::Medium,
+                            cx,
+                        )
+                        .w(VOICE_LATENCY_BUTTON_WIDTH)
+                        .outline()
+                    },
                     signal_flyout,
                     cx,
                 ))
                 .child(
-                    labeled_button(
+                    labeled_button_loading(
                         "capsule-leave",
                         IconName::PhoneOff,
                         t!("app.channel.leave_voice"),
                         Size::Medium,
+                        leaving_voice,
                     )
                     .danger()
+                    .disabled(joining_any)
                     .on_click({
                         let store = store.clone();
                         move |_, window, cx| {
@@ -802,6 +857,9 @@ fn render_community_overview(
                         let ch_id = ch.id;
                         let count = snap.members_in_channel(ch_id).len();
                         let full = count >= usize::from(ch.capacity);
+                        let joining_this = store.read(cx).joining_voice_channel_id() == Some(ch_id);
+                        let voice_busy = store.read(cx).is_joining_voice()
+                            || store.read(cx).is_pending(&PendingOp::VoiceLeave);
 
                         panel_card(cx)
                             .id(("overview-voice-card", ch_id.raw() as u64))
@@ -812,7 +870,7 @@ fn render_community_overview(
                             .on_click({
                                 let store = store.clone();
                                 move |event, window, cx| {
-                                    if event.click_count() >= 2 {
+                                    if event.click_count() >= 2 && !voice_busy {
                                         with_store(&store, cx, |s, cx| {
                                             s.join_voice_channel(ch_id, window, cx);
                                         });
@@ -865,7 +923,8 @@ fn render_community_overview(
                                             .primary()
                                             .small()
                                             .flex_shrink_0()
-                                            .disabled(full)
+                                            .loading(joining_this)
+                                            .disabled(full || (voice_busy && !joining_this))
                                             .label(t!("app.channel.join_voice"))
                                             .on_click({
                                                 let store = store.clone();

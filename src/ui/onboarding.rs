@@ -1,6 +1,6 @@
 //! Onboarding, server connection, security block, activation, and auth views.
 
-use crate::app::{ActiveOverlay, AppStore, with_store};
+use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
 use crate::ui::common::{IconLabel, secondary_tag, success_tag, warning_tag};
@@ -9,7 +9,7 @@ use crate::ui::tokens::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -20,7 +20,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -42,12 +42,14 @@ pub struct OnboardingView {
     invite_input: Entity<InputState>,
     last_invite_server_id: String,
     last_locale: AppLocale,
+    _store_sub: Subscription,
 }
 
 impl OnboardingView {
     /// Creates a new [`OnboardingView`] bound to `store`.
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = store.read(cx).locale();
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
         Self {
             store,
             add_manual_mode: false,
@@ -100,6 +102,7 @@ impl OnboardingView {
             }),
             last_invite_server_id: String::new(),
             last_locale: locale,
+            _store_sub: store_sub,
         }
     }
 
@@ -182,6 +185,7 @@ impl OnboardingView {
 
     // Renders the centered Add Server card supporting ServerCard paste or manual input.
     fn render_add_server(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.store.read(cx).is_pending(&PendingOp::AddServer);
         let parsed_preview = if !self.add_manual_mode {
             let raw = self.card_url_input.read(cx).value();
             if raw.trim().is_empty() {
@@ -203,6 +207,7 @@ impl OnboardingView {
                         Button::new("add-server-close")
                             .ghost()
                             .xsmall()
+                            .disabled(busy)
                             .icon(Icon::new(IconName::X))
                             .on_click({
                                 let store = self.store.clone();
@@ -218,7 +223,10 @@ impl OnboardingView {
                 TabBar::new("add-server-mode-tabs")
                     .segmented()
                     .selected_index(if self.add_manual_mode { 1 } else { 0 })
-                    .on_click(cx.listener(|this, idx, _, cx| {
+                    .on_click(cx.listener(move |this, idx, _, cx| {
+                        if busy {
+                            return;
+                        }
                         this.add_manual_mode = *idx == 1;
                         cx.notify();
                     }))
@@ -230,7 +238,11 @@ impl OnboardingView {
                     v_flex()
                         .gap_2()
                         .child(field_label(t!("app.onboarding.card_url_label")))
-                        .child(Input::new(&self.card_url_input).cleanable(true)),
+                        .child(
+                            Input::new(&self.card_url_input)
+                                .cleanable(true)
+                                .disabled(busy),
+                        ),
                 )
                 .when_some(parsed_preview, |card, result| match result {
                     Ok(parsed) => card
@@ -285,14 +297,14 @@ impl OnboardingView {
                                 .flex_1()
                                 .gap_2()
                                 .child(field_label(t!("app.onboarding.host_label")))
-                                .child(Input::new(&self.host_input)),
+                                .child(Input::new(&self.host_input).disabled(busy)),
                         )
                         .child(
                             v_flex()
                                 .w(px(100.))
                                 .gap_2()
                                 .child(field_label(t!("app.onboarding.port_label")))
-                                .child(Input::new(&self.port_input)),
+                                .child(Input::new(&self.port_input).disabled(busy)),
                         ),
                 )
                 .child(
@@ -303,6 +315,7 @@ impl OnboardingView {
                         .child(
                             Switch::new("manual-tls-switch")
                                 .checked(self.manual_tls)
+                                .disabled(busy)
                                 .on_change(cx.listener(|this, checked, _, cx| {
                                     this.manual_tls = *checked;
                                     cx.notify();
@@ -314,7 +327,7 @@ impl OnboardingView {
                         v_flex()
                             .gap_2()
                             .child(field_label(t!("app.onboarding.fingerprint_label")))
-                            .child(Input::new(&self.fp_input)),
+                            .child(Input::new(&self.fp_input).disabled(busy)),
                     )
                 })
                 .when(!self.manual_tls, |box_el| {
@@ -327,7 +340,7 @@ impl OnboardingView {
                     v_flex()
                         .gap_2()
                         .child(field_label(t!("app.onboarding.invite_optional_label")))
-                        .child(Input::new(&self.card_invite_input)),
+                        .child(Input::new(&self.card_invite_input).disabled(busy)),
                 )
             })
             .child(
@@ -337,6 +350,7 @@ impl OnboardingView {
                     .child(
                         Button::new("add-server-cancel")
                             .outline()
+                            .disabled(busy)
                             .label(t!("app.common.cancel"))
                             .on_click({
                                 let store = self.store.clone();
@@ -350,6 +364,7 @@ impl OnboardingView {
                     .child(
                         Button::new("add-server-submit")
                             .primary()
+                            .loading(busy)
                             .label(t!("app.onboarding.connect"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.submit_add_server(window, cx);
@@ -464,6 +479,11 @@ impl OnboardingView {
                 h_flex().justify_end().gap_2().child(
                     Button::new("fp-replace-trust")
                         .danger()
+                        .loading(
+                            self.store
+                                .read(cx)
+                                .is_pending(&PendingOp::AcceptFingerprint),
+                        )
                         .label(t!("app.onboarding.replace_trust"))
                         .on_click({
                             let store = self.store.clone();
@@ -497,6 +517,7 @@ impl OnboardingView {
         profile: &ServerProfile,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let busy = self.store.read(cx).is_pending(&PendingOp::ActivateOwner);
         modal_card(MODAL_WIDTH_SM, cx)
             .child(
                 h_flex()
@@ -509,30 +530,35 @@ impl OnboardingView {
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.activation_code_label")))
-                    .child(Input::new(&self.activation_code_input)),
+                    .child(Input::new(&self.activation_code_input).disabled(busy)),
             )
             .child(
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.username_label")))
-                    .child(Input::new(&self.username_input)),
+                    .child(Input::new(&self.username_input).disabled(busy)),
             )
             .child(
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.password_label")))
-                    .child(Input::new(&self.password_input).mask_toggle()),
+                    .child(
+                        Input::new(&self.password_input)
+                            .mask_toggle()
+                            .disabled(busy),
+                    ),
             )
             .child(
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.nickname_label")))
-                    .child(Input::new(&self.nickname_input)),
+                    .child(Input::new(&self.nickname_input).disabled(busy)),
             )
             .child(
                 Button::new("activate-owner-submit")
                     .primary()
                     .w_full()
+                    .loading(busy)
                     .label(t!("app.onboarding.activate_submit"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         let code = this.activation_code_input.read(cx).value();
@@ -555,6 +581,7 @@ impl OnboardingView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let invite_required = profile.auth_status.registration_mode == RegistrationMode::Invite;
+        let busy = self.store.read(cx).is_pending(&PendingOp::AuthSubmit);
 
         modal_card(MODAL_WIDTH_SM, cx)
             .child(
@@ -578,7 +605,10 @@ impl OnboardingView {
                 TabBar::new("auth-mode-tabs")
                     .segmented()
                     .selected_index(if self.register_mode { 1 } else { 0 })
-                    .on_click(cx.listener(|this, idx, _, cx| {
+                    .on_click(cx.listener(move |this, idx, _, cx| {
+                        if busy {
+                            return;
+                        }
                         this.register_mode = *idx == 1;
                         cx.notify();
                     }))
@@ -589,27 +619,31 @@ impl OnboardingView {
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.username_label")))
-                    .child(Input::new(&self.username_input)),
+                    .child(Input::new(&self.username_input).disabled(busy)),
             )
             .child(
                 v_flex()
                     .gap_2()
                     .child(field_label(t!("app.onboarding.password_label")))
-                    .child(Input::new(&self.password_input).mask_toggle()),
+                    .child(
+                        Input::new(&self.password_input)
+                            .mask_toggle()
+                            .disabled(busy),
+                    ),
             )
             .when(self.register_mode, |this| {
                 this.child(
                     v_flex()
                         .gap_2()
                         .child(field_label(t!("app.onboarding.nickname_label")))
-                        .child(Input::new(&self.nickname_input)),
+                        .child(Input::new(&self.nickname_input).disabled(busy)),
                 )
                 .when(invite_required, |form| {
                     form.child(
                         v_flex()
                             .gap_2()
                             .child(field_label(t!("app.onboarding.invite_code_label")))
-                            .child(Input::new(&self.invite_input)),
+                            .child(Input::new(&self.invite_input).disabled(busy)),
                     )
                 })
             })
@@ -617,6 +651,7 @@ impl OnboardingView {
                 Button::new("auth-submit")
                     .primary()
                     .w_full()
+                    .loading(busy)
                     .label(if self.register_mode {
                         t!("app.onboarding.register_submit")
                     } else {

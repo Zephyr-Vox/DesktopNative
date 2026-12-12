@@ -1,12 +1,14 @@
 //! Custom cross-platform desktop window title bar built on `gpui-kit`'s native `TitleBar`.
 
 use crate::app::{ActiveOverlay, AppStore, with_store};
+use crate::model::ServerConnectionState;
 use crate::ui::common::IconLabel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
+    spinner::Spinner,
 };
 use gpui_kit::{
     App, Entity, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
@@ -42,6 +44,18 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
         let ch = snap.channel_by_id(ch_id)?;
         Some((ch.id, ch.name.clone()))
     });
+    let voice_validating = state.is_voice_validating();
+    // Show non-layout-shifting inline sync/reconnect status in the fixed-height title bar
+    // only while a live workspace is active (initial cold-start sync uses the workspace skeleton).
+    let live_sync_label = (!state.show_workspace_skeleton())
+        .then(|| {
+            active_server.and_then(|srv| match srv.connection {
+                ServerConnectionState::Reconnecting => Some(t!("app.banner.reconnecting")),
+                ServerConnectionState::Syncing => Some(t!("app.banner.syncing")),
+                _ => None,
+            })
+        })
+        .flatten();
 
     TitleBar::new().child(
         h_flex()
@@ -79,13 +93,42 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                         .child(label),
                 )
             })
+            .when_some(live_sync_label, |row, sync_msg| {
+                row.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(cx.theme().secondary)
+                        .child(Spinner::new().xsmall().color(cx.theme().warning))
+                        .child(
+                            div()
+                                .line_height(px(16.))
+                                .text_xs()
+                                .text_color(cx.theme().warning)
+                                .child(sync_msg),
+                        ),
+                )
+            })
             .when_some(active_voice, |row, (channel_id, channel_name)| {
+                let status_color = if voice_validating {
+                    cx.theme().warning
+                } else {
+                    cx.theme().success
+                };
                 row.child(
                     Button::new("titlebar-active-voice")
                         .ghost()
                         .xsmall()
                         .flex_shrink_0()
-                        .tooltip(t!("app.title_bar.focus_voice_channel"))
+                        .tooltip(if voice_validating {
+                            t!("app.voice.validating_path")
+                        } else {
+                            t!("app.title_bar.focus_voice_channel")
+                        })
                         .on_click({
                             let store = store.clone();
                             move |_, _, cx| {
@@ -102,19 +145,25 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                 .gap_1p5()
                                 .max_w(px(180.))
                                 .min_w_0()
-                                .child(
+                                .child(if voice_validating {
+                                    Spinner::new()
+                                        .xsmall()
+                                        .color(status_color)
+                                        .into_any_element()
+                                } else {
                                     div()
                                         .size(px(6.))
                                         .flex_shrink_0()
                                         .rounded_full()
-                                        .bg(cx.theme().success),
-                                )
+                                        .bg(status_color)
+                                        .into_any_element()
+                                })
                                 .child(
                                     div()
                                         .min_w_0()
                                         .line_height(px(16.))
                                         .text_xs()
-                                        .text_color(cx.theme().success)
+                                        .text_color(status_color)
                                         .truncate()
                                         .child(channel_name),
                                 ),

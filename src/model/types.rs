@@ -980,3 +980,88 @@ pub enum AppError {
     #[error("user banned")]
     Banned,
 }
+
+/// Asynchronous loading lifecycle for on-demand control-plane reads and projections.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AsyncResource<T> {
+    /// No fetch has been issued for the current server or scope yet.
+    #[default]
+    Idle,
+    /// Initial fetch is in flight with no cached payload yet (show skeleton placeholder).
+    Loading,
+    /// Cached payload is available and no refresh is in flight.
+    Ready(T),
+    /// A refresh is in flight while keeping the previously loaded payload visible.
+    Refreshing(T),
+    /// The last fetch failed and no fallback payload is cached.
+    Error(AppError),
+}
+
+impl<T> AsyncResource<T> {
+    /// Returns the cached payload when in [`Self::Ready`] or [`Self::Refreshing`].
+    pub fn data(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) | Self::Refreshing(value) => Some(value),
+            Self::Idle | Self::Loading | Self::Error(_) => None,
+        }
+    }
+
+    /// Returns `true` when an initial load with no cached data is in progress.
+    pub const fn is_loading_initial(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+
+    /// Returns `true` when a background refresh is in progress over cached data.
+    pub const fn is_refreshing(&self) -> bool {
+        matches!(self, Self::Refreshing(_))
+    }
+
+    /// Returns `true` when either an initial load or refresh is in progress.
+    pub const fn is_busy(&self) -> bool {
+        matches!(self, Self::Loading | Self::Refreshing(_))
+    }
+
+    /// Returns `true` when no load has succeeded or started yet.
+    pub const fn needs_fetch(&self) -> bool {
+        matches!(self, Self::Idle | Self::Error(_))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn async_resource_lifecycle_predicates_match_states() {
+        let idle: AsyncResource<Vec<u32>> = AsyncResource::Idle;
+        assert!(idle.needs_fetch());
+        assert!(!idle.is_busy());
+        assert!(!idle.is_loading_initial());
+        assert!(!idle.is_refreshing());
+        assert!(idle.data().is_none());
+
+        let loading: AsyncResource<Vec<u32>> = AsyncResource::Loading;
+        assert!(!loading.needs_fetch());
+        assert!(loading.is_busy());
+        assert!(loading.is_loading_initial());
+        assert!(!loading.is_refreshing());
+        assert!(loading.data().is_none());
+
+        let ready = AsyncResource::Ready(vec![1, 2, 3]);
+        assert!(!ready.needs_fetch());
+        assert!(!ready.is_busy());
+        assert_eq!(ready.data(), Some(&vec![1, 2, 3]));
+
+        let refreshing = AsyncResource::Refreshing(vec![1, 2, 3]);
+        assert!(!refreshing.needs_fetch());
+        assert!(refreshing.is_busy());
+        assert!(!refreshing.is_loading_initial());
+        assert!(refreshing.is_refreshing());
+        assert_eq!(refreshing.data(), Some(&vec![1, 2, 3]));
+
+        let failed: AsyncResource<Vec<u32>> = AsyncResource::Error(AppError::Forbidden);
+        assert!(failed.needs_fetch());
+        assert!(!failed.is_busy());
+        assert!(failed.data().is_none());
+    }
+}

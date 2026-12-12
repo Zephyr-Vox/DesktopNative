@@ -2,26 +2,28 @@
 //! members, and self presence/activity bar.
 
 use crate::app::{
-    AccountSettingsTab, ActiveOverlay, AppStore, MemberContextMenu, ServerSettingsTab, with_store,
+    AccountSettingsTab, ActiveOverlay, AppStore, MemberContextMenu, PendingOp, ServerSettingsTab,
+    with_store,
 };
 use crate::model::{
-    ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerProfile,
-    ServerSnapshot, Visibility,
+    ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
+    ServerProfile, ServerSnapshot, Visibility,
 };
 use crate::ui::common::{
-    IconLabel, avatar_with_status, context_menu_button, presence_color, presence_label,
-    secondary_tag, status_dot, warning_tag,
+    IconLabel, avatar_with_status, context_menu_button, context_menu_button_loading,
+    presence_color, presence_label, secondary_tag, status_dot, warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     popover::Popover,
     scroll::ScrollableElement as _,
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
@@ -154,7 +156,8 @@ fn render_server_header(
 
     h_flex()
         .h(HEADER_HEIGHT)
-        .px_3()
+        .pl_1p5()
+        .pr_3()
         .gap_2()
         .items_center()
         .justify_between()
@@ -162,10 +165,22 @@ fn render_server_header(
         .border_color(cx.theme().border)
         .child(
             h_flex()
+                .id("server-header-overview")
                 .flex_1()
                 .min_w_0()
+                .px_1p5()
+                .py_1()
+                .rounded_md()
                 .items_center()
                 .gap_1p5()
+                .cursor_pointer()
+                .hover(|s| s.bg(cx.theme().sidebar_accent))
+                .on_click({
+                    let store = store.clone();
+                    move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| s.select_channel(None, cx));
+                    }
+                })
                 .child(
                     div()
                         .min_w_0()
@@ -266,10 +281,11 @@ fn render_server_header(
                             )
                             .child(div().my_1().w_full().h(px(1.)).bg(cx.theme().border))
                             .child(
-                                context_menu_button(
+                                context_menu_button_loading(
                                     "menu-logout",
                                     IconName::LogOut,
                                     t!("app.server_menu.logout"),
+                                    store.read(cx).is_pending(&PendingOp::Logout),
                                 )
                                 .ghost()
                                 .danger()
@@ -305,6 +321,9 @@ fn render_channel_block(
     };
     let member_count = members.len();
     let is_full = is_voice && member_count >= usize::from(channel.capacity);
+    let joining_this = is_voice && store.read(cx).joining_voice_channel_id() == Some(channel_id);
+    let voice_busy =
+        store.read(cx).is_joining_voice() || store.read(cx).is_pending(&PendingOp::VoiceLeave);
 
     let mode_icon = match channel.mode {
         ChannelMode::Voice => IconName::Volume2,
@@ -333,7 +352,7 @@ fn render_channel_block(
                     let store = store.clone();
                     move |event, window, cx| {
                         // Single-click previews in the stage; double-click joins/switches voice.
-                        if is_voice && event.click_count() >= 2 {
+                        if is_voice && event.click_count() >= 2 && !voice_busy {
                             with_store(&store, cx, |s, cx| {
                                 s.join_voice_channel(channel_id, window, cx);
                             });
@@ -385,18 +404,26 @@ fn render_channel_block(
                     )
                 })
                 .when(is_voice, |this| {
-                    this.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .font_features(tabular_numerals())
-                            .text_color(if is_full {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(format!("{member_count}/{}", channel.capacity)),
-                    )
+                    if joining_this {
+                        this.child(
+                            div()
+                                .flex_shrink_0()
+                                .child(Spinner::new().xsmall().color(cx.theme().primary)),
+                        )
+                    } else {
+                        this.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .font_features(tabular_numerals())
+                                .text_color(if is_full {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().muted_foreground
+                                })
+                                .child(format!("{member_count}/{}", channel.capacity)),
+                        )
+                    }
                 }),
         )
         .when(is_voice && !members.is_empty(), |this| {
@@ -659,6 +686,13 @@ fn render_self_user_bar(
                             .map(|p| p.status)
                             .unwrap_or(PresenceStatus::Online);
                         let detected_activity = current_presence.and_then(|p| p.activity);
+                        let ws_syncing = store.read(cx).active_server().is_some_and(|p| {
+                            matches!(
+                                p.connection,
+                                ServerConnectionState::Syncing
+                                    | ServerConnectionState::Reconnecting
+                            )
+                        });
                         let popover = cx.entity().clone();
                         v_flex()
                             .w(px(204.))
@@ -697,6 +731,7 @@ fn render_self_user_bar(
                                             .w_full()
                                             .h_8()
                                             .px_2p5()
+                                            .disabled(ws_syncing)
                                             .child(
                                                 h_flex()
                                                     .w_full()

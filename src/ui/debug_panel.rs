@@ -24,6 +24,9 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
         return div().into_any_element();
     };
     let locale = store.read(cx).locale();
+    let latency_ms = store.read(cx).simulated_latency_ms();
+    let preview_skeleton = store.read(cx).preview_workspace_skeleton();
+    let preview_voice_validating = store.read(cx).preview_voice_validating();
 
     v_flex()
         .w(DEBUG_PANEL_WIDTH)
@@ -164,6 +167,82 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                     }
                                 }),
                         ),
+                )
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_medium()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t!("app.debug.loading_sim")),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.debug.network_latency")),
+                                )
+                                .child(
+                                    ToggleGroup::new("dbg-latency-group")
+                                        .outline()
+                                        .segmented()
+                                        .single()
+                                        .small()
+                                        .w_full()
+                                        .children(
+                                            [
+                                                (0_u64, t!("app.debug.latency_off").to_string()),
+                                                (600_u64, "600ms".to_string()),
+                                                (1500_u64, "1.5s".to_string()),
+                                            ]
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(
+                                                |(idx, (ms, label))| {
+                                                    Toggle::new(("dbg-latency", idx))
+                                                        .flex_1()
+                                                        .label(label)
+                                                        .checked(latency_ms == ms)
+                                                },
+                                            ),
+                                        )
+                                        .on_click({
+                                            let store = store.clone();
+                                            move |checks: &Vec<bool>, _, cx| {
+                                                const PRESETS: [u64; 3] = [0, 600, 1500];
+                                                if let Some(idx) = checks.iter().position(|&c| c)
+                                                    && let Some(&ms) = PRESETS.get(idx)
+                                                {
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.set_simulated_latency_ms(ms, cx);
+                                                    });
+                                                }
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(store_switch(
+                            "dbg-preview-skeleton",
+                            t!("app.debug.preview_skeleton").into(),
+                            preview_skeleton,
+                            store,
+                            |s, cx| s.toggle_preview_workspace_skeleton(cx),
+                        ))
+                        .child(store_switch(
+                            "dbg-preview-voice-val",
+                            t!("app.debug.preview_voice_validating").into(),
+                            preview_voice_validating,
+                            store,
+                            |s, cx| s.toggle_preview_voice_validating(cx),
+                        )),
                 )
                 .child(
                     v_flex()
@@ -321,7 +400,7 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 let store = store.clone();
                                 move |_, _, cx| {
                                     with_store(&store, cx, |s, cx| {
-                                        s.run_debug(|d, _| d.reset_all(), cx);
+                                        s.reset_debug_fixtures(cx);
                                     });
                                 }
                             }),
@@ -329,6 +408,25 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                 ),
         )
         .into_any_element()
+}
+
+// Renders a compact labeled switch row wired to an `AppStore` toggle method.
+fn store_switch(
+    id: &'static str,
+    label: gpui_kit::SharedString,
+    checked: bool,
+    store: &Entity<AppStore>,
+    action: fn(&mut AppStore, &mut gpui_kit::Context<AppStore>),
+) -> impl IntoElement {
+    let store = store.clone();
+    h_flex()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(div().text_xs().child(label))
+        .child(Switch::new(id).checked(checked).on_change(move |_, _, cx| {
+            with_store(&store, cx, action);
+        }))
 }
 
 // Renders a compact labeled switch row wired to a `DebugControls` callback.

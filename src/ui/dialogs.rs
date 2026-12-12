@@ -1,13 +1,13 @@
 //! Unified native `gpui-kit` modal dialog standard (header, form body, footer) and shared
 //! member-moderation modal openers (Rename, Assign Role, Server Mute).
 
-use crate::app::{AppStore, with_store};
+use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::{CreateMuteInput, MuteKind, ScopeRef, SnowflakeId};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::field_label;
 use gpui_kit::component::{
-    WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::{Button, ButtonVariant, ButtonVariants as _},
     dialog::{Dialog, DialogDescription, DialogFooter},
     input::{Input, InputState},
@@ -67,18 +67,21 @@ pub fn dialog_field(label: impl Into<SharedString>, control: impl IntoElement) -
 }
 
 /// Builds a standardized two-button [`DialogFooter`] (`Cancel` outline on the left, confirm
-/// action on the right, both `Size::Medium`).
-pub fn standard_dialog_footer(
+/// action on the right, both `Size::Medium`) that disables dismissal and spins the confirm
+/// button while `loading` is `true`.
+pub fn standard_dialog_footer_loading(
     cancel_id: impl Into<ElementId>,
     confirm_id: impl Into<ElementId>,
     confirm_label: impl Into<SharedString>,
     confirm_variant: ButtonVariant,
+    loading: bool,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) -> DialogFooter {
     DialogFooter::new()
         .child(
             Button::new(cancel_id)
                 .outline()
+                .disabled(loading)
                 .label(t!("app.common.cancel"))
                 .on_click(|_, window, cx| {
                     window.close_dialog(cx);
@@ -87,11 +90,32 @@ pub fn standard_dialog_footer(
         .child(
             Button::new(confirm_id)
                 .with_variant(confirm_variant)
+                .loading(loading)
                 .label(confirm_label)
                 .on_click(move |_, window, cx| {
                     on_confirm(window, cx);
                 }),
         )
+}
+
+/// Builds a standardized two-button [`DialogFooter`] (`Cancel` outline on the left, confirm
+/// action on the right, both `Size::Medium`).
+#[allow(dead_code)]
+pub fn standard_dialog_footer(
+    cancel_id: impl Into<ElementId>,
+    confirm_id: impl Into<ElementId>,
+    confirm_label: impl Into<SharedString>,
+    confirm_variant: ButtonVariant,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+) -> DialogFooter {
+    standard_dialog_footer_loading(
+        cancel_id,
+        confirm_id,
+        confirm_label,
+        confirm_variant,
+        false,
+        on_confirm,
+    )
 }
 
 /// Opens the standardized modal dialog to rename a server member's display nickname.
@@ -111,7 +135,10 @@ pub fn open_rename_member_dialog(
     let title: SharedString = t!("app.server_settings.members.edit_nickname").into();
     let desc: SharedString = current_nickname.into();
 
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store
+            .read(cx)
+            .is_pending(&PendingOp::MemberAction(target_user_id));
         let input_save = input.clone();
         let store_save = store.clone();
         standard_dialog(
@@ -120,20 +147,20 @@ pub fn open_rename_member_dialog(
             Some(desc.clone()),
             dialog_field(
                 t!("app.server_settings.members.nickname"),
-                Input::new(&input),
+                Input::new(&input).disabled(loading),
             ),
         )
-        .footer(standard_dialog_footer(
+        .footer(standard_dialog_footer_loading(
             "rename-cancel",
             "rename-confirm",
             t!("app.common.save"),
             ButtonVariant::Primary,
+            loading,
             move |window, cx| {
                 let nick = input_save.read(cx).value();
                 with_store(&store_save, cx, |s, cx| {
-                    s.admin_update_nickname(target_user_id, &nick, window, cx);
+                    s.admin_update_nickname(target_user_id, &nick, true, window, cx);
                 });
-                window.close_dialog(cx);
             },
         ))
     });
@@ -178,7 +205,8 @@ pub fn open_assign_role_dialog(
     let title: SharedString = t!("app.members.assign_role_title").into();
     let desc: SharedString = target_nickname.into();
 
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store.read(cx).is_pending(&PendingOp::CreateBinding);
         let role_select_save = role_select.clone();
         let scope_select_save = scope_select.clone();
         let store_save = store.clone();
@@ -191,6 +219,7 @@ pub fn open_assign_role_dialog(
                     t!("app.server_settings.invites.role"),
                     Select::new(&role_select)
                         .w_full()
+                        .disabled(loading)
                         .highlight_matches(true)
                         .search_placeholder(t!("app.common.search_role").to_string()),
                 ))
@@ -198,15 +227,17 @@ pub fn open_assign_role_dialog(
                     t!("app.server_settings.rbac.scope_type"),
                     Select::new(&scope_select)
                         .w_full()
+                        .disabled(loading)
                         .highlight_matches(true)
                         .search_placeholder(t!("app.common.search_scope").to_string()),
                 )),
         )
-        .footer(standard_dialog_footer(
+        .footer(standard_dialog_footer_loading(
             "assign-role-cancel",
             "assign-role-confirm",
             t!("app.server_settings.rbac.add_binding"),
             ButtonVariant::Primary,
+            loading,
             move |window, cx| {
                 let role_key = role_select_save.read(cx).selected_value().cloned();
                 let scope = scope_select_save
@@ -216,10 +247,9 @@ pub fn open_assign_role_dialog(
                     .unwrap_or_else(ScopeRef::server);
                 if let Some(key) = role_key {
                     with_store(&store_save, cx, |s, cx| {
-                        s.create_binding(target_user_id, &key, scope, window, cx);
+                        s.create_binding(target_user_id, &key, scope, true, window, cx);
                     });
                 }
-                window.close_dialog(cx);
             },
         ))
     });
@@ -228,6 +258,7 @@ pub fn open_assign_role_dialog(
 // Stateful body view for the Server Mute modal so RadioGroup selection updates live inside the
 // dialog overlay alongside the searchable Scope Select and duration/reason inputs.
 struct MuteDialogBody {
+    store: Entity<AppStore>,
     scope_select: Entity<SelectState<SearchableVec<SelectGroup<ScopeOption>>>>,
     kind: MuteKind,
     duration_input: Entity<InputState>,
@@ -239,12 +270,14 @@ const MUTE_KINDS: [MuteKind; 3] = [MuteKind::Voice, MuteKind::DesktopAudio, Mute
 impl Render for MuteDialogBody {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let selected_idx = MUTE_KINDS.iter().position(|k| *k == self.kind);
+        let loading = self.store.read(cx).is_pending(&PendingOp::CreateMute);
 
         dialog_form()
             .child(dialog_field(
                 t!("app.server_settings.rbac.scope_type"),
                 Select::new(&self.scope_select)
                     .w_full()
+                    .disabled(loading)
                     .highlight_matches(true)
                     .search_placeholder(t!("app.common.search_scope").to_string()),
             ))
@@ -252,6 +285,7 @@ impl Render for MuteDialogBody {
                 t!("app.server_settings.mutes.kind"),
                 RadioGroup::horizontal("mute-dlg-kind-group")
                     .selected_index(selected_idx)
+                    .disabled(loading)
                     .on_change(cx.listener(|this, idx, _, cx| {
                         if let Some(&kind) = MUTE_KINDS.get(*idx) {
                             this.kind = kind;
@@ -264,11 +298,11 @@ impl Render for MuteDialogBody {
             ))
             .child(dialog_field(
                 t!("app.server_settings.mutes.duration_minutes"),
-                Input::new(&self.duration_input),
+                Input::new(&self.duration_input).disabled(loading),
             ))
             .child(dialog_field(
                 t!("app.server_settings.mutes.reason"),
-                Input::new(&self.reason_input),
+                Input::new(&self.reason_input).disabled(loading),
             ))
     }
 }
@@ -300,6 +334,7 @@ pub fn open_member_mute_dialog(
     });
 
     let body = cx.new(|_| MuteDialogBody {
+        store: store.clone(),
         scope_select,
         kind: MuteKind::Voice,
         duration_input,
@@ -309,15 +344,17 @@ pub fn open_member_mute_dialog(
     let title: SharedString = t!("app.members.mute_member").into();
     let desc: SharedString = target_nickname.into();
 
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store.read(cx).is_pending(&PendingOp::CreateMute);
         let body_save = body.clone();
         let store_save = store.clone();
         standard_dialog(dialog, title.clone(), Some(desc.clone()), body.clone()).footer(
-            standard_dialog_footer(
+            standard_dialog_footer_loading(
                 "mute-dlg-cancel",
                 "mute-dlg-confirm",
                 t!("app.members.mute_confirm"),
                 ButtonVariant::Primary,
+                loading,
                 move |window, cx| {
                     let (scope, kind, duration, reason) = {
                         let st = body_save.read(cx);
@@ -340,11 +377,11 @@ pub fn open_member_mute_dialog(
                                 duration_minutes: duration,
                                 reason,
                             },
+                            true,
                             window,
                             cx,
                         );
                     });
-                    window.close_dialog(cx);
                 },
             ),
         )

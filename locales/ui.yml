@@ -373,6 +373,9 @@ app:
     validating_path:
       en: "Connecting voice audio…"
       zh-CN: "正在建立语音连接…"
+    connecting_short:
+      en: "Connecting"
+      zh-CN: "连接中"
     overloaded:
       en: "Server Overloaded"
       zh-CN: "服务器过载"
@@ -538,6 +541,9 @@ app:
     activity_visibility_desc:
       en: "Activity is detected automatically by the client. Choose whether other members on this server can see it."
       zh-CN: "当前活动由客户端自动检测，可在此控制是否向该服务器的其他成员展示"
+    uploading_avatar:
+      en: "Uploading avatar…"
+      zh-CN: "正在上传头像…"
   personal_settings:
     title:
       en: "App Settings"
@@ -1107,6 +1113,21 @@ app:
     language:
       en: "Language"
       zh-CN: "快捷语言切换"
+    loading_sim:
+      en: "Network & Loading"
+      zh-CN: "网络延迟与加载态"
+    network_latency:
+      en: "Simulated Latency"
+      zh-CN: "模拟网络延迟"
+    latency_off:
+      en: "Off"
+      zh-CN: "无延迟"
+    preview_skeleton:
+      en: "Workspace Skeleton"
+      zh-CN: "工作区骨架屏预览"
+    preview_voice_validating:
+      en: "Voice Path Validating"
+      zh-CN: "语音通路校验中"
     voice_sim:
       en: "Voice Simulation"
       zh-CN: "语音状态模拟"
@@ -1126,8 +1147,8 @@ app:
       en: "Edge & Error States"
       zh-CN: "异常与边界触发"
     toggle_syncing:
-      en: "Syncing Banner"
-      zh-CN: "同步中横幅"
+      en: "Syncing Indicator"
+      zh-CN: "模拟同步中状态"
     inject_412:
       en: "Next Save 412 Conflict"
       zh-CN: "下次保存触发 412 冲突"

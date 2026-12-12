@@ -2,18 +2,19 @@
 //! filtering, segmented type filtering, and unmute controls. Creating new mutes is handled via
 //! the right-click member context menu dialog.
 
-use crate::app::with_store;
+use crate::app::{PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{labeled_button, secondary_tag, warning_tag};
+use crate::ui::common::{labeled_button_loading, render_list_skeleton, secondary_tag, warning_tag};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Sizable as _, Size, StyledExt as _,
     button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
+    spinner::Spinner,
     v_flex,
 };
 use gpui_kit::{
@@ -104,8 +105,14 @@ impl ServerSettingsView {
 
         let scope = self.mutes.scope;
         let filter = self.mutes.kind_filter;
-        let mutes = store.read(cx).list_mutes(scope, filter);
-        let has_timed = mutes.iter().any(|m| m.expires_at.is_some());
+        store.update(cx, |s, cx| s.ensure_mutes(scope, filter, cx));
+        let mutes = store
+            .read(cx)
+            .mutes_resource(scope, filter)
+            .and_then(|res| res.data().cloned());
+        let has_timed = mutes
+            .as_ref()
+            .is_some_and(|list| list.iter().any(|m| m.expires_at.is_some()));
 
         v_flex()
             .w_full()
@@ -187,116 +194,131 @@ impl ServerSettingsView {
                 ),
             )
             .child(
-                GroupBox::new().id("mutes-list-box").outline().child(
-                    v_flex()
-                        .w_full()
-                        .when(mutes.is_empty(), |box_el| {
-                            box_el.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("app.server_settings.mutes.empty")),
-                            )
-                        })
-                        .children(mutes.into_iter().enumerate().map(|(idx, mute)| {
-                            let mid = mute.id;
-                            let etag = mute.etag();
-                            let nick = snap
-                                .user_by_id(mute.user_id)
-                                .map(|u| u.nickname.clone())
-                                .unwrap_or_else(|| mute.user_id.to_string());
-                            let is_permanent = mute.expires_at.is_none();
-                            let reason_clone = mute.reason.clone();
+                GroupBox::new()
+                    .id("mutes-list-box")
+                    .outline()
+                    .child(match mutes {
+                        None => render_list_skeleton(3, false, cx).into_any_element(),
+                        Some(mutes) => v_flex()
+                            .w_full()
+                            .when(mutes.is_empty(), |box_el| {
+                                box_el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.server_settings.mutes.empty")),
+                                )
+                            })
+                            .children(mutes.into_iter().enumerate().map(|(idx, mute)| {
+                                let mid = mute.id;
+                                let etag = mute.etag();
+                                let nick = snap
+                                    .user_by_id(mute.user_id)
+                                    .map(|u| u.nickname.clone())
+                                    .unwrap_or_else(|| mute.user_id.to_string());
+                                let is_permanent = mute.expires_at.is_none();
+                                let reason_clone = mute.reason.clone();
+                                let row_busy =
+                                    store.read(cx).is_pending(&PendingOp::MuteMutate(mid));
 
-                            h_flex()
-                                .w_full()
-                                .gap_4()
-                                .justify_between()
-                                .items_center()
-                                .when(idx > 0, |row| {
-                                    row.mt_3()
-                                        .pt_3()
-                                        .border_t_1()
-                                        .border_color(cx.theme().border)
-                                })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .line_height(px(20.))
-                                                .truncate()
-                                                .text_sm()
-                                                .font_semibold()
-                                                .child(nick),
-                                        )
-                                        .when(!mute.reason.is_empty(), |col| {
-                                            col.child(
+                                h_flex()
+                                    .w_full()
+                                    .gap_4()
+                                    .justify_between()
+                                    .items_center()
+                                    .when(idx > 0, |row| {
+                                        row.mt_3()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
                                                 div()
-                                                    .w_full()
-                                                    .line_height(px(16.))
+                                                    .min_w_0()
+                                                    .line_height(px(20.))
                                                     .truncate()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().muted_foreground)
-                                                    .child(mute.reason.clone()),
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(nick),
                                             )
-                                        }),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w(px(188.))
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .child(warning_tag(mute_kind_label(mute.kind)))
-                                        .child(secondary_tag(if is_permanent {
-                                            t!("app.common.permanent").to_string()
-                                        } else {
-                                            t!("app.server_settings.mutes.timed").to_string()
-                                        })),
-                                )
-                                .child(
-                                    h_flex()
-                                        .when(has_timed, |row| row.w(px(204.)))
-                                        .flex_shrink_0()
-                                        .justify_end()
-                                        .items_center()
-                                        .gap_2()
-                                        .when(!is_permanent, |row| {
-                                            row.child(
-                                                Button::new(("mute-perm", mid.raw() as u64))
-                                                    .outline()
-                                                    .small()
-                                                    .label(t!("app.common.permanent"))
-                                                    .on_click({
-                                                        let store = store.clone();
-                                                        let etag = etag.clone();
-                                                        let reason = reason_clone.clone();
-                                                        move |_, window, cx| {
-                                                            with_store(&store, cx, |s, cx| {
-                                                                s.update_mute(
-                                                                    mid, &etag, None, &reason,
-                                                                    window, cx,
-                                                                );
-                                                            });
-                                                        }
-                                                    }),
-                                            )
-                                        })
-                                        .child(
-                                            labeled_button(
-                                                ("mute-del", mid.raw() as u64),
-                                                IconName::Mic,
-                                                t!("app.server_settings.mutes.unmute"),
-                                                Size::Small,
-                                            )
-                                            .danger()
-                                            .outline()
-                                            .on_click(
-                                                {
+                                            .when(!mute.reason.is_empty(), |col| {
+                                                col.child(
+                                                    div()
+                                                        .w_full()
+                                                        .line_height(px(16.))
+                                                        .truncate()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(mute.reason.clone()),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w(px(188.))
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(warning_tag(mute_kind_label(mute.kind)))
+                                            .child(secondary_tag(if is_permanent {
+                                                t!("app.common.permanent").to_string()
+                                            } else {
+                                                t!("app.server_settings.mutes.timed").to_string()
+                                            })),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .when(has_timed, |row| row.w(px(204.)))
+                                            .flex_shrink_0()
+                                            .justify_end()
+                                            .items_center()
+                                            .gap_2()
+                                            .when(!is_permanent && row_busy, |row| {
+                                                row.child(
+                                                    Spinner::new()
+                                                        .xsmall()
+                                                        .color(cx.theme().primary),
+                                                )
+                                            })
+                                            .when(!is_permanent, |row| {
+                                                row.child(
+                                                    Button::new(("mute-perm", mid.raw() as u64))
+                                                        .outline()
+                                                        .small()
+                                                        .disabled(row_busy)
+                                                        .label(t!("app.common.permanent"))
+                                                        .on_click({
+                                                            let store = store.clone();
+                                                            let etag = etag.clone();
+                                                            let reason = reason_clone.clone();
+                                                            move |_, window, cx| {
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.update_mute(
+                                                                        mid, &etag, None, &reason,
+                                                                        window, cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                            })
+                                            .child(
+                                                labeled_button_loading(
+                                                    ("mute-del", mid.raw() as u64),
+                                                    IconName::Mic,
+                                                    t!("app.server_settings.mutes.unmute"),
+                                                    Size::Small,
+                                                    is_permanent && row_busy,
+                                                )
+                                                .danger()
+                                                .outline()
+                                                .disabled(!is_permanent && row_busy)
+                                                .on_click({
                                                     let store = store.clone();
                                                     let etag = etag.clone();
                                                     move |_, window, cx| {
@@ -304,12 +326,12 @@ impl ServerSettingsView {
                                                             s.delete_mute(mid, &etag, window, cx);
                                                         });
                                                     }
-                                                },
+                                                }),
                                             ),
-                                        ),
-                                )
-                        })),
-                ),
+                                    )
+                            }))
+                            .into_any_element(),
+                    }),
             )
     }
 }

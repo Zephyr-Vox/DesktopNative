@@ -1,6 +1,6 @@
 //! Shared UI presentation helpers built strictly on `gpui-kit` native tokens.
 
-use crate::app::{AppStore, MemberContextMenu, with_store};
+use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
 use crate::model::{
     AuthRevokedReason, CongestionLevel, Permission, PresenceStatus, ScopeRef, ServerSnapshot,
     SnowflakeId,
@@ -8,13 +8,18 @@ use crate::model::{
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_member_mute_dialog, open_rename_member_dialog,
 };
-use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
+use crate::ui::tokens::{
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, POPOVER_WIDTH, SELF_BAR_HEIGHT,
+    panel_card, tabular_numerals,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, ColorName, Icon, Sizable, Size, StyledExt as _, ThemeStyled as _,
+    ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable, Size, StyledExt as _,
+    ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    skeleton::Skeleton,
     slider::{Slider, SliderEvent, SliderState},
     tag::Tag,
     theme::oklch,
@@ -184,6 +189,38 @@ pub fn labeled_button(
     icon_label_button(id, IconLabel::new(icon, label).with_size(size))
 }
 
+/// Creates a [`labeled_button`] that cleanly swaps its leading icon for `gpui-kit`'s native
+/// rotating [`Button::loading`] spinner when `loading` is `true`, avoiding duplicate icons.
+pub fn labeled_button_loading(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    size: Size,
+    loading: bool,
+) -> Button {
+    if !loading {
+        return labeled_button(id, icon, label, size);
+    }
+    let label = label.into();
+    Button::new(id)
+        .with_size(size)
+        .loading(true)
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .min_w_0()
+                .line_height(icon_label_line_height(size))
+                .map(|this| match size {
+                    Size::XSmall => this.text_xs(),
+                    Size::Small | Size::Medium => this.text_sm(),
+                    Size::Large => this.text_lg(),
+                    Size::Size(px_size) => this.text_size(px_size),
+                })
+                .truncate()
+                .child(label),
+        )
+}
+
 /// Creates a full-width, left-aligned native `gpui-kit` [`Button`] with a standardized
 /// [`IconLabel`] for dropdown menus and sidebar navigation items.
 pub fn labeled_menu_button(
@@ -202,7 +239,36 @@ pub fn context_menu_button(
     icon: IconName,
     label: impl Into<SharedString>,
 ) -> Button {
+    context_menu_button_loading(id, icon, label, false)
+}
+
+/// Creates a [`context_menu_button`] that swaps its leading icon for a native loading spinner
+/// while `loading` is `true`.
+pub fn context_menu_button_loading(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    loading: bool,
+) -> Button {
     let label = label.into();
+    if loading {
+        return Button::new(id)
+            .w_full()
+            .h_8()
+            .px_2p5()
+            .justify_start()
+            .small()
+            .loading(true)
+            .accessibility_label(label.clone())
+            .child(
+                div()
+                    .min_w_0()
+                    .line_height(px(16.))
+                    .text_xs()
+                    .truncate()
+                    .child(label),
+            );
+    }
     Button::new(id)
         .w_full()
         .h_8()
@@ -728,14 +794,11 @@ pub fn render_member_context_menu(
     };
 
     let target_detail = if !is_self && snap.has_server_perm(Permission::UserRead) {
-        store
-            .read(cx)
-            .list_users()
-            .into_iter()
-            .find(|u| u.id == uid)
+        store.read(cx).cached_user_detail(uid).cloned()
     } else {
         None
     };
+    let member_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
     let target_is_owner = target_detail
         .as_ref()
         .is_some_and(|u| u.roles.iter().any(|r| r == "owner"));
@@ -1010,10 +1073,11 @@ pub fn render_member_context_menu(
                                 .border_color(cx.theme().border)
                                 .when(can_kick_member, |list| {
                                     list.child(
-                                        context_menu_button(
+                                        context_menu_button_loading(
                                             "ctx-kick-member",
                                             IconName::UserMinus,
                                             t!("app.server_settings.members.kick"),
+                                            member_busy,
                                         )
                                         .ghost()
                                         .on_click(
@@ -1037,6 +1101,7 @@ pub fn render_member_context_menu(
                                                 t!("app.server_settings.members.ban")
                                             },
                                         )
+                                        .disabled(member_busy)
                                         .map(|btn| {
                                             if target_is_banned {
                                                 btn.ghost()
@@ -1162,4 +1227,380 @@ pub fn server_monogram(name: &str) -> String {
     } else {
         name.chars().take(2).collect::<String>().to_uppercase()
     }
+}
+
+/// Renders `rows` animated skeleton placeholders matching standard administrative list tables
+/// (optional circular avatar, primary + secondary text lines, badge pill, and trailing action).
+pub fn render_list_skeleton(rows: usize, with_avatar: bool, cx: &App) -> impl IntoElement {
+    const PRIMARY_WIDTHS: [f32; 3] = [148.0, 184.0, 128.0];
+    const SECONDARY_WIDTHS: [f32; 3] = [96.0, 124.0, 84.0];
+
+    v_flex().w_full().children((0..rows).map(|idx| {
+        let primary_w = PRIMARY_WIDTHS[idx % PRIMARY_WIDTHS.len()];
+        let secondary_w = SECONDARY_WIDTHS[idx % SECONDARY_WIDTHS.len()];
+
+        h_flex()
+            .w_full()
+            .gap_4()
+            .items_center()
+            .justify_between()
+            .when(idx > 0, |row| {
+                row.mt_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+            })
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_3()
+                    .when(with_avatar, |row| {
+                        row.child(Skeleton::new().size(px(32.)).rounded_full().flex_shrink_0())
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(Skeleton::new().w(px(primary_w)).h(px(14.)).rounded_sm())
+                            .child(
+                                Skeleton::new()
+                                    .secondary()
+                                    .w(px(secondary_w))
+                                    .h(px(12.))
+                                    .rounded_sm(),
+                            ),
+                    ),
+            )
+            .child(
+                Skeleton::new()
+                    .secondary()
+                    .w(px(64.))
+                    .h(px(20.))
+                    .rounded_md()
+                    .flex_shrink_0(),
+            )
+            .child(
+                Skeleton::new()
+                    .w(px(76.))
+                    .h(px(26.))
+                    .rounded_md()
+                    .flex_shrink_0(),
+            )
+    }))
+}
+
+/// Renders the full 3-column workspace skeleton mirroring the channel tree, center stage,
+/// and optional right member directory during initial server sync or server switches.
+pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement {
+    const CHANNEL_WIDTHS: [f32; 4] = [116.0, 140.0, 98.0, 128.0];
+    const MEMBER_WIDTHS: [f32; 4] = [104.0, 128.0, 92.0, 118.0];
+
+    let channel_sidebar = v_flex()
+        .w(CHANNEL_SIDEBAR_WIDTH)
+        .h_full()
+        .flex_shrink_0()
+        .bg(cx.theme().sidebar)
+        .border_r_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .h(HEADER_HEIGHT)
+                .px_3()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(Skeleton::new().w(px(120.)).h(px(16.)).rounded_sm())
+                .child(
+                    Skeleton::new()
+                        .secondary()
+                        .w(px(36.))
+                        .h(px(18.))
+                        .rounded_md(),
+                ),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .w_full()
+                .px_3()
+                .py_3()
+                .gap_4()
+                .children((0..2).map(|group_idx| {
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .when(group_idx > 0, |col| {
+                            col.pt_3().border_t_1().border_color(cx.theme().border)
+                        })
+                        .child(
+                            Skeleton::new()
+                                .secondary()
+                                .w(px(82.))
+                                .h(px(12.))
+                                .rounded_sm(),
+                        )
+                        .children((0..3).map(|row_idx| {
+                            let label_w = CHANNEL_WIDTHS[(group_idx * 3 + row_idx) % 4];
+                            h_flex()
+                                .w_full()
+                                .h(px(28.))
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Skeleton::new()
+                                                .secondary()
+                                                .size(px(14.))
+                                                .rounded_sm()
+                                                .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            Skeleton::new().w(px(label_w)).h(px(14.)).rounded_sm(),
+                                        ),
+                                )
+                                .child(
+                                    Skeleton::new()
+                                        .secondary()
+                                        .w(px(28.))
+                                        .h(px(12.))
+                                        .rounded_sm(),
+                                )
+                        }))
+                })),
+        )
+        .child(
+            h_flex()
+                .h(SELF_BAR_HEIGHT)
+                .w_full()
+                .px_3()
+                .gap_2p5()
+                .items_center()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(Skeleton::new().size(px(32.)).rounded_full().flex_shrink_0())
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .gap_1p5()
+                        .child(Skeleton::new().w(px(96.)).h(px(14.)).rounded_sm())
+                        .child(
+                            Skeleton::new()
+                                .secondary()
+                                .w(px(64.))
+                                .h(px(10.))
+                                .rounded_sm(),
+                        ),
+                ),
+        );
+
+    let center_stage =
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .h(HEADER_HEIGHT)
+                    .px_4()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(Skeleton::new().w(px(144.)).h(px(16.)).rounded_sm())
+                            .child(
+                                Skeleton::new()
+                                    .secondary()
+                                    .w(px(48.))
+                                    .h(px(18.))
+                                    .rounded_md(),
+                            ),
+                    )
+                    .child(Skeleton::new().size(px(28.)).rounded_md()),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .w_full()
+                    .p_6()
+                    .gap_6()
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(3)
+                            .w_full()
+                            .gap_3()
+                            .children((0..3).map(|_| {
+                                panel_card(cx)
+                                    .w_full()
+                                    .gap_2()
+                                    .child(
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w(px(88.))
+                                            .h(px(12.))
+                                            .rounded_sm(),
+                                    )
+                                    .child(Skeleton::new().w(px(56.)).h(px(22.)).rounded_sm())
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(Skeleton::new().w(px(156.)).h(px(16.)).rounded_sm())
+                            .child(div().grid().grid_cols(2).w_full().gap_3().children(
+                                (0..4).map(|_| {
+                                    panel_card(cx)
+                                        .w_full()
+                                        .gap_4()
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    Skeleton::new()
+                                                        .w(px(136.))
+                                                        .h(px(16.))
+                                                        .rounded_sm(),
+                                                )
+                                                .child(
+                                                    Skeleton::new()
+                                                        .secondary()
+                                                        .w(px(40.))
+                                                        .h(px(18.))
+                                                        .rounded_md(),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .child(
+                                                    Skeleton::new()
+                                                        .secondary()
+                                                        .w(px(110.))
+                                                        .h(px(12.))
+                                                        .rounded_sm(),
+                                                )
+                                                .child(
+                                                    Skeleton::new()
+                                                        .w(px(72.))
+                                                        .h(px(28.))
+                                                        .rounded_md(),
+                                                ),
+                                        )
+                                }),
+                            )),
+                    ),
+            );
+
+    let member_sidebar = v_flex()
+        .w(MEMBER_SIDEBAR_WIDTH)
+        .h_full()
+        .flex_shrink_0()
+        .bg(cx.theme().sidebar)
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .h(HEADER_HEIGHT)
+                .px_3()
+                .items_center()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(Skeleton::new().w_full().h(px(30.)).rounded_md()),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .w_full()
+                .px_3()
+                .py_3()
+                .gap_3()
+                .child(
+                    Skeleton::new()
+                        .secondary()
+                        .w(px(72.))
+                        .h(px(12.))
+                        .rounded_sm(),
+                )
+                .children((0..5).map(|idx| {
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(Skeleton::new().size(px(28.)).rounded_full().flex_shrink_0())
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    Skeleton::new()
+                                        .w(px(MEMBER_WIDTHS[idx % 4]))
+                                        .h(px(13.))
+                                        .rounded_sm(),
+                                )
+                                .child(
+                                    Skeleton::new()
+                                        .secondary()
+                                        .w(px(64.))
+                                        .h(px(10.))
+                                        .rounded_sm(),
+                                ),
+                        )
+                }))
+                .child(
+                    div()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Skeleton::new()
+                                .secondary()
+                                .w(px(68.))
+                                .h(px(12.))
+                                .rounded_sm(),
+                        ),
+                )
+                .children((0..3).map(|idx| {
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(
+                            Skeleton::new()
+                                .secondary()
+                                .size(px(28.))
+                                .rounded_full()
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            Skeleton::new()
+                                .secondary()
+                                .w(px(MEMBER_WIDTHS[(idx + 2) % 4]))
+                                .h(px(13.))
+                                .rounded_sm(),
+                        )
+                })),
+        );
+
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .child(channel_sidebar)
+        .child(center_stage)
+        .when(right_open, |row| row.child(member_sidebar))
 }

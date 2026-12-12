@@ -1,9 +1,14 @@
 //! RBAC roles, scoped bindings, permission configuration matrix, and owner transfer.
 
-use crate::app::{AppStore, with_store};
+use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::*;
-use crate::ui::common::{IconLabel, accent_tag, labeled_button, secondary_tag, warning_tag};
-use crate::ui::dialogs::{dialog_field, dialog_form, standard_dialog, standard_dialog_footer};
+use crate::ui::common::{
+    IconLabel, accent_tag, labeled_button, labeled_button_loading, render_list_skeleton,
+    secondary_tag, warning_tag,
+};
+use crate::ui::dialogs::{
+    dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
+};
 use crate::ui::select_items::{
     MemberOption, RoleOption, ScopeOption, build_member_options_from_details,
     build_member_options_from_summaries, build_role_options, build_scope_groups, scope_sync_key,
@@ -19,6 +24,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
+    skeleton::Skeleton,
     tab::{Tab, TabBar},
     v_flex,
 };
@@ -447,10 +453,14 @@ impl ServerSettingsView {
                                         .when(can_rename_owner, |col| {
                                             let key_edit = key.clone();
                                             let name_edit = display_name.clone();
+                                            let role_busy = store
+                                                .read(cx)
+                                                .is_pending(&PendingOp::RoleMutate(key.clone()));
                                             col.child(
                                                 Button::new(("rbac-rename-owner", idx))
                                                     .outline()
                                                     .small()
+                                                    .loading(role_busy)
                                                     .label(t!("app.common.edit"))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
@@ -489,6 +499,9 @@ impl ServerSettingsView {
                             let display_name = role.display_name.clone();
                             let rank = role.rank;
                             let builtin = role.builtin;
+                            let role_busy = store
+                                .read(cx)
+                                .is_pending(&PendingOp::RoleMutate(key.clone()));
                             h_flex()
                                 .w_full()
                                 .gap_4()
@@ -547,6 +560,8 @@ impl ServerSettingsView {
                                             Button::new(("rbac-edit-role", idx))
                                                 .outline()
                                                 .small()
+                                                .loading(builtin && role_busy)
+                                                .disabled(!builtin && role_busy)
                                                 .label(t!("app.common.edit"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -566,6 +581,7 @@ impl ServerSettingsView {
                                                     .danger()
                                                     .outline()
                                                     .small()
+                                                    .loading(role_busy)
                                                     .icon(Icon::new(IconName::Trash))
                                                     .on_click({
                                                         let store = store.clone();
@@ -599,7 +615,8 @@ impl ServerSettingsView {
         let title: SharedString = t!("app.server_settings.rbac.new_role").into();
         let desc: SharedString = t!("app.server_settings.rbac.new_role_desc").into();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let loading = store.read(cx).is_pending(&PendingOp::CreateRole);
             let key_save = key_input.clone();
             let name_save = name_input.clone();
             let rank_save = rank_input.clone();
@@ -611,30 +628,30 @@ impl ServerSettingsView {
                 dialog_form()
                     .child(dialog_field(
                         t!("app.server_settings.rbac.role_key"),
-                        Input::new(&key_input),
+                        Input::new(&key_input).disabled(loading),
                     ))
                     .child(dialog_field(
                         t!("app.server_settings.rbac.display_name"),
-                        Input::new(&name_input),
+                        Input::new(&name_input).disabled(loading),
                     ))
                     .child(dialog_field(
                         t!("app.server_settings.rbac.rank"),
-                        Input::new(&rank_input),
+                        Input::new(&rank_input).disabled(loading),
                     )),
             )
-            .footer(standard_dialog_footer(
+            .footer(standard_dialog_footer_loading(
                 "rbac-create-cancel",
                 "rbac-create-confirm",
                 t!("app.common.create"),
                 ButtonVariant::Primary,
+                loading,
                 move |window, cx| {
                     let key = key_save.read(cx).value();
                     let name = name_save.read(cx).value();
                     let rank = rank_save.read(cx).value().parse::<i64>().unwrap_or(100);
                     with_store(&store_save, cx, |s, cx| {
-                        s.create_role(&key, &name, rank, window, cx);
+                        s.create_role(&key, &name, rank, true, window, cx);
                     });
-                    window.close_dialog(cx);
                 },
             ))
         });
@@ -663,7 +680,10 @@ impl ServerSettingsView {
         let title: SharedString = t!("app.server_settings.rbac.edit_role").into();
         let desc: SharedString = role_key.clone().into();
 
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let loading = store
+                .read(cx)
+                .is_pending(&PendingOp::RoleMutate(role_key.clone()));
             let key_save = role_key.clone();
             let name_save = name_input.clone();
             let rank_save = rank_input.clone();
@@ -675,20 +695,21 @@ impl ServerSettingsView {
                 dialog_form()
                     .child(dialog_field(
                         t!("app.server_settings.rbac.display_name"),
-                        Input::new(&name_input),
+                        Input::new(&name_input).disabled(loading),
                     ))
                     .when(allow_rank_edit, |col| {
                         col.child(dialog_field(
                             t!("app.server_settings.rbac.rank"),
-                            Input::new(&rank_input),
+                            Input::new(&rank_input).disabled(loading),
                         ))
                     }),
             )
-            .footer(standard_dialog_footer(
+            .footer(standard_dialog_footer_loading(
                 "rbac-edit-cancel",
                 "rbac-edit-confirm",
                 t!("app.common.save"),
                 ButtonVariant::Primary,
+                loading,
                 move |window, cx| {
                     let name = name_save.read(cx).value();
                     let rank = if allow_rank_edit {
@@ -697,9 +718,8 @@ impl ServerSettingsView {
                         None
                     };
                     with_store(&store_save, cx, |s, cx| {
-                        s.update_role(&key_save, &name, rank, window, cx);
+                        s.update_role(&key_save, &name, rank, true, window, cx);
                     });
-                    window.close_dialog(cx);
                 },
             ))
         });
@@ -716,7 +736,9 @@ impl ServerSettingsView {
         let locale_tag = store.read(cx).locale().code();
         self.rbac
             .sync_binding_dropdowns(snap, locale_tag, window, cx);
-        let bindings = store.read(cx).list_bindings();
+        store.update(cx, |s, cx| s.ensure_bindings(cx));
+        let bindings = store.read(cx).bindings_resource().data().cloned();
+        let creating_binding = store.read(cx).is_pending(&PendingOp::CreateBinding);
 
         v_flex()
             .w_full()
@@ -743,6 +765,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_user_select)
                                             .w_full()
+                                            .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_member").to_string(),
@@ -770,6 +793,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_role_select)
                                             .w_full()
+                                            .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_role").to_string(),
@@ -797,6 +821,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.binding_scope_select)
                                             .w_full()
+                                            .disabled(creating_binding)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_scope").to_string(),
@@ -812,11 +837,12 @@ impl ServerSettingsView {
                                 .border_t_1()
                                 .border_color(cx.theme().border)
                                 .child(
-                                    labeled_button(
+                                    labeled_button_loading(
                                         "bind-assign-btn",
                                         IconName::Plus,
                                         t!("app.server_settings.rbac.add_binding"),
                                         Size::Medium,
+                                        creating_binding,
                                     )
                                     .primary()
                                     .on_click(cx.listener(
@@ -828,7 +854,9 @@ impl ServerSettingsView {
                                             let scope = this.rbac.binding_scope;
                                             let store = this.store.clone();
                                             with_store(&store, cx, |s, cx| {
-                                                s.create_binding(uid, &key, scope, window, cx);
+                                                s.create_binding(
+                                                    uid, &key, scope, false, window, cx,
+                                                );
                                             });
                                         },
                                     )),
@@ -837,72 +865,80 @@ impl ServerSettingsView {
                 ),
             )
             .child(
-                GroupBox::new().id("rbac-bindings-list").outline().child(
-                    v_flex()
-                        .w_full()
-                        .children(bindings.into_iter().enumerate().map(|(idx, binding)| {
-                            let bid = binding.id;
-                            let user_name = snap
-                                .user_by_id(binding.user_id)
-                                .map(|u| u.nickname.clone())
-                                .unwrap_or_else(|| binding.user_id.to_string());
-                            let scope_label = format_scope(snap, binding.scope);
-                            let is_owner_binding = binding.role_key == "owner";
+                GroupBox::new()
+                    .id("rbac-bindings-list")
+                    .outline()
+                    .child(match bindings {
+                        None => render_list_skeleton(4, false, cx).into_any_element(),
+                        Some(bindings) => v_flex()
+                            .w_full()
+                            .children(bindings.into_iter().enumerate().map(|(idx, binding)| {
+                                let bid = binding.id;
+                                let user_name = snap
+                                    .user_by_id(binding.user_id)
+                                    .map(|u| u.nickname.clone())
+                                    .unwrap_or_else(|| binding.user_id.to_string());
+                                let scope_label = format_scope(snap, binding.scope);
+                                let is_owner_binding = binding.role_key == "owner";
+                                let deleting =
+                                    store.read(cx).is_pending(&PendingOp::DeleteBinding(bid));
 
-                            h_flex()
-                                .w_full()
-                                .gap_4()
-                                .justify_between()
-                                .items_center()
-                                .when(idx > 0, |row| {
-                                    row.mt_3()
-                                        .pt_3()
-                                        .border_t_1()
-                                        .border_color(cx.theme().border)
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .line_height(px(20.))
-                                        .truncate()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .child(user_name),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w(px(136.))
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .child(accent_tag(binding.role_key.clone())),
-                                )
-                                .child(
-                                    h_flex()
-                                        .w(px(184.))
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .child(secondary_tag(scope_label)),
-                                )
-                                .child(
-                                    Button::new(("bind-del", bid.raw() as u64))
-                                        .danger()
-                                        .outline()
-                                        .small()
-                                        .flex_shrink_0()
-                                        .disabled(is_owner_binding)
-                                        .icon(Icon::new(IconName::Trash))
-                                        .on_click({
-                                            let store = store.clone();
-                                            move |_, window, cx| {
-                                                with_store(&store, cx, |s, cx| {
-                                                    s.delete_binding(bid, window, cx);
-                                                });
-                                            }
-                                        }),
-                                )
-                        })),
-                ),
+                                h_flex()
+                                    .w_full()
+                                    .gap_4()
+                                    .justify_between()
+                                    .items_center()
+                                    .when(idx > 0, |row| {
+                                        row.mt_3()
+                                            .pt_3()
+                                            .border_t_1()
+                                            .border_color(cx.theme().border)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(user_name),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w(px(136.))
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .child(accent_tag(binding.role_key.clone())),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w(px(184.))
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .child(secondary_tag(scope_label)),
+                                    )
+                                    .child(
+                                        Button::new(("bind-del", bid.raw() as u64))
+                                            .danger()
+                                            .outline()
+                                            .small()
+                                            .flex_shrink_0()
+                                            .loading(deleting)
+                                            .disabled(is_owner_binding)
+                                            .icon(Icon::new(IconName::Trash))
+                                            .on_click({
+                                                let store = store.clone();
+                                                move |_, window, cx| {
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.delete_binding(bid, window, cx);
+                                                    });
+                                                }
+                                            }),
+                                    )
+                            }))
+                            .into_any_element(),
+                    }),
             )
     }
 
@@ -919,9 +955,119 @@ impl ServerSettingsView {
             .sync_config_scope_dropdown(snap, locale_tag, window, cx);
 
         let scope = self.rbac.config_scope;
-        let Some(cfg_view) = store.read(cx).get_permission_config(scope) else {
-            return div().into_any_element();
+        store.update(cx, |s, cx| s.ensure_permission_config(scope, cx));
+        let cfg_view = store
+            .read(cx)
+            .permission_config_resource(scope)
+            .and_then(|res| res.data().cloned());
+        let saving_cfg = store
+            .read(cx)
+            .is_pending(&PendingOp::PermissionConfigMutate(scope));
+
+        let Some(cfg_view) = cfg_view else {
+            return v_flex()
+                .w_full()
+                .gap_4()
+                .child(
+                    GroupBox::new().id("rbac-cfg-scope-box").outline().child(
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_4()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .line_height(px(20.))
+                                            .flex_shrink_0()
+                                            .child(t!("app.server_settings.rbac.scope_type")),
+                                    )
+                                    .child(
+                                        div().w_64().flex_shrink_0().child(
+                                            Select::new(&self.rbac.config_scope_select)
+                                                .w_full()
+                                                .highlight_matches(true)
+                                                .search_placeholder(
+                                                    t!("app.common.search_scope").to_string(),
+                                                ),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_4()
+                                    .pt_3()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w(px(210.))
+                                            .h(px(14.))
+                                            .rounded_sm(),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(
+                                                Skeleton::new().w(px(110.)).h(px(32.)).rounded_md(),
+                                            )
+                                            .child(
+                                                Skeleton::new().w(px(72.)).h(px(32.)).rounded_md(),
+                                            ),
+                                    ),
+                            ),
+                    ),
+                )
+                .child(GroupBox::new().id("rbac-cfg-matrix-box").outline().child(
+                    v_flex().w_full().children((0..3).map(|r_idx| {
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .when(r_idx > 0, |sec| {
+                                sec.mt_4()
+                                    .pt_4()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Skeleton::new().w(px(116.)).h(px(16.)).rounded_sm())
+                                    .child(
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w(px(58.))
+                                            .h(px(18.))
+                                            .rounded_md(),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_x_4()
+                                    .gap_y_2()
+                                    .children((0..8).map(|_| {
+                                        Skeleton::new()
+                                            .secondary()
+                                            .w(px(124.))
+                                            .h(px(18.))
+                                            .rounded_sm()
+                                    })),
+                            )
+                    })),
+                ))
+                .into_any_element();
         };
+
         let hydrate_key = format!("{scope:?}:{}", cfg_view.etag);
         if self.rbac.config_hydrated_key != hydrate_key {
             self.rbac.config_hydrated_key = hydrate_key;
@@ -959,6 +1105,7 @@ impl ServerSettingsView {
                                     div().w_64().flex_shrink_0().child(
                                         Select::new(&self.rbac.config_scope_select)
                                             .w_full()
+                                            .disabled(saving_cfg)
                                             .highlight_matches(true)
                                             .search_placeholder(
                                                 t!("app.common.search_scope").to_string(),
@@ -998,7 +1145,9 @@ impl ServerSettingsView {
                                         .child(
                                             Button::new("cfg-reset-btn")
                                                 .outline()
-                                                .disabled(!is_server_scope && !is_local)
+                                                .disabled(
+                                                    (!is_server_scope && !is_local) || saving_cfg,
+                                                )
                                                 .label(if is_server_scope {
                                                     t!("app.server_settings.rbac.reset_to_default")
                                                 } else {
@@ -1019,6 +1168,7 @@ impl ServerSettingsView {
                                         .child(
                                             Button::new("cfg-save-btn")
                                                 .primary()
+                                                .loading(saving_cfg)
                                                 .label(t!("app.common.save"))
                                                 .on_click(cx.listener({
                                                     let etag = etag.clone();
@@ -1085,7 +1235,7 @@ impl ServerSettingsView {
                                                 (r_idx * 100 + p_idx) as u64,
                                             ))
                                             .checked(checked)
-                                            .disabled(!can_grant)
+                                            .disabled(!can_grant || saving_cfg)
                                             .label(perm.as_str())
                                             .on_change(cx.listener(move |this, val, _, cx| {
                                                 let entry = this
@@ -1117,63 +1267,79 @@ impl ServerSettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let users = store.read(cx).list_users();
+        store.update(cx, |s, cx| s.ensure_users(cx));
+        let Some(users) = store.read(cx).users_resource().data().cloned() else {
+            return GroupBox::new()
+                .id("owner-transfer-box")
+                .outline()
+                .child(render_list_skeleton(2, false, cx))
+                .into_any_element();
+        };
         self.rbac.sync_transfer_dropdown(snap, &users, window, cx);
+        let transferring = store.read(cx).is_pending(&PendingOp::TransferOwnership);
 
-        GroupBox::new().id("owner-transfer-box").outline().child(
-            v_flex()
-                .w_full()
-                .gap_4()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap_4()
-                        .child(
-                            div()
-                                .text_sm()
-                                .line_height(px(20.))
-                                .flex_shrink_0()
-                                .child(t!("app.server_settings.rbac.transfer_target")),
-                        )
-                        .child(
-                            div().w_64().flex_shrink_0().child(
-                                Select::new(&self.rbac.transfer_target_select)
-                                    .w_full()
-                                    .highlight_matches(true)
-                                    .search_placeholder(t!("app.common.search_member").to_string()),
+        GroupBox::new()
+            .id("owner-transfer-box")
+            .outline()
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap_4()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .line_height(px(20.))
+                                    .flex_shrink_0()
+                                    .child(t!("app.server_settings.rbac.transfer_target")),
+                            )
+                            .child(
+                                div().w_64().flex_shrink_0().child(
+                                    Select::new(&self.rbac.transfer_target_select)
+                                        .w_full()
+                                        .disabled(transferring)
+                                        .highlight_matches(true)
+                                        .search_placeholder(
+                                            t!("app.common.search_member").to_string(),
+                                        ),
+                                ),
                             ),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .pt_4()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(setting_item_row(
-                            t!("app.server_settings.rbac.transfer_submit"),
-                            Some(t!("app.server_settings.rbac.transfer_warning").into()),
-                            false,
-                            Button::new("owner-transfer-confirm")
-                                .danger()
-                                .flex_shrink_0()
-                                .disabled(self.rbac.transfer_target_id.is_none())
-                                .label(t!("app.server_settings.rbac.transfer_submit"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let Some(target) = this.rbac.transfer_target_id else {
-                                        return;
-                                    };
-                                    let store = this.store.clone();
-                                    with_store(&store, cx, |s, cx| {
-                                        s.transfer_ownership(target, window, cx);
-                                    });
-                                })),
-                            cx,
-                        )),
-                ),
-        )
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .pt_4()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(setting_item_row(
+                                t!("app.server_settings.rbac.transfer_submit"),
+                                Some(t!("app.server_settings.rbac.transfer_warning").into()),
+                                false,
+                                Button::new("owner-transfer-confirm")
+                                    .danger()
+                                    .flex_shrink_0()
+                                    .loading(transferring)
+                                    .disabled(self.rbac.transfer_target_id.is_none())
+                                    .label(t!("app.server_settings.rbac.transfer_submit"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let Some(target) = this.rbac.transfer_target_id else {
+                                            return;
+                                        };
+                                        let store = this.store.clone();
+                                        with_store(&store, cx, |s, cx| {
+                                            s.transfer_ownership(target, window, cx);
+                                        });
+                                    })),
+                                cx,
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

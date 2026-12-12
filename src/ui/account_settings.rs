@@ -4,18 +4,23 @@
 //! details, avatar uploads, password updates, and sign-out actions are scoped to the
 //! currently active server rather than global client preferences.
 
-use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, with_store};
+use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::model::ActivityPrivacy;
-use crate::ui::common::{labeled_button, secondary_tag, setting_dropdown_button, user_avatar};
-use crate::ui::tokens::{SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row};
+use crate::ui::common::{
+    labeled_button, labeled_button_loading, secondary_tag, setting_dropdown_button, user_avatar,
+};
+use crate::ui::tokens::{
+    SETTINGS_SIDEBAR_WIDTH, header_bar, section_heading, setting_item_row, tabular_numerals,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Size,
+    ActiveTheme as _, Disableable as _, Sizable as _, Size,
     button::{Button, ButtonVariants as _},
     group_box::GroupBoxVariant,
     h_flex,
     input::{Input, InputState},
+    progress::Progress,
     setting::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings, SettingsState,
@@ -47,6 +52,7 @@ impl AccountSettingsView {
         let locale = store.read(cx).locale();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
 
         Self {
             store,
@@ -70,7 +76,7 @@ impl AccountSettingsView {
             synced_user_key: String::new(),
             last_synced_tab: None,
             last_locale: locale,
-            _subscriptions: vec![settings_sub],
+            _subscriptions: vec![settings_sub, store_sub],
         }
     }
 
@@ -170,66 +176,119 @@ impl AccountSettingsView {
                         SettingItem::render({
                             let store = store.clone();
                             move |options, _, cx| {
-                                let Some(snap) = store.read(cx).snapshot().cloned() else {
+                                let store_ref = store.read(cx);
+                                let Some(snap) = store_ref.snapshot().cloned() else {
                                     return div().into_any_element();
                                 };
                                 let has_avatar = snap.self_state.avatar.is_some();
                                 let uid = snap.self_state.id;
+                                let uploading = store_ref.is_pending(&PendingOp::UploadSelfAvatar);
+                                let deleting = store_ref.is_pending(&PendingOp::DeleteSelfAvatar);
+                                let upload_progress = store_ref.avatar_upload_progress();
                                 let size = options.size();
 
-                                setting_item_row(
-                                    t!("app.personal_settings.avatar_label"),
-                                    Some(t!("app.personal_settings.avatar_constraints").into()),
-                                    true,
-                                    h_flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(user_avatar(
-                                            &snap.self_state.nickname,
-                                            Size::Size(px(40.)),
-                                            cx,
-                                        ))
-                                        .child(
-                                            Button::new("profile-upload-avatar")
-                                                .primary()
-                                                .with_size(size)
-                                                .label(t!("app.personal_settings.upload_avatar"))
-                                                .on_click({
-                                                    let store = store.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.set_self_avatar(
-                                                                Some(format!("{uid}.jpg")),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }
-                                                }),
-                                        )
-                                        .when(has_avatar, |row| {
-                                            row.child(
-                                                Button::new("profile-delete-avatar")
-                                                    .danger()
-                                                    .outline()
+                                v_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .child(setting_item_row(
+                                        t!("app.personal_settings.avatar_label"),
+                                        Some(t!("app.personal_settings.avatar_constraints").into()),
+                                        true,
+                                        h_flex()
+                                            .flex_shrink_0()
+                                            .items_center()
+                                            .gap_3()
+                                            .child(user_avatar(
+                                                &snap.self_state.nickname,
+                                                Size::Size(px(40.)),
+                                                cx,
+                                            ))
+                                            .child(
+                                                Button::new("profile-upload-avatar")
+                                                    .primary()
                                                     .with_size(size)
+                                                    .loading(uploading)
+                                                    .disabled(deleting)
                                                     .label(t!(
-                                                        "app.personal_settings.delete_avatar"
+                                                        "app.personal_settings.upload_avatar"
                                                     ))
                                                     .on_click({
                                                         let store = store.clone();
                                                         move |_, window, cx| {
                                                             with_store(&store, cx, |s, cx| {
-                                                                s.set_self_avatar(None, window, cx);
+                                                                s.set_self_avatar(
+                                                                    Some(format!("{uid}.jpg")),
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                             });
                                                         }
                                                     }),
                                             )
-                                        }),
-                                    cx,
-                                )
-                                .into_any_element()
+                                            .when(has_avatar, |row| {
+                                                row.child(
+                                                    Button::new("profile-delete-avatar")
+                                                        .danger()
+                                                        .outline()
+                                                        .with_size(size)
+                                                        .loading(deleting)
+                                                        .disabled(uploading)
+                                                        .label(t!(
+                                                            "app.personal_settings.delete_avatar"
+                                                        ))
+                                                        .on_click({
+                                                            let store = store.clone();
+                                                            move |_, window, cx| {
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.set_self_avatar(
+                                                                        None, window, cx,
+                                                                    );
+                                                                });
+                                                            }
+                                                        }),
+                                                )
+                                            }),
+                                        cx,
+                                    ))
+                                    .when_some(upload_progress, |col, pct| {
+                                        col.child(
+                                            v_flex()
+                                                .w_full()
+                                                .gap_1p5()
+                                                .pt_2()
+                                                .border_t_1()
+                                                .border_color(cx.theme().border)
+                                                .child(
+                                                    h_flex()
+                                                        .justify_between()
+                                                        .items_center()
+                                                        .text_xs()
+                                                        .child(
+                                                            div()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(t!(
+                                                                    "app.account_settings.uploading_avatar"
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_features(tabular_numerals())
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                )
+                                                                .child(format!("{:.0}%", pct)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    Progress::new("avatar-upload-progress")
+                                                        .small()
+                                                        .value(pct),
+                                                ),
+                                        )
+                                    })
+                                    .into_any_element()
                             }
                         })
                         .id("account-avatar")
@@ -249,16 +308,24 @@ impl AccountSettingsView {
                             SettingField::render({
                                 let store = store.clone();
                                 let nickname_input = nickname_input.clone();
-                                move |options, _, _| {
+                                move |options, _, cx| {
                                     let size = options.size();
+                                    let saving =
+                                        store.read(cx).is_pending(&PendingOp::UpdateSelfNickname);
                                     h_flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(Input::new(&nickname_input).with_size(size).w_64())
+                                        .child(
+                                            Input::new(&nickname_input)
+                                                .with_size(size)
+                                                .w_64()
+                                                .disabled(saving),
+                                        )
                                         .child(
                                             Button::new("profile-save-nickname")
                                                 .primary()
                                                 .with_size(size)
+                                                .loading(saving)
                                                 .label(t!("app.common.save"))
                                                 .on_click({
                                                     let store = store.clone();
@@ -369,12 +436,17 @@ impl AccountSettingsView {
                         SettingItem::new(
                             t!("app.personal_settings.current_password").to_string(),
                             SettingField::render({
+                                let store = store.clone();
                                 let old_password_input = old_password_input.clone();
-                                move |options, _, _| {
+                                move |options, _, cx| {
+                                    let busy =
+                                        store.read(cx).is_pending(&PendingOp::ChangeSelfPassword)
+                                            || store.read(cx).is_pending(&PendingOp::Logout);
                                     Input::new(&old_password_input)
                                         .mask_toggle()
                                         .with_size(options.size())
                                         .w_64()
+                                        .disabled(busy)
                                 }
                             }),
                         )
@@ -388,12 +460,17 @@ impl AccountSettingsView {
                         SettingItem::new(
                             t!("app.personal_settings.new_password").to_string(),
                             SettingField::render({
+                                let store = store.clone();
                                 let new_password_input = new_password_input.clone();
-                                move |options, _, _| {
+                                move |options, _, cx| {
+                                    let busy =
+                                        store.read(cx).is_pending(&PendingOp::ChangeSelfPassword)
+                                            || store.read(cx).is_pending(&PendingOp::Logout);
                                     Input::new(&new_password_input)
                                         .mask_toggle()
                                         .with_size(options.size())
                                         .w_64()
+                                        .disabled(busy)
                                 }
                             }),
                         )
@@ -415,6 +492,9 @@ impl AccountSettingsView {
                             let title = title.clone();
                             let desc = desc.clone();
                             move |options, _, cx| {
+                                let changing =
+                                    store.read(cx).is_pending(&PendingOp::ChangeSelfPassword);
+                                let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
                                 setting_item_row(
                                     title.clone(),
                                     Some(desc.clone()),
@@ -423,6 +503,8 @@ impl AccountSettingsView {
                                         .danger()
                                         .flex_shrink_0()
                                         .with_size(options.size())
+                                        .loading(changing)
+                                        .disabled(logging_out)
                                         .label(t!("app.personal_settings.change_password"))
                                         .on_click({
                                             let store = store.clone();
@@ -454,15 +536,20 @@ impl AccountSettingsView {
                     .item(
                         SettingItem::new(
                             t!("app.server_menu.logout").to_string(),
-                            SettingField::render(move |options, _, _| {
-                                labeled_button(
+                            SettingField::render(move |options, _, cx| {
+                                let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
+                                let changing =
+                                    store.read(cx).is_pending(&PendingOp::ChangeSelfPassword);
+                                labeled_button_loading(
                                     "sec-sign-out",
                                     IconName::LogOut,
                                     t!("app.server_menu.logout"),
                                     options.size(),
+                                    logging_out,
                                 )
                                 .outline()
                                 .danger()
+                                .disabled(changing)
                                 .on_click({
                                     let store = store.clone();
                                     move |_, window, cx| {
