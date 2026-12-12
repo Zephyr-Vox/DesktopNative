@@ -21,6 +21,8 @@ app:
       protocol_version: "Protocol Version"
       voice_endpoint: "Voice Endpoint (UDP)"
       features: "Enabled Features"
+      feature_voice: "Voice"
+      feature_temporary_channels: "Temporary Channels"
       transport_security: "Transport Security"
     channels:
       groups_column: "Groups"
@@ -45,6 +47,7 @@ app:
       group_not_empty: "Move or delete all channels in this group before deleting the group."
       acl_add_user: "Grant Member"
       acl_add_role: "Grant Role"
+      acl_role_prefix: "Role"
       acl_grant_parent: "Also grant access to the private parent group"
       acl_empty: "No access rules yet. Grant access to a member or role above."
     members:

@@ -1320,7 +1320,18 @@ impl ServerSettingsView {
                             .children(entries.into_iter().enumerate().map(|(idx, entry)| {
                                 let access_id = entry.id;
                                 let label = match &entry.principal {
-                                    AccessPrincipal::Role(key) => format!("role:{key}"),
+                                    AccessPrincipal::Role(key) => {
+                                        let role_name = snap
+                                            .roles
+                                            .iter()
+                                            .find(|r| r.key == *key)
+                                            .map(|r| r.display_name.as_str())
+                                            .unwrap_or(key.as_str());
+                                        format!(
+                                            "{}: {role_name}",
+                                            t!("app.server_settings.channels.acl_role_prefix")
+                                        )
+                                    }
                                     AccessPrincipal::User(uid) => snap
                                         .user_by_id(*uid)
                                         .map(|u| u.nickname.clone())

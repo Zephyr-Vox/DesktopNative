@@ -1343,19 +1343,25 @@ impl ServerSettingsView {
     }
 }
 
-/// Formats a [`ScopeRef`] into a concise human-readable scope tag.
+/// Formats a [`ScopeRef`] into a concise localized scope tag.
 pub fn format_scope(snap: &ServerSnapshot, scope: ScopeRef) -> String {
     match scope.scope_type {
         ScopeType::Server => t!("app.server_settings.rbac.scope_server").to_string(),
         ScopeType::Group => scope
             .id
             .and_then(|id| snap.group_by_id(id))
-            .map(|g| format!("G: {}", g.name))
+            .map(|g| format!("{}: {}", t!("app.server_settings.rbac.scope_group"), g.name))
             .unwrap_or_else(|| t!("app.server_settings.rbac.scope_group").to_string()),
         ScopeType::Channel => scope
             .id
             .and_then(|id| snap.channel_by_id(id))
-            .map(|c| format!("C: {}", c.name))
+            .map(|c| {
+                format!(
+                    "{}: {}",
+                    t!("app.server_settings.rbac.scope_channel"),
+                    c.name
+                )
+            })
             .unwrap_or_else(|| t!("app.server_settings.rbac.scope_channel").to_string()),
     }
 }

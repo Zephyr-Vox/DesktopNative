@@ -5,7 +5,7 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::model::{LocalInputMode, VoiceStats};
 use crate::ui::channel_tree::render_voice_stats_card;
-use crate::ui::common::IconLabel;
+use crate::ui::common::{IconLabel, audio_device_label, desktop_source_icon, desktop_source_label};
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -22,30 +22,6 @@ use gpui_kit::{
     Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
-
-/// Mock microphone input devices shared with App Settings (`Voice & Audio`).
-const INPUT_DEVICES: [&str; 3] = ["Default Microphone", "USB Studio Mic", "Headset Mic"];
-
-/// Mock speaker/headphone output devices shared with App Settings (`Voice & Audio`).
-const OUTPUT_DEVICES: [&str; 3] = ["Default Speakers", "Studio Headphones", "USB DAC"];
-
-/// Primary desktop audio sources listed directly inside the desktop-audio flyout.
-const PRIMARY_DESKTOP_SOURCES: [(&str, IconName); 4] = [
-    ("System Audio Loopback", IconName::Volume2),
-    ("Game Window Audio", IconName::Gamepad2),
-    ("Browser Audio", IconName::Globe),
-    ("Music Player", IconName::Music),
-];
-
-/// Mock running desktop application windows listed inside the cascading "Other Sources" submenu.
-const OTHER_DESKTOP_WINDOWS: [&str; 6] = [
-    "Counter-Strike 2",
-    "Grand Theft Auto V",
-    "Spotify",
-    "Firefox",
-    "ZephyrVox",
-    "Terminal",
-];
 
 // Persistent slider states and change subscriptions for the 3 floating-bar volume sliders.
 struct CapsuleAudioSliders {
@@ -292,6 +268,7 @@ pub fn render_mic_flyout(
 ) -> AnyElement {
     let (input_slider, _, _) = use_capsule_audio_sliders(store, window, cx);
     let audio = store.read(cx).local_audio().clone();
+    let input_devices = store.read(cx).input_devices().to_vec();
     let is_ptt = audio.input_mode == LocalInputMode::PushToTalk;
 
     v_flex()
@@ -307,16 +284,19 @@ pub fn render_mic_flyout(
         .child(
             v_flex()
                 .gap_0p5()
-                .children(INPUT_DEVICES.into_iter().enumerate().map(|(idx, dev)| {
-                    let selected = audio.input_device == dev;
+                .children(input_devices.into_iter().enumerate().map(|(idx, dev)| {
+                    let selected = audio.input_device == dev.id;
+                    let label = audio_device_label(&dev);
+                    let dev_id = dev.id;
                     let store = store.clone();
                     render_device_radio_row(
                         ("mic-dev-opt", idx),
-                        dev,
+                        label,
                         selected,
                         move |_, _, cx| {
+                            let dev_id = dev_id.clone();
                             with_store(&store, cx, |s, cx| {
-                                s.update_local_audio(|a| a.input_device = dev.to_string(), cx);
+                                s.update_local_audio(|a| a.input_device = dev_id, cx);
                             });
                         },
                         cx,
@@ -414,6 +394,7 @@ pub fn render_speaker_flyout(
 ) -> AnyElement {
     let (_, output_slider, _) = use_capsule_audio_sliders(store, window, cx);
     let audio = store.read(cx).local_audio().clone();
+    let output_devices = store.read(cx).output_devices().to_vec();
 
     v_flex()
         .id("capsule-speaker-flyout")
@@ -428,16 +409,19 @@ pub fn render_speaker_flyout(
         .child(
             v_flex()
                 .gap_0p5()
-                .children(OUTPUT_DEVICES.into_iter().enumerate().map(|(idx, dev)| {
-                    let selected = audio.output_device == dev;
+                .children(output_devices.into_iter().enumerate().map(|(idx, dev)| {
+                    let selected = audio.output_device == dev.id;
+                    let label = audio_device_label(&dev);
+                    let dev_id = dev.id;
                     let store = store.clone();
                     render_device_radio_row(
                         ("spk-dev-opt", idx),
-                        dev,
+                        label,
                         selected,
                         move |_, _, cx| {
+                            let dev_id = dev_id.clone();
                             with_store(&store, cx, |s, cx| {
-                                s.update_local_audio(|a| a.output_device = dev.to_string(), cx);
+                                s.update_local_audio(|a| a.output_device = dev_id, cx);
                             });
                         },
                         cx,
@@ -484,12 +468,14 @@ pub fn render_desktop_audio_flyout(
     let (_, _, desktop_slider) = use_capsule_audio_sliders(store, window, cx);
     let audio = store.read(cx).local_audio().clone();
     let other_open = store.read(cx).desktop_other_sources_open();
+    let primary_sources = store.read(cx).desktop_audio_sources().to_vec();
+    let running_windows = store.read(cx).running_audio_windows().to_vec();
     let active_source = audio
         .local_desktop_audio_sharing
         .then_some(audio.desktop_source.as_deref())
         .flatten();
-    let custom_window_selected =
-        active_source.is_some_and(|src| OTHER_DESKTOP_WINDOWS.contains(&src));
+    let custom_window_selected = active_source
+        .is_some_and(|src| running_windows.iter().any(|entry| entry.id.as_str() == src));
 
     v_flex()
         .id("capsule-desktop-flyout")
@@ -502,17 +488,14 @@ pub fn render_desktop_audio_flyout(
             v_flex()
                 .gap_0p5()
                 .children(
-                    PRIMARY_DESKTOP_SOURCES
+                    primary_sources
                         .into_iter()
                         .enumerate()
-                        .map(|(idx, (source_id, icon))| {
-                            let selected = active_source == Some(source_id);
-                            let display_label: SharedString = if source_id == "System Audio Loopback"
-                            {
-                                t!("app.voice.system_audio").into()
-                            } else {
-                                source_id.into()
-                            };
+                        .map(|(idx, source)| {
+                            let selected = active_source == Some(source.id.as_str());
+                            let display_label = desktop_source_label(&source);
+                            let icon = desktop_source_icon(source.kind);
+                            let source_id = source.id;
                             let store_hover = store.clone();
                             let store_click = store.clone();
 
@@ -535,6 +518,7 @@ pub fn render_desktop_audio_flyout(
                                     }
                                 })
                                 .on_click(move |_, _, cx| {
+                                    let source_id = source_id.clone();
                                     with_store(&store_click, cx, |s, cx| {
                                         s.start_local_desktop_audio(source_id, cx);
                                     });
@@ -667,12 +651,19 @@ pub fn render_desktop_audio_flyout(
                                                             .p_2()
                                                             .gap_0p5()
                                                             .children(
-                                                                OTHER_DESKTOP_WINDOWS
+                                                                running_windows
                                                                     .into_iter()
                                                                     .enumerate()
-                                                                    .map(|(idx, app_name)| {
+                                                                    .map(|(idx, win_src)| {
                                                                         let selected = active_source
-                                                                            == Some(app_name);
+                                                                            == Some(
+                                                                                win_src.id.as_str(),
+                                                                            );
+                                                                        let label =
+                                                                            desktop_source_label(
+                                                                                &win_src,
+                                                                            );
+                                                                        let source_id = win_src.id;
                                                                         let store = store.clone();
                                                                         h_flex()
                                                                             .id((
@@ -694,12 +685,15 @@ pub fn render_desktop_audio_flyout(
                                                                             })
                                                                             .on_click(
                                                                                 move |_, _, cx| {
+                                                                                    let source_id =
+                                                                                        source_id
+                                                                                            .clone();
                                                                                     with_store(
                                                                                         &store,
                                                                                         cx,
                                                                                         |s, cx| {
                                                                                             s.start_local_desktop_audio(
-                                                                                                app_name,
+                                                                                                source_id,
                                                                                                 cx,
                                                                                             );
                                                                                             s.set_desktop_other_sources_open(
@@ -719,9 +713,7 @@ pub fn render_desktop_audio_flyout(
                                                                                     )
                                                                                     .truncate()
                                                                                     .text_xs()
-                                                                                    .child(
-                                                                                        app_name,
-                                                                                    ),
+                                                                                    .child(label),
                                                                             )
                                                                             .when(
                                                                                 selected,
@@ -819,7 +811,7 @@ fn flyout_divider(cx: &App) -> impl IntoElement {
 // Renders a selectable device row with a right-aligned circular radio indicator.
 fn render_device_radio_row(
     id: (&'static str, usize),
-    label: &'static str,
+    label: SharedString,
     selected: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,

@@ -10,7 +10,8 @@ use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_sto
 use crate::i18n::AppLocale;
 use crate::model::{Permission, ServerProfile, ServerSnapshot};
 use crate::ui::common::{
-    labeled_button, labeled_button_loading, secondary_tag, success_tag, warning_tag,
+    labeled_button, labeled_button_loading, localized_feature_name, secondary_tag, success_tag,
+    warning_tag,
 };
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
@@ -133,7 +134,7 @@ impl ServerSettingsView {
         let display_fingerprint = full_fingerprint
             .as_deref()
             .map(format_middle_ellipsized_fingerprint)
-            .unwrap_or_else(|| "TLS".into());
+            .unwrap_or_else(|| t!("app.server_menu.tls_pinned").to_string());
 
         let mut info_group =
             SettingGroup::new().title(t!("app.server_settings.group_server_info").to_string());
@@ -210,10 +211,11 @@ impl ServerSettingsView {
                 SettingItem::new(
                     t!("app.server_settings.overview.features").to_string(),
                     SettingField::render(move |_, _, _| {
-                        h_flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(features.iter().map(|feat| secondary_tag(feat.clone())))
+                        h_flex().flex_wrap().gap_1p5().children(
+                            features
+                                .iter()
+                                .map(|feat| secondary_tag(localized_feature_name(feat))),
+                        )
                     }),
                 )
                 .id("overview-features"),

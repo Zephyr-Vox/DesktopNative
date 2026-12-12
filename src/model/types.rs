@@ -790,14 +790,156 @@ impl LocalVoiceMuteState {
     }
 }
 
+/// Stable identifier representing the operating system's default audio endpoint.
+pub const SYSTEM_DEFAULT_DEVICE_ID: &str = "default";
+
+/// Semantic category for an enumerated client-local audio device endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioDeviceKind {
+    /// OS-managed default microphone endpoint (localized dynamically by the UI).
+    SystemDefaultInput,
+    /// OS-managed default playback endpoint (localized dynamically by the UI).
+    SystemDefaultOutput,
+    /// Concrete hardware or virtual endpoint displaying its OS driver name verbatim.
+    Hardware,
+}
+
+/// Client-local audio input or output device entry pushed by AudioKit / OS enumeration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDeviceEntry {
+    /// Stable device identifier (`"default"` for system default, or OS endpoint ID).
+    pub id: String,
+    /// Semantic kind determining whether the display label is localized or verbatim.
+    pub kind: AudioDeviceKind,
+    /// Raw hardware/OS endpoint name (used when `kind == AudioDeviceKind::Hardware`).
+    pub raw_name: String,
+}
+
+impl AudioDeviceEntry {
+    /// Returns the Stage-1 seed list of client-local input devices until AudioKit pushes live endpoints.
+    pub fn default_input_devices() -> Vec<Self> {
+        vec![
+            Self {
+                id: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
+                kind: AudioDeviceKind::SystemDefaultInput,
+                raw_name: String::new(),
+            },
+            Self {
+                id: "hw:usb-studio-mic".to_string(),
+                kind: AudioDeviceKind::Hardware,
+                raw_name: "USB Studio Mic".to_string(),
+            },
+            Self {
+                id: "hw:headset-mic".to_string(),
+                kind: AudioDeviceKind::Hardware,
+                raw_name: "Headset Mic".to_string(),
+            },
+        ]
+    }
+
+    /// Returns the Stage-1 seed list of client-local output devices until AudioKit pushes live endpoints.
+    pub fn default_output_devices() -> Vec<Self> {
+        vec![
+            Self {
+                id: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
+                kind: AudioDeviceKind::SystemDefaultOutput,
+                raw_name: String::new(),
+            },
+            Self {
+                id: "hw:studio-headphones".to_string(),
+                kind: AudioDeviceKind::Hardware,
+                raw_name: "Studio Headphones".to_string(),
+            },
+            Self {
+                id: "hw:usb-dac".to_string(),
+                kind: AudioDeviceKind::Hardware,
+                raw_name: "USB DAC".to_string(),
+            },
+        ]
+    }
+}
+
+/// Semantic category for a selectable desktop audio capture source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopAudioSourceKind {
+    /// Full system audio loopback capture.
+    SystemLoopback,
+    /// Detected active game window audio.
+    GameWindow,
+    /// Detected web browser audio.
+    Browser,
+    /// Detected music/media player audio.
+    MusicPlayer,
+    /// Concrete running OS application window selected from the cascading submenu.
+    ApplicationWindow,
+}
+
+/// Client-local desktop audio capture target pushed by the Desktop OS Adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopAudioSourceEntry {
+    /// Stable capture target identifier (e.g. `"system_loopback"` or `"win:spotify"`).
+    pub id: String,
+    /// Semantic kind determining icon and whether the display label is localized.
+    pub kind: DesktopAudioSourceKind,
+    /// Raw OS window/process title (used when `kind == DesktopAudioSourceKind::ApplicationWindow`).
+    pub raw_name: String,
+}
+
+impl DesktopAudioSourceEntry {
+    /// Returns the primary quick-pick desktop audio capture sources.
+    pub fn default_primary_sources() -> Vec<Self> {
+        vec![
+            Self {
+                id: "system_loopback".to_string(),
+                kind: DesktopAudioSourceKind::SystemLoopback,
+                raw_name: String::new(),
+            },
+            Self {
+                id: "game_window".to_string(),
+                kind: DesktopAudioSourceKind::GameWindow,
+                raw_name: String::new(),
+            },
+            Self {
+                id: "browser_audio".to_string(),
+                kind: DesktopAudioSourceKind::Browser,
+                raw_name: String::new(),
+            },
+            Self {
+                id: "music_player".to_string(),
+                kind: DesktopAudioSourceKind::MusicPlayer,
+                raw_name: String::new(),
+            },
+        ]
+    }
+
+    /// Returns the Stage-1 seed list of running application windows for process loopback capture.
+    pub fn default_running_windows() -> Vec<Self> {
+        [
+            ("win:cs2", "Counter-Strike 2"),
+            ("win:gtav", "Grand Theft Auto V"),
+            ("win:spotify", "Spotify"),
+            ("win:firefox", "Firefox"),
+            ("win:zephyrvox", "ZephyrVox"),
+            ("win:terminal", "Terminal"),
+        ]
+        .into_iter()
+        .map(|(id, title)| Self {
+            id: id.to_string(),
+            kind: DesktopAudioSourceKind::ApplicationWindow,
+            raw_name: title.to_string(),
+        })
+        .collect()
+    }
+}
+
 /// Client-local audio preferences (never sent to the server).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalAudioSettings {
-    /// Selected microphone device name.
+    /// Selected microphone device ID (`"default"` or OS hardware ID).
     pub input_device: String,
-    /// Selected output device name.
+    /// Selected output device ID (`"default"` or OS hardware ID).
     pub output_device: String,
-    /// Currently shared desktop audio capture source (`None` when not sharing).
+    /// Currently shared desktop audio capture source ID (`None` when not sharing).
     pub desktop_source: Option<String>,
     /// Local microphone capture gain in percent (`0.0..=200.0`).
     pub input_volume: f32,
@@ -848,8 +990,8 @@ impl LocalAudioSettings {
 impl Default for LocalAudioSettings {
     fn default() -> Self {
         Self {
-            input_device: "Default Microphone".to_string(),
-            output_device: "Default Speakers".to_string(),
+            input_device: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
+            output_device: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
             desktop_source: None,
             input_volume: 100.0,
             output_volume: 100.0,
@@ -1160,5 +1302,31 @@ mod tests {
         for state in [Live, SelfMuted, DeafenedRestoreMic, DeafenedKeepMuted] {
             assert!(!(!state.is_mic_muted() && state.is_deafened()));
         }
+    }
+
+    #[test]
+    fn dynamic_audio_defaults_use_stable_non_localized_ids() {
+        let settings = LocalAudioSettings::default();
+        assert_eq!(settings.input_device, SYSTEM_DEFAULT_DEVICE_ID);
+        assert_eq!(settings.output_device, SYSTEM_DEFAULT_DEVICE_ID);
+
+        let inputs = AudioDeviceEntry::default_input_devices();
+        assert!(
+            inputs.iter().any(|d| d.id == SYSTEM_DEFAULT_DEVICE_ID
+                && d.kind == AudioDeviceKind::SystemDefaultInput)
+        );
+
+        let outputs = AudioDeviceEntry::default_output_devices();
+        assert!(
+            outputs.iter().any(|d| d.id == SYSTEM_DEFAULT_DEVICE_ID
+                && d.kind == AudioDeviceKind::SystemDefaultOutput)
+        );
+
+        let sources = DesktopAudioSourceEntry::default_primary_sources();
+        assert!(
+            sources
+                .iter()
+                .any(|s| s.kind == DesktopAudioSourceKind::SystemLoopback)
+        );
     }
 }

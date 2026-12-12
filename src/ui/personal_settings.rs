@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{LocalAudioSettings, LocalInputMode};
-use crate::ui::common::{labeled_button, setting_dropdown_button};
+use crate::ui::common::{audio_device_label, labeled_button, setting_dropdown_button};
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
@@ -99,16 +99,20 @@ impl AppSettingsView {
         let defaults = LocalAudioSettings::default();
         let is_vad = self.store.read(cx).local_audio().input_mode == LocalInputMode::Vad;
 
-        let input_devices: Vec<(SharedString, SharedString)> =
-            ["Default Microphone", "USB Studio Mic", "Headset Mic"]
-                .into_iter()
-                .map(|d| (SharedString::from(d), SharedString::from(d)))
-                .collect();
-        let output_devices: Vec<(SharedString, SharedString)> =
-            ["Default Speakers", "Studio Headphones", "USB DAC"]
-                .into_iter()
-                .map(|d| (SharedString::from(d), SharedString::from(d)))
-                .collect();
+        let input_devices: Vec<(SharedString, SharedString)> = self
+            .store
+            .read(cx)
+            .input_devices()
+            .iter()
+            .map(|dev| (SharedString::from(dev.id.clone()), audio_device_label(dev)))
+            .collect();
+        let output_devices: Vec<(SharedString, SharedString)> = self
+            .store
+            .read(cx)
+            .output_devices()
+            .iter()
+            .map(|dev| (SharedString::from(dev.id.clone()), audio_device_label(dev)))
+            .collect();
         let mode_options = vec![
             (
                 SharedString::from("vad"),

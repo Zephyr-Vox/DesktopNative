@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
 use crate::model::{
-    AuthRevokedReason, CongestionLevel, Permission, PresenceStatus, ScopeRef, ServerSnapshot,
-    SnowflakeId,
+    AudioDeviceEntry, AudioDeviceKind, AuthRevokedReason, CongestionLevel, DesktopAudioSourceEntry,
+    DesktopAudioSourceKind, Permission, PresenceStatus, ScopeRef, ServerSnapshot, SnowflakeId,
 };
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_member_mute_dialog, open_rename_member_dialog,
@@ -765,7 +765,7 @@ pub fn render_member_context_menu(
     let act_text = presence
         .activity
         .as_ref()
-        .map(|a| format!("{} · {}", a.activity_type, a.name));
+        .map(|a| format!("{} · {}", localized_activity_type(&a.activity_type), a.name));
 
     let voice_channel = snap.user_voice_channel(uid);
     let local_voice_ch = snap.local_voice_channel_id();
@@ -1213,6 +1213,59 @@ pub fn setting_dropdown_button(
                 ))
             })
         })
+}
+
+/// Returns the localized display label for an enumerated audio input or output device.
+pub fn audio_device_label(device: &AudioDeviceEntry) -> SharedString {
+    match device.kind {
+        AudioDeviceKind::SystemDefaultInput => t!("app.voice.device_default_mic").into(),
+        AudioDeviceKind::SystemDefaultOutput => t!("app.voice.device_default_speakers").into(),
+        AudioDeviceKind::Hardware => device.raw_name.clone().into(),
+    }
+}
+
+/// Returns the localized display label for a selectable desktop audio capture source.
+pub fn desktop_source_label(source: &DesktopAudioSourceEntry) -> SharedString {
+    match source.kind {
+        DesktopAudioSourceKind::SystemLoopback => t!("app.voice.system_audio").into(),
+        DesktopAudioSourceKind::GameWindow => t!("app.voice.source_game_audio").into(),
+        DesktopAudioSourceKind::Browser => t!("app.voice.source_browser_audio").into(),
+        DesktopAudioSourceKind::MusicPlayer => t!("app.voice.source_music_player").into(),
+        DesktopAudioSourceKind::ApplicationWindow => source.raw_name.clone().into(),
+    }
+}
+
+/// Returns the semantic Lucide icon for a [`DesktopAudioSourceKind`].
+pub fn desktop_source_icon(kind: DesktopAudioSourceKind) -> IconName {
+    match kind {
+        DesktopAudioSourceKind::SystemLoopback => IconName::Volume2,
+        DesktopAudioSourceKind::GameWindow => IconName::Gamepad2,
+        DesktopAudioSourceKind::Browser => IconName::Globe,
+        DesktopAudioSourceKind::MusicPlayer => IconName::Music,
+        DesktopAudioSourceKind::ApplicationWindow => IconName::AppWindow,
+    }
+}
+
+/// Localizes standard client-detected presence activity verbs while preserving custom types verbatim.
+pub fn localized_activity_type(raw: &str) -> SharedString {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "playing" => t!("app.presence.activity_playing").into(),
+        "streaming" => t!("app.presence.activity_streaming").into(),
+        "listening" => t!("app.presence.activity_listening").into(),
+        "watching" => t!("app.presence.activity_watching").into(),
+        _ => raw.to_string().into(),
+    }
+}
+
+/// Localizes known server capability tokens advertised by `GET /api/v0/metadata`.
+pub fn localized_feature_name(raw: &str) -> SharedString {
+    match raw {
+        "voice" => t!("app.server_settings.overview.feature_voice").into(),
+        "temporary_channels" => {
+            t!("app.server_settings.overview.feature_temporary_channels").into()
+        }
+        _ => raw.to_string().into(),
+    }
 }
 
 /// Returns up to 2 uppercase monogram letters for a server display name.

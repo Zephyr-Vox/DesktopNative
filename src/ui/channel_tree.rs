@@ -11,7 +11,8 @@ use crate::model::{
 };
 use crate::ui::common::{
     IconLabel, avatar_with_status, context_menu_button, context_menu_button_loading,
-    presence_color, presence_label, secondary_tag, status_dot, warning_tag,
+    localized_activity_type, presence_color, presence_label, secondary_tag, status_dot,
+    warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
@@ -598,7 +599,13 @@ fn render_self_user_bar(
     let subtitle = self_presence
         .activity
         .as_ref()
-        .map(|act| format!("{} {}", act.activity_type, act.name))
+        .map(|act| {
+            format!(
+                "{} {}",
+                localized_activity_type(&act.activity_type),
+                act.name
+            )
+        })
         .unwrap_or_else(|| presence_label(self_presence.status).to_string());
     let is_private_activity = self_presence
         .activity

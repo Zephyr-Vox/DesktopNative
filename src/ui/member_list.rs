@@ -2,7 +2,7 @@
 
 use crate::app::{AppStore, MemberContextMenu, with_store};
 use crate::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
-use crate::ui::common::{IconLabel, avatar_with_status};
+use crate::ui::common::{IconLabel, avatar_with_status, localized_activity_type};
 use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -101,7 +101,7 @@ fn render_member_section(
             let act_text = presence
                 .activity
                 .as_ref()
-                .map(|a| format!("{} · {}", a.activity_type, a.name));
+                .map(|a| format!("{} · {}", localized_activity_type(&a.activity_type), a.name));
             let nick = user.nickname.clone();
             let status = presence.status;
             let voice_ch_name = voice_channel.map(|ch| ch.name.clone());

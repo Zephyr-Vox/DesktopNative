@@ -21,6 +21,8 @@ app:
       protocol_version: "协议版本"
       voice_endpoint: "语音端点（UDP）"
       features: "已启用特性"
+      feature_voice: "语音通话"
+      feature_temporary_channels: "临时频道"
       transport_security: "传输加密"
     channels:
       groups_column: "分组"
@@ -45,6 +47,7 @@ app:
       group_not_empty: "删除分组前，请先移出或删除其下的全部频道"
       acl_add_user: "授权成员"
       acl_add_role: "授权角色"
+      acl_role_prefix: "角色"
       acl_grant_parent: "同时授予所属私密分组的访问权限"
       acl_empty: "暂无访问规则，可在上方为成员或角色授予访问权限"
     members:

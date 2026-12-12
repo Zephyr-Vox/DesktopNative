@@ -124,6 +124,10 @@ pub struct AppStore {
     theme_mode: ThemeMode,
     locale: AppLocale,
     local_audio: LocalAudioSettings,
+    input_devices: Vec<AudioDeviceEntry>,
+    output_devices: Vec<AudioDeviceEntry>,
+    desktop_audio_sources: Vec<DesktopAudioSourceEntry>,
+    running_audio_windows: Vec<DesktopAudioSourceEntry>,
     sound: SoundEngine,
     user_audio: BTreeMap<SnowflakeId, LocalUserAudio>,
     server_activity_privacy: BTreeMap<String, ActivityPrivacy>,
@@ -182,6 +186,10 @@ impl AppStore {
             theme_mode: ThemeMode::Dark,
             locale: initial_locale,
             local_audio: LocalAudioSettings::default(),
+            input_devices: AudioDeviceEntry::default_input_devices(),
+            output_devices: AudioDeviceEntry::default_output_devices(),
+            desktop_audio_sources: DesktopAudioSourceEntry::default_primary_sources(),
+            running_audio_windows: DesktopAudioSourceEntry::default_running_windows(),
             sound: SoundEngine::new(),
             user_audio: BTreeMap::new(),
             server_activity_privacy: BTreeMap::new(),
@@ -572,6 +580,79 @@ impl AppStore {
     /// Returns client-local audio settings.
     pub fn local_audio(&self) -> &LocalAudioSettings {
         &self.local_audio
+    }
+
+    /// Returns the dynamic list of client-local microphone input endpoints.
+    pub fn input_devices(&self) -> &[AudioDeviceEntry] {
+        &self.input_devices
+    }
+
+    /// Returns the dynamic list of client-local speaker/headphone output endpoints.
+    pub fn output_devices(&self) -> &[AudioDeviceEntry] {
+        &self.output_devices
+    }
+
+    /// Returns the dynamic list of primary desktop audio capture sources.
+    pub fn desktop_audio_sources(&self) -> &[DesktopAudioSourceEntry] {
+        &self.desktop_audio_sources
+    }
+
+    /// Returns the dynamic list of running OS application windows eligible for process loopback.
+    pub fn running_audio_windows(&self) -> &[DesktopAudioSourceEntry] {
+        &self.running_audio_windows
+    }
+
+    /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
+    /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
+    #[allow(dead_code)]
+    pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        self.input_devices = devices;
+        if !self
+            .input_devices
+            .iter()
+            .any(|dev| dev.id == self.local_audio.input_device)
+        {
+            self.local_audio.input_device = SYSTEM_DEFAULT_DEVICE_ID.to_string();
+        }
+        cx.notify();
+    }
+
+    /// Replaces the enumerated output device list (for AudioKit hot-plug updates) and falls back
+    /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
+    #[allow(dead_code)]
+    pub fn set_output_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        self.output_devices = devices;
+        if !self
+            .output_devices
+            .iter()
+            .any(|dev| dev.id == self.local_audio.output_device)
+        {
+            self.local_audio.output_device = SYSTEM_DEFAULT_DEVICE_ID.to_string();
+        }
+        cx.notify();
+    }
+
+    /// Replaces the enumerated running-window loopback targets (for Desktop OS Adapter updates)
+    /// and stops sharing if the actively captured window exited.
+    #[allow(dead_code)]
+    pub fn set_running_audio_windows(
+        &mut self,
+        windows: Vec<DesktopAudioSourceEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.running_audio_windows = windows;
+        if let Some(active_id) = self.local_audio.desktop_source.as_deref() {
+            let still_present = self
+                .desktop_audio_sources
+                .iter()
+                .chain(self.running_audio_windows.iter())
+                .any(|src| src.id == active_id);
+            if !still_present {
+                self.local_audio.desktop_source = None;
+                self.local_audio.local_desktop_audio_sharing = false;
+            }
+        }
+        cx.notify();
     }
 
     /// Returns client-local per-user voice mix controls for `user_id`.
