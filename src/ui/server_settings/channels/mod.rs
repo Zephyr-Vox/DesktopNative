@@ -6,7 +6,6 @@ mod dialogs;
 mod editor;
 
 use crate::app::{PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{IconLabel, labeled_button};
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::select_items::{
@@ -15,6 +14,7 @@ use crate::ui::select_items::{
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::{HEADER_HEIGHT, group_label};
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, TITLE_BAR_HEIGHT,

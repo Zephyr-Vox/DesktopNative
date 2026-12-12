@@ -1,9 +1,8 @@
 //! Cursor-anchored right-click member context menu and per-peer local audio mix sliders.
 
 use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
-use crate::model::{Permission, ScopeRef, ServerSnapshot, SnowflakeId};
 use crate::ui::components::{
-    avatar_with_status, context_menu_button, context_menu_button_loading, localized_activity_type,
+    avatar_with_status, context_menu_button, context_menu_button_loading, format_activity_text,
     presence_label, volume_slider_header,
 };
 use crate::ui::dialogs::{
@@ -11,6 +10,7 @@ use crate::ui::dialogs::{
     open_rename_member_dialog,
 };
 use crate::ui::tokens::POPOVER_WIDTH;
+use client_core::model::{Permission, ScopeRef, ServerSnapshot, SnowflakeId};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
@@ -214,7 +214,7 @@ pub fn render_member_context_menu(
     let act_text = presence
         .activity
         .as_ref()
-        .map(|a| format!("{} · {}", localized_activity_type(&a.activity_type), a.name));
+        .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
 
     let voice_channel = snap.user_voice_channel(uid);
     let local_voice_ch = snap.local_voice_channel_id();

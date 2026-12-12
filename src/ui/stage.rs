@@ -5,7 +5,6 @@ use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, MemberContextMenu, PendingOp,
     with_store,
 };
-use crate::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
 use crate::ui::components::{
     IconLabel, accent_tag, avatar_with_status, labeled_button_loading, secondary_tag,
     signal_status_button,
@@ -19,6 +18,7 @@ use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
     render_desktop_audio_flyout, render_mic_flyout, render_signal_flyout, render_speaker_flyout,
 };
+use client_core::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,

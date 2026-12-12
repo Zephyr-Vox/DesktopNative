@@ -41,6 +41,7 @@ app:
     register_submit: "注册并登录"
     registration_open: "开放注册"
     registration_invite: "需邀请码注册"
+    registration_closed: "已关闭注册"
     banned_notice: "此账号已被该服务器封禁"
   auth_revoked:
     title: "会话已结束"

@@ -6,7 +6,6 @@
 
 use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
-use crate::model::ActivityPrivacy;
 use crate::ui::components::{
     labeled_button, labeled_button_loading, secondary_tag, setting_dropdown_button, user_avatar,
 };
@@ -14,6 +13,7 @@ use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
 };
+use client_core::model::ActivityPrivacy;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Size,
@@ -182,7 +182,6 @@ impl AccountSettingsView {
                                     return div().into_any_element();
                                 };
                                 let has_avatar = snap.self_state.avatar.is_some();
-                                let uid = snap.self_state.id;
                                 let uploading = store_ref.is_pending(&PendingOp::UploadSelfAvatar);
                                 let deleting = store_ref.is_pending(&PendingOp::DeleteSelfAvatar);
                                 let upload_progress = store_ref.avatar_upload_progress();
@@ -217,10 +216,8 @@ impl AccountSettingsView {
                                                         let store = store.clone();
                                                         move |_, window, cx| {
                                                             with_store(&store, cx, |s, cx| {
-                                                                s.set_self_avatar(
-                                                                    Some(format!("{uid}.jpg")),
-                                                                    window,
-                                                                    cx,
+                                                                s.pick_and_upload_self_avatar(
+                                                                    window, cx,
                                                                 );
                                                             });
                                                         }

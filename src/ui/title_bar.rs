@@ -1,9 +1,9 @@
 //! Custom cross-platform desktop window title bar built on `gpui-kit`'s native `TitleBar`.
 
 use crate::app::{ActiveOverlay, AppStore, with_store};
-use crate::model::ServerConnectionState;
 use crate::ui::components::IconLabel;
 use crate::ui::dialogs::handle_window_close_request;
+use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, TitleBar,

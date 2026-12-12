@@ -3,7 +3,6 @@
 mod panels;
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{IconLabel, labeled_button, secondary_tag};
 use crate::ui::dialogs::{
     dialog_field, dialog_form, open_confirm_dialog, standard_dialog, standard_dialog_footer_loading,
@@ -14,6 +13,7 @@ use crate::ui::select_items::{
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::tabular_numerals;
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,

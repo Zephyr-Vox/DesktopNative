@@ -1,7 +1,6 @@
 //! Scoped role bindings, permission configuration matrix, and owner transfer sub-tabs.
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{
     accent_tag, labeled_button_loading, render_list_skeleton, secondary_tag, setting_select_row,
     warning_tag,
@@ -10,6 +9,7 @@ use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::rbac::format_scope;
 use crate::ui::tokens::setting_item_row;
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,

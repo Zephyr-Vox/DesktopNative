@@ -1,9 +1,9 @@
 //! Right 232px collapsible member and presence directory.
 
 use crate::app::{AppStore, MemberContextMenu, with_store};
-use crate::model::{ActivityPrivacy, Channel, ServerSnapshot, SnowflakeId, UserSummary};
-use crate::ui::components::{IconLabel, avatar_with_status, localized_activity_type};
+use crate::ui::components::{IconLabel, avatar_with_status, format_activity_text};
 use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
+use client_core::model::{ActivityPrivacy, Channel, ServerSnapshot, SnowflakeId, UserSummary};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
@@ -106,7 +106,7 @@ fn render_member_section(
             let act_text = presence
                 .activity
                 .as_ref()
-                .map(|a| format!("{} · {}", localized_activity_type(&a.activity_type), a.name));
+                .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
             let status = presence.status;
             let voice_ch_name = voice_channel.map(|ch| ch.name.clone());

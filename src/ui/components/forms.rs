@@ -1,9 +1,9 @@
 //! Reusable form rows, searchable selects, segmented visibility pickers, ServerCard previews,
 //! and popover volume slider headers shared across settings overlays, dialogs, and onboarding.
 
-use crate::model::{ServerCard, ServerCardError, Visibility};
 use crate::ui::components::badges::{secondary_tag, success_tag, warning_tag};
 use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
+use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _,
     alert::Alert,

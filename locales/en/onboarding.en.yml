@@ -41,6 +41,7 @@ app:
     register_submit: "Create Account"
     registration_open: "Open Registration"
     registration_invite: "Invite Required"
+    registration_closed: "Registration Closed"
     banned_notice: "This account has been banned on this server."
   auth_revoked:
     title: "Signed Out"

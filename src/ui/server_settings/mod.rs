@@ -8,7 +8,6 @@ pub mod rbac;
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
-use crate::model::{Permission, ServerProfile, ServerSnapshot};
 use crate::ui::components::{
     labeled_button, labeled_button_loading, localized_feature_name, secondary_tag, success_tag,
     warning_tag,
@@ -21,6 +20,7 @@ use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, compact_card,
     header_bar, meta_text, modal_heading, section_heading, tabular_numerals,
 };
+use client_core::model::{Permission, ServerProfile, ServerSnapshot};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,

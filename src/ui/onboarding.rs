@@ -2,13 +2,13 @@
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
-use crate::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
 use crate::ui::components::{
     IconLabel, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
 };
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
 };
+use client_core::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -340,8 +340,10 @@ impl OnboardingView {
                 (!v.is_empty()).then_some(v)
             };
             let fp = if self.manual_tls {
-                crate::model::server_card::normalize_fingerprint(&self.fp_input.read(cx).value())
-                    .ok()
+                client_core::model::server_card::normalize_fingerprint(
+                    &self.fp_input.read(cx).value(),
+                )
+                .ok()
             } else {
                 None
             };
@@ -525,6 +527,8 @@ impl OnboardingView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let invite_required = profile.auth_status.registration_mode == RegistrationMode::Invite;
+        let registration_closed = profile.auth_status.registration_mode == RegistrationMode::Closed;
+        let register_active = self.register_mode && !registration_closed;
         let busy = self.store.read(cx).is_pending(&PendingOp::AuthSubmit);
 
         modal_card(MODAL_WIDTH_SM, cx)
@@ -539,10 +543,10 @@ impl OnboardingView {
                             .truncate(),
                     )
                     .child(
-                        secondary_tag(if invite_required {
-                            t!("app.onboarding.registration_invite")
-                        } else {
-                            t!("app.onboarding.registration_open")
+                        secondary_tag(match profile.auth_status.registration_mode {
+                            RegistrationMode::Invite => t!("app.onboarding.registration_invite"),
+                            RegistrationMode::Open => t!("app.onboarding.registration_open"),
+                            RegistrationMode::Closed => t!("app.onboarding.registration_closed"),
                         })
                         .flex_shrink_0(),
                     ),
@@ -553,20 +557,22 @@ impl OnboardingView {
                     t!("app.onboarding.plaintext_warning").to_string(),
                 ))
             })
-            .child(
-                TabBar::new("auth-mode-tabs")
-                    .segmented()
-                    .selected_index(if self.register_mode { 1 } else { 0 })
-                    .on_click(cx.listener(move |this, idx, _, cx| {
-                        if busy {
-                            return;
-                        }
-                        this.register_mode = *idx == 1;
-                        cx.notify();
-                    }))
-                    .child(Tab::new().label(t!("app.onboarding.login_tab")))
-                    .child(Tab::new().label(t!("app.onboarding.register_tab"))),
-            )
+            .when(!registration_closed, |this| {
+                this.child(
+                    TabBar::new("auth-mode-tabs")
+                        .segmented()
+                        .selected_index(if register_active { 1 } else { 0 })
+                        .on_click(cx.listener(move |this, idx, _, cx| {
+                            if busy {
+                                return;
+                            }
+                            this.register_mode = *idx == 1;
+                            cx.notify();
+                        }))
+                        .child(Tab::new().label(t!("app.onboarding.login_tab")))
+                        .child(Tab::new().label(t!("app.onboarding.register_tab"))),
+                )
+            })
             .child(stacked_field(
                 t!("app.onboarding.username_label"),
                 Input::new(&self.username_input).disabled(busy),
@@ -577,7 +583,7 @@ impl OnboardingView {
                     .mask_toggle()
                     .disabled(busy),
             ))
-            .when(self.register_mode, |this| {
+            .when(register_active, |this| {
                 this.child(stacked_field(
                     t!("app.onboarding.nickname_label"),
                     Input::new(&self.nickname_input).disabled(busy),
@@ -594,16 +600,16 @@ impl OnboardingView {
                     .primary()
                     .w_full()
                     .loading(busy)
-                    .label(if self.register_mode {
+                    .label(if register_active {
                         t!("app.onboarding.register_submit")
                     } else {
                         t!("app.onboarding.sign_in")
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let username = this.username_input.read(cx).value();
                         let password = this.password_input.read(cx).value();
                         let store = this.store.clone();
-                        if this.register_mode {
+                        if register_active {
                             let nick = this.nickname_input.read(cx).value();
                             let invite = this.invite_input.read(cx).value();
                             let nick_opt = (!nick.trim().is_empty()).then_some(nick.as_ref());

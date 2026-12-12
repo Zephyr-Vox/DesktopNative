@@ -1,7 +1,7 @@
 //! Standardized icon-label buttons, menu rows, signal meters, and settings dropdown triggers.
 
-use crate::model::CongestionLevel;
 use crate::ui::tokens::tabular_numerals;
+use client_core::model::CongestionLevel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable, Size,

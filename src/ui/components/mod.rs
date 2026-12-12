@@ -24,7 +24,7 @@ pub use forms::{
     setting_select_row, stacked_field, visibility_toggle_group, volume_slider_header,
 };
 pub use labels::{
-    audio_device_label, desktop_source_icon, desktop_source_label, localized_activity_type,
-    localized_feature_name,
+    audio_device_label, desktop_source_icon, desktop_source_label, format_activity_text,
+    localized_activity_type, localized_feature_name,
 };
 pub use skeletons::{render_list_skeleton, render_workspace_skeleton};

@@ -1,10 +1,10 @@
-//! UI Shell ViewModel (`AppStore`) bridging asynchronous [`crate::runtime::RuntimeHandle`]
-//! commands and [`crate::runtime::RuntimeEvent`] streams to GPUI views.
+//! UI Shell ViewModel (`AppStore`) bridging asynchronous [`client_core::runtime::RuntimeHandle`]
+//! commands and [`client_core::runtime::RuntimeEvent`] streams to GPUI views.
 //!
 //! `AppStore` owns only presentation/ViewModel state (selected workspace/channel, active
 //! overlays, context menus, flyouts, in-flight operation spinners, cached admin views, and
 //! client-local preferences). All network I/O, simulation timers, and high-frequency telemetry
-//! live behind [`crate::runtime`] and [`VoiceTelemetryStore`].
+//! live behind [`client_core::runtime`] and [`VoiceTelemetryStore`].
 
 pub mod admin;
 pub mod auth;
@@ -18,9 +18,9 @@ pub use telemetry::VoiceTelemetryStore;
 
 use crate::audio::{SoundCue, SoundEngine};
 use crate::i18n::AppLocale;
-use crate::model::*;
 use crate::platform::{DesktopWindowHost, TraySupport};
-use crate::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle, TrayRuntimeAction};
+use client_core::model::*;
+use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle, TrayRuntimeAction};
 use gpui_kit::component::{ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{App, AppContext as _, Context, Entity, Pixels, Point, SharedString, Task, Window};
 use rust_i18n::t;
@@ -777,23 +777,40 @@ impl AppStore {
 
 /// Maps a domain [`AppError`] to its localized user-facing message.
 pub fn error_message(err: &AppError) -> SharedString {
-    let key = match err {
-        AppError::InvalidInput => "app.error.invalid_input",
-        AppError::Forbidden => "app.error.forbidden",
-        AppError::NotFound => "app.error.not_found",
-        AppError::PreconditionFailed => "app.banner.precondition_failed",
-        AppError::Conflict => "app.error.conflict",
-        AppError::ChannelFull => "app.channel.channel_full",
-        AppError::GroupNotEmpty => "app.server_settings.channels.group_not_empty",
-        AppError::ProtectedTarget => "app.error.protected_target",
-        AppError::RoleInUse => "app.error.role_in_use",
-        AppError::PrivateParentRequired => "app.error.private_parent_required",
-        AppError::InvalidCredentials => "app.error.invalid_credentials",
-        AppError::InvalidCode => "app.error.invalid_code",
-        AppError::OwnerAlreadyExists => "app.error.owner_already_exists",
-        AppError::Banned => "app.onboarding.banned_notice",
-    };
-    t!(key).into()
+    match err {
+        AppError::InvalidInput => t!("app.error.invalid_input").into(),
+        AppError::Forbidden => t!("app.error.forbidden").into(),
+        AppError::NotFound => t!("app.error.not_found").into(),
+        AppError::PreconditionFailed => t!("app.banner.precondition_failed").into(),
+        AppError::Conflict => t!("app.error.conflict").into(),
+        AppError::ChannelFull => t!("app.channel.channel_full").into(),
+        AppError::GroupNotEmpty => t!("app.server_settings.channels.group_not_empty").into(),
+        AppError::ProtectedTarget => t!("app.error.protected_target").into(),
+        AppError::RoleInUse => t!("app.error.role_in_use").into(),
+        AppError::PrivateParentRequired => t!("app.error.private_parent_required").into(),
+        AppError::InvalidCredentials => t!("app.error.invalid_credentials").into(),
+        AppError::InvalidCode => t!("app.error.invalid_code").into(),
+        AppError::OwnerAlreadyExists => t!("app.error.owner_already_exists").into(),
+        AppError::Banned => t!("app.onboarding.banned_notice").into(),
+        AppError::RegistrationDisabled => t!("app.error.registration_disabled").into(),
+        AppError::AvatarTooLarge => t!("app.error.avatar_too_large").into(),
+        AppError::RateLimited => t!("app.error.rate_limited").into(),
+        AppError::NotConnected => t!("app.error.not_connected").into(),
+        AppError::Network(detail) => {
+            if detail.trim().is_empty() {
+                t!("app.error.network").into()
+            } else {
+                format!("{}: {detail}", t!("app.error.network")).into()
+            }
+        }
+        AppError::Internal(detail) => {
+            if detail.trim().is_empty() {
+                t!("app.error.internal").into()
+            } else {
+                format!("{}: {detail}", t!("app.error.internal")).into()
+            }
+        }
+    }
 }
 
 /// Convenience helper for updating an [`Entity<AppStore>`] from UI callbacks.

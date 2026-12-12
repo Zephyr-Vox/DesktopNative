@@ -2,11 +2,11 @@
 
 use crate::app::{AppStore, PendingOp};
 use crate::audio::SoundCue;
-use crate::model::{
+use client_core::model::{
     AudioDeviceEntry, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
     SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
 };
-use crate::runtime::LocalAudioCommand;
+use client_core::runtime::LocalAudioCommand;
 use gpui_kit::{Context, Window};
 
 impl AppStore {

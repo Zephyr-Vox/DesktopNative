@@ -5,17 +5,16 @@ use crate::app::{
     AccountSettingsTab, ActiveOverlay, AppStore, MemberContextMenu, PendingOp, ServerSettingsTab,
     with_store,
 };
-use crate::model::{
-    ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
-    ServerProfile, ServerSnapshot, SnowflakeId, UserSummary, Visibility, VoiceMembership,
-};
 use crate::ui::components::{
     IconLabel, avatar_with_status, context_menu_button, context_menu_button_loading,
-    localized_activity_type, presence_color, presence_label, secondary_tag, status_dot,
-    warning_tag,
+    format_activity_text, presence_color, presence_label, secondary_tag, status_dot, warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
+};
+use client_core::model::{
+    ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
+    ServerProfile, ServerSnapshot, SnowflakeId, UserSummary, Visibility, VoiceMembership,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -538,7 +537,7 @@ fn render_channel_block(
 
 /// Renders the `voice.stats` telemetry diagnostic card for the floating voice bar popover.
 pub fn render_voice_stats_card(
-    stats: &crate::model::VoiceStats,
+    stats: &client_core::model::VoiceStats,
     encrypted: bool,
     cx: &App,
 ) -> gpui_kit::AnyElement {
@@ -615,13 +614,7 @@ fn render_self_user_bar(
     let subtitle = self_presence
         .activity
         .as_ref()
-        .map(|act| {
-            format!(
-                "{} {}",
-                localized_activity_type(&act.activity_type),
-                act.name
-            )
-        })
+        .map(|act| format_activity_text(&act.activity_type, &act.name, " "))
         .unwrap_or_else(|| presence_label(self_presence.status).to_string());
     let is_private_activity = self_presence
         .activity

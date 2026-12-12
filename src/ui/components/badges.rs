@@ -1,6 +1,6 @@
 //! High-contrast semantic status tags, presence color/label helpers, and auth revocation copy.
 
-use crate::model::{AuthRevokedReason, PresenceStatus};
+use client_core::model::{AuthRevokedReason, PresenceStatus};
 use gpui_kit::component::{ActiveTheme as _, ColorName, tag::Tag};
 use gpui_kit::{
     App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div,

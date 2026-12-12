@@ -1,13 +1,13 @@
 //! Modal dialog openers and stateful form bodies for creating channel groups and channels.
 
 use crate::app::{AppStore, PendingOp};
-use crate::model::*;
 use crate::ui::components::visibility_toggle_group;
 use crate::ui::dialogs::{
     dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::ManagedTarget;
+use client_core::model::*;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
     button::ButtonVariant,

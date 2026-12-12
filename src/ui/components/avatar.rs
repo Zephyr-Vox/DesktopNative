@@ -1,7 +1,7 @@
 //! Circular monogram avatars, speaking/presence badges, and server rail monograms.
 
-use crate::model::PresenceStatus;
 use crate::ui::components::badges::presence_color;
+use client_core::model::PresenceStatus;
 use gpui_kit::component::{ActiveTheme as _, Size, theme::oklch};
 use gpui_kit::{
     App, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div,

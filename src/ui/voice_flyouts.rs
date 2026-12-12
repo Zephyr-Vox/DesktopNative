@@ -3,12 +3,12 @@
 //! window submenu, and live `voice.stats` telemetry preview).
 
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
-use crate::model::{LocalInputMode, VoiceStats};
 use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
     IconLabel, audio_device_label, desktop_source_icon, desktop_source_label, volume_slider_header,
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
+use client_core::model::{LocalInputMode, VoiceStats};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,

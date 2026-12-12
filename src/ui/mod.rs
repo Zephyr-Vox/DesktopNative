@@ -3,6 +3,7 @@
 pub mod account_settings;
 pub mod channel_tree;
 pub mod components;
+#[cfg(feature = "mock-runtime")]
 pub mod debug_panel;
 pub mod dialogs;
 pub mod member_list;
@@ -20,10 +21,10 @@ pub mod voice_flyouts;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::fonts::app_root_font;
 use crate::i18n::AppLocale;
-use crate::model::{AuthRevokedReason, ServerConnectionState};
 use crate::ui::account_settings::AccountSettingsView;
 use crate::ui::channel_tree::render_channel_sidebar;
 use crate::ui::components::{IconLabel, auth_revoked_message, render_workspace_skeleton};
+#[cfg(feature = "mock-runtime")]
 use crate::ui::debug_panel::render_debug_panel;
 use crate::ui::member_list::render_member_directory;
 use crate::ui::member_menu::render_member_context_menu;
@@ -34,6 +35,7 @@ use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::stage::render_main_stage;
 use crate::ui::title_bar::render_title_bar;
 use crate::ui::tokens::{MODAL_WIDTH_SM, modal_card};
+use client_core::model::{AuthRevokedReason, ServerConnectionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -50,12 +52,17 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
+#[cfg(feature = "mock-runtime")]
 actions!(zephyr_ui, [CloseOverlay, ToggleDebugPanel]);
 
-/// Registers global UI keybindings (`Escape` and `F12`) on the GPUI application.
+#[cfg(not(feature = "mock-runtime"))]
+actions!(zephyr_ui, [CloseOverlay]);
+
+/// Registers global UI keybindings (`Escape`, plus `F12` when `mock-runtime` is enabled) on the GPUI application.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("escape", CloseOverlay, None),
+        #[cfg(feature = "mock-runtime")]
         KeyBinding::new("f12", ToggleDebugPanel, None),
     ]);
 }
@@ -188,6 +195,7 @@ impl Render for RootView {
         let active_profile = store_ref.active_server().cloned();
         let snapshot = store_ref.snapshot().cloned();
         let right_open = store_ref.right_sidebar_open();
+        #[cfg(feature = "mock-runtime")]
         let debug_open = store_ref.debug_panel_open();
         let show_workspace_skeleton = store_ref.show_workspace_skeleton();
 
@@ -227,15 +235,27 @@ impl Render for RootView {
                 } else if current != ActiveOverlay::None {
                     let store = this.store.clone();
                     with_store(&store, cx, |s, cx| s.set_overlay(ActiveOverlay::None, cx));
-                } else if this.store.read(cx).debug_panel_open() {
-                    let store = this.store.clone();
-                    with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
+                } else {
+                    #[cfg(feature = "mock-runtime")]
+                    if this.store.read(cx).debug_panel_open() {
+                        let store = this.store.clone();
+                        with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
+                    }
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleDebugPanel, _, cx| {
-                let store = this.store.clone();
-                with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
-            }))
+            .map(|el| {
+                #[cfg(feature = "mock-runtime")]
+                {
+                    el.on_action(cx.listener(|this, _: &ToggleDebugPanel, _, cx| {
+                        let store = this.store.clone();
+                        with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
+                    }))
+                }
+                #[cfg(not(feature = "mock-runtime"))]
+                {
+                    el
+                }
+            })
             .child(render_title_bar(&self.store, cx))
             .when(show_plaintext_banner, |col| {
                 col.child(
@@ -339,8 +359,17 @@ impl Render for RootView {
                                 .into_any_element()
                         }
                     })
-                    .when(debug_open, |row| {
-                        row.child(render_debug_panel(&self.store, cx))
+                    .map(|row| {
+                        #[cfg(feature = "mock-runtime")]
+                        {
+                            row.when(debug_open, |row| {
+                                row.child(render_debug_panel(&self.store, cx))
+                            })
+                        }
+                        #[cfg(not(feature = "mock-runtime"))]
+                        {
+                            row
+                        }
                     }),
             )
             .when_some(

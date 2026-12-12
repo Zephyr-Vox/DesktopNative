@@ -1,7 +1,7 @@
 //! Localized display labels and semantic icons for audio devices, capture sources,
 //! client-detected activities, and server metadata capabilities.
 
-use crate::model::{
+use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
 };
 use gpui_kit::SharedString;
@@ -47,6 +47,17 @@ pub fn localized_activity_type(raw: &str) -> SharedString {
         "listening" => t!("app.presence.activity_listening").into(),
         "watching" => t!("app.presence.activity_watching").into(),
         _ => raw.to_string().into(),
+    }
+}
+
+/// Formats an optional `activity_type` + `name` pair cleanly, omitting `separator` when the wire
+/// protocol only supplies an activity name (such as Protocol v1 `PresenceActivity`).
+pub fn format_activity_text(activity_type: &str, name: &str, separator: &str) -> String {
+    let trimmed_type = activity_type.trim();
+    if trimmed_type.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{}{separator}{name}", localized_activity_type(trimmed_type))
     }
 }
 

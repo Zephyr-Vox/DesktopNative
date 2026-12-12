@@ -4,7 +4,7 @@
 //! free of ad-hoc `is_loading: bool` flags, eliminates synchronous backend reads inside `render()`,
 //! and enforces entity-scoped concurrency locks aligned with `If-Match` ETag semantics.
 
-use crate::model::{
+use client_core::model::{
     AccessEntry, AsyncResource, Invite, Mute, MuteKind, PermissionConfigView, RoleBinding,
     ScopeRef, ServerMetrics, SnowflakeId, UserDetail,
 };

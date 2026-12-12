@@ -1,10 +1,12 @@
 //! Server profile lifecycle, onboarding/auth, presence, and self-account actions on [`AppStore`].
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp};
-use crate::model::{ActivityPrivacy, PresenceStatus, ServerCard, UserActivity};
-use crate::runtime::LocalAudioCommand;
+use client_core::model::{
+    ActivityPrivacy, AppError, AvatarUploadInput, PresenceStatus, ServerCard, UserActivity,
+};
+use client_core::runtime::LocalAudioCommand;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, PathPromptOptions, Window};
 use rust_i18n::t;
 
 impl AppStore {
@@ -331,11 +333,40 @@ impl AppStore {
         );
     }
 
+    /// Opens the OS file picker to select an image file and uploads it as the user's avatar.
+    pub fn pick_and_upload_self_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending(&PendingOp::UploadSelfAvatar)
+            || self.is_pending(&PendingOp::DeleteSelfAvatar)
+        {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("app.personal_settings.upload_avatar").into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let read_result = load_avatar_upload_input(&path);
+            let _ = weak.update_in(cx, |this, window, cx| match read_result {
+                Ok(input) => this.set_self_avatar(Some(input), window, cx),
+                Err(err) => this.handle_error(err, window, cx),
+            });
+        })
+        .detach();
+    }
+
     /// Uploads or removes the current user's avatar, relying on
-    /// [`crate::runtime::RuntimeEvent::AvatarUploadProgress`] for determinate progress updates.
+    /// [`client_core::runtime::RuntimeEvent::AvatarUploadProgress`] for determinate progress updates.
     pub fn set_self_avatar(
         &mut self,
-        avatar: Option<String>,
+        avatar: Option<AvatarUploadInput>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -389,5 +420,55 @@ impl AppStore {
                 this.admin_cache.clear();
             },
         );
+    }
+}
+
+/// Client-side upper bound on avatar file reads before uploading (`8 MiB`).
+const MAX_AVATAR_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
+
+// Reads an image selected from the OS file dialog and validates its MIME type and byte cap.
+fn load_avatar_upload_input(path: &std::path::Path) -> Result<AvatarUploadInput, AppError> {
+    let data = std::fs::read(path).map_err(|err| AppError::Internal(err.to_string()))?;
+    if data.is_empty() {
+        return Err(AppError::InvalidInput);
+    }
+    if data.len() > MAX_AVATAR_UPLOAD_BYTES {
+        return Err(AppError::AvatarTooLarge);
+    }
+    let content_type = detect_avatar_content_type(path, &data).ok_or(AppError::InvalidInput)?;
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && !n.contains('"') && !n.contains(['\r', '\n']))
+        .unwrap_or("avatar.png")
+        .to_owned();
+    Ok(AvatarUploadInput {
+        filename,
+        content_type: content_type.to_owned(),
+        data,
+    })
+}
+
+// Detects image MIME type from file header magic bytes with extension fallback.
+fn detect_avatar_content_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("webp") => Some("image/webp"),
+        _ => None,
     }
 }

@@ -1,7 +1,6 @@
 //! Members management table and Invites management panels inside Server Settings.
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{
     accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
     secondary_tag, setting_divided_row, setting_select_row, user_avatar,
@@ -10,6 +9,7 @@ use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::{modal_heading, tabular_numerals};
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,

@@ -1,10 +1,10 @@
 //! Reusable searchable [`Select`] option types and list builders for scopes, members, roles,
 //! and channel groups across Server Settings and modal dialogs.
 
-use crate::model::{
+use crate::ui::components::IconLabel;
+use client_core::model::{
     ChannelMode, Role, ScopeRef, ServerSnapshot, SnowflakeId, UserDetail, UserSummary,
 };
-use crate::ui::components::IconLabel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::select::{SearchableVec, SelectGroup, SelectItem};

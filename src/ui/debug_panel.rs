@@ -3,10 +3,10 @@
 
 use crate::app::{AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::model::{AuthRevokedReason, MockPersona};
 use crate::ui::components::{IconLabel, labeled_button};
 use crate::ui::dialogs::open_close_confirm_dialog;
 use crate::ui::tokens::{DEBUG_PANEL_WIDTH, HEADER_HEIGHT};
+use client_core::model::{AuthRevokedReason, MockPersona};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
@@ -449,7 +449,7 @@ fn debug_switch(
     label: gpui_kit::SharedString,
     checked: bool,
     store: &Entity<AppStore>,
-    action: fn(&dyn crate::runtime::DebugRuntime, &str),
+    action: fn(&dyn client_core::runtime::DebugRuntime, &str),
 ) -> impl IntoElement {
     let store = store.clone();
     h_flex()

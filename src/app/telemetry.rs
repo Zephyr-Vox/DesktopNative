@@ -4,8 +4,8 @@
 //! settings and onboarding overlays to ignore 30Hz voice telemetry ticks completely while the
 //! live workspace stays responsive.
 
-use crate::model::{SnowflakeId, VoiceStats};
-use crate::runtime::VoiceTelemetry;
+use client_core::model::{SnowflakeId, VoiceStats};
+use client_core::runtime::VoiceTelemetry;
 use gpui_kit::Context;
 
 /// GPUI entity storing the latest voice diagnostic and speaking-activity telemetry projection.

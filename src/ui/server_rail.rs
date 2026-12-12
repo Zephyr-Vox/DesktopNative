@@ -3,12 +3,12 @@
 use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
 };
-use crate::model::ServerConnectionState;
 use crate::ui::components::{
     context_menu_button, context_menu_button_loading, secondary_tag, server_monogram, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH};
+use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, StyledExt as _, ThemeMode, ThemeStyled as _,
@@ -32,7 +32,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
     let state = store.read(cx);
     let servers = state.servers().to_vec();
     let active_id = state.active_server_id().to_string();
+    #[cfg(feature = "mock-runtime")]
     let debug_open = state.debug_panel_open();
+    #[cfg(feature = "mock-runtime")]
     let has_debug = state.has_debug_controls();
     let theme_mode = state.theme_mode();
 
@@ -194,27 +196,38 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                 .pt_1()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .when(has_debug, |this| {
-                    this.child(
-                        Button::new("rail-debug-panel")
-                            .map(|btn| {
-                                if debug_open {
-                                    btn.primary()
-                                } else {
-                                    btn.custom(rail_tool_variant)
-                                }
-                            })
-                            .size(RAIL_TILE_SIZE)
-                            .rounded_lg()
-                            .icon(Icon::new(IconName::Bug).size(px(18.)))
-                            .tooltip(t!("app.rail.debug_panel"))
-                            .on_click({
-                                let store = store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
-                                }
-                            }),
-                    )
+                .map(|this| {
+                    #[cfg(feature = "mock-runtime")]
+                    {
+                        this.when(has_debug, |this| {
+                            this.child(
+                                Button::new("rail-debug-panel")
+                                    .map(|btn| {
+                                        if debug_open {
+                                            btn.primary()
+                                        } else {
+                                            btn.custom(rail_tool_variant)
+                                        }
+                                    })
+                                    .size(RAIL_TILE_SIZE)
+                                    .rounded_lg()
+                                    .icon(Icon::new(IconName::Bug).size(px(18.)))
+                                    .tooltip(t!("app.rail.debug_panel"))
+                                    .on_click({
+                                        let store = store.clone();
+                                        move |_, _, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.toggle_debug_panel(cx)
+                                            });
+                                        }
+                                    }),
+                            )
+                        })
+                    }
+                    #[cfg(not(feature = "mock-runtime"))]
+                    {
+                        this
+                    }
                 })
                 .child(
                     Button::new("rail-theme-toggle")

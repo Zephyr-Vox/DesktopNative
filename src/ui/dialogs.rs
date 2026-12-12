@@ -2,14 +2,14 @@
 //! member-moderation modal openers (Rename, Assign Role, Server Mute).
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::{
-    CloseWindowAction, CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
-    server_card::normalize_fingerprint,
-};
 use crate::ui::components::{render_server_card_preview, searchable_select, stacked_field};
 use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
+use client_core::model::{
+    CloseWindowAction, CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
+    server_card::normalize_fingerprint,
+};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     alert::Alert,
@@ -797,7 +797,7 @@ fn apply_close_window_action(
 /// Handles a main-window close request from the OS window frame, keyboard shortcut, or title bar.
 ///
 /// Executes immediately when the user configured a non-prompting
-/// [`crate::model::CloseWindowBehavior`], or activates the window and opens
+/// [`client_core::model::CloseWindowBehavior`], or activates the window and opens
 /// [`open_close_confirm_dialog`] when set to `Ask`.
 pub fn handle_window_close_request(store: &Entity<AppStore>, window: &mut Window, cx: &mut App) {
     let resolved = store.read(cx).close_window_behavior().resolve_close();

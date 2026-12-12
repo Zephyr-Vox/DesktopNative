@@ -1,7 +1,6 @@
 //! Right-column inspector editors for channel groups, channels, and private ACL allowlists.
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{
     labeled_button_loading, render_list_skeleton, searchable_select, secondary_tag,
     setting_divided_row, setting_field_row, visibility_toggle_group, warning_tag,
@@ -9,6 +8,7 @@ use crate::ui::components::{
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
 use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Size,

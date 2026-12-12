@@ -1,13 +1,13 @@
 //! Administrative, RBAC, channel/group/ACL, moderation, metrics, and debug actions on [`AppStore`].
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp};
-use crate::model::{
+use client_core::model::{
     AccessEntry, AccessPrincipal, AppError, AsyncResource, Channel, ChannelGroup,
     CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput, Invite, Mute,
     MuteKind, Permission, PermissionConfigView, RoleBinding, ScopeRef, ServerMetrics,
     ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
 };
-use crate::runtime::DebugRuntime;
+use client_core::runtime::DebugRuntime;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Context, Window};
 use rust_i18n::t;

@@ -2,12 +2,12 @@
 
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::model::{CloseWindowBehavior, LocalAudioSettings, LocalInputMode};
 use crate::ui::components::{audio_device_label, labeled_button, setting_dropdown_button};
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
 };
+use client_core::model::{CloseWindowBehavior, LocalAudioSettings, LocalInputMode};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Size, ThemeMode,

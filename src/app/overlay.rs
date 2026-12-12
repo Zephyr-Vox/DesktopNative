@@ -4,7 +4,7 @@
 use crate::app::{ActiveOverlay, AppStore, CapsuleFlyout, MemberContextMenu, ServerContextMenu};
 use crate::fonts::apply_global_font;
 use crate::i18n::{AppLocale, set_app_locale};
-use crate::model::{CloseWindowAction, CloseWindowBehavior, Permission, SnowflakeId};
+use client_core::model::{CloseWindowAction, CloseWindowBehavior, Permission, SnowflakeId};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{App, ClipboardItem, Context, Window};
 use rust_i18n::t;

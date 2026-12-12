@@ -3,13 +3,13 @@
 //! the right-click member context menu dialog.
 
 use crate::app::{PendingOp, with_store};
-use crate::model::*;
 use crate::ui::components::{
     labeled_button_loading, render_list_skeleton, secondary_tag, setting_divided_row,
     setting_select_row, warning_tag,
 };
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
+use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, Size, StyledExt as _,
