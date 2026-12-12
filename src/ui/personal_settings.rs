@@ -2,7 +2,7 @@
 
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::model::{LocalAudioSettings, LocalInputMode};
+use crate::model::{CloseWindowBehavior, LocalAudioSettings, LocalInputMode};
 use crate::ui::common::{audio_device_label, labeled_button, setting_dropdown_button};
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
@@ -569,6 +569,25 @@ impl AppSettingsView {
             ),
         ];
 
+        let close_behavior_options = vec![
+            (
+                SharedString::from(CloseWindowBehavior::Ask.as_str()),
+                SharedString::from(t!("app.personal_settings.close_behavior_ask").to_string()),
+            ),
+            (
+                SharedString::from(CloseWindowBehavior::HideToTray.as_str()),
+                SharedString::from(t!("app.close_dialog.hide_to_tray").to_string()),
+            ),
+            (
+                SharedString::from(CloseWindowBehavior::Quit.as_str()),
+                SharedString::from(t!("app.close_dialog.quit_app").to_string()),
+            ),
+        ];
+        let close_behavior_title: SharedString =
+            t!("app.personal_settings.close_behavior_label").into();
+        let close_behavior_desc: SharedString =
+            t!("app.personal_settings.close_behavior_desc").into();
+
         SettingPage::new(t!("app.personal_settings.tab_appearance").to_string())
             .icon(IconName::Languages)
             .default_open(true)
@@ -624,6 +643,63 @@ impl AppSettingsView {
                             ),
                         )
                         .id("appearance-language"),
+                    ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.personal_settings.group_window").to_string())
+                    .item(
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = close_behavior_title.clone();
+                            let desc = close_behavior_desc.clone();
+                            move |options, _, cx| {
+                                let current: SharedString =
+                                    store.read(cx).close_window_behavior().as_str().into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "window-close-behavior-btn",
+                                        title.clone(),
+                                        close_behavior_options.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            let behavior =
+                                                CloseWindowBehavior::from_str_key(val.as_ref());
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_close_window_behavior(behavior, cx);
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).close_window_behavior()
+                                        != CloseWindowBehavior::default()
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_close_window_behavior(
+                                            CloseWindowBehavior::default(),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("window-close-behavior"),
                     ),
             )
             .group(

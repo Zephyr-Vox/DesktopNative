@@ -3,7 +3,7 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::model::{
-    CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
+    CloseWindowAction, CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
     server_card::normalize_fingerprint,
 };
 use crate::ui::common::{secondary_tag, success_tag, warning_tag};
@@ -14,6 +14,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::{Dialog, DialogDescription, DialogFooter},
     h_flex,
     input::{Input, InputState},
@@ -25,8 +26,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Div, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -46,6 +48,7 @@ pub fn standard_dialog(
     description: Option<SharedString>,
     body: impl IntoElement,
 ) -> Dialog {
+    let has_description = description.is_some();
     dialog
         .w(STANDARD_DIALOG_WIDTH)
         .centered()
@@ -54,6 +57,11 @@ pub fn standard_dialog(
             v_flex()
                 .w_full()
                 .gap_4()
+                // `gpui-kit`'s `Dialog` places only `8px` (`gap_y_2`) between `DialogTitle` and
+                // its body slot (intended for a tightly paired `DialogDescription`). When no
+                // description is present, add `8px` top padding so the title-to-body gap matches
+                // the `16px` body-to-footer gap symmetrically.
+                .when(!has_description, |col| col.pt_2())
                 .when_some(description, |col, desc| {
                     col.child(DialogDescription::new().child(desc))
                 })
@@ -720,5 +728,223 @@ pub fn open_member_mute_dialog(
                 },
             ),
         )
+    });
+}
+
+// Stateful body view for the main-window close confirmation modal, holding the selected
+// radio option (`HideToTray` vs `Quit`) and the "Don't ask again" checkbox state.
+struct CloseWindowDialogBody {
+    action: CloseWindowAction,
+    remember: bool,
+}
+
+impl CloseWindowDialogBody {
+    // Renders one full-width clickable radio row inside the close-options grouped container.
+    fn render_option_row(
+        &self,
+        row_id: &'static str,
+        radio_id: &'static str,
+        option: CloseWindowAction,
+        label: SharedString,
+        with_top_border: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let selected = self.action == option;
+        h_flex()
+            .id(row_id)
+            .w_full()
+            .px_4()
+            .py_3()
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .cursor_pointer()
+            .when(with_top_border, |row| {
+                row.border_t_1().border_color(cx.theme().border)
+            })
+            .hover(|s| s.bg(cx.theme().accent.opacity(0.35)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.action = option;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_sm()
+                    .line_height(px(20.))
+                    .text_color(cx.theme().foreground)
+                    .child(label),
+            )
+            .child(
+                Radio::new(radio_id)
+                    .checked(selected)
+                    .on_change(cx.listener(move |this, _, _, cx| {
+                        this.action = option;
+                        cx.notify();
+                    })),
+            )
+    }
+}
+
+impl Render for CloseWindowDialogBody {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .w_full()
+            .rounded_lg()
+            .bg(cx.theme().secondary)
+            .border_1()
+            .border_color(cx.theme().border)
+            .overflow_hidden()
+            .child(self.render_option_row(
+                "close-opt-hide-tray",
+                "close-opt-hide-tray-radio",
+                CloseWindowAction::HideToTray,
+                t!("app.close_dialog.hide_to_tray").into(),
+                false,
+                cx,
+            ))
+            .child(self.render_option_row(
+                "close-opt-quit",
+                "close-opt-quit-radio",
+                CloseWindowAction::Quit,
+                t!("app.close_dialog.quit_app").into(),
+                true,
+                cx,
+            ))
+    }
+}
+
+// Persists optional "Don't ask again" choice in `store` and dispatches the resolved close
+// outcome through the injected `DesktopWindowHost` without holding any `AppStore` borrow.
+fn apply_close_window_action(
+    store: &Entity<AppStore>,
+    action: CloseWindowAction,
+    remember: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    with_store(store, cx, |s, cx| {
+        s.record_close_choice(action, remember, cx);
+    });
+    let host = store.read(cx).window_host();
+    match action {
+        CloseWindowAction::HideToTray => {
+            host.hide_to_tray(window, cx);
+        }
+        CloseWindowAction::Quit => {
+            host.quit_application(window, cx);
+        }
+    }
+}
+
+/// Handles a main-window close request from the OS window frame, keyboard shortcut, or title bar.
+///
+/// Executes immediately when the user configured a non-prompting
+/// [`crate::model::CloseWindowBehavior`], or activates the window and opens
+/// [`open_close_confirm_dialog`] when set to `Ask`.
+pub fn handle_window_close_request(store: &Entity<AppStore>, window: &mut Window, cx: &mut App) {
+    let resolved = store.read(cx).close_window_behavior().resolve_close();
+    if let Some(action) = resolved {
+        apply_close_window_action(store, action, false, window, cx);
+        return;
+    }
+
+    // Bring the window forward first in case the close came from the taskbar while minimized.
+    window.activate_window();
+    open_close_confirm_dialog(store, window, cx);
+}
+
+/// Opens the standardized modal dialog asking whether to hide the window to the system tray
+/// or quit the application, with a "Don't ask again" checkbox in the footer.
+pub fn open_close_confirm_dialog(store: &Entity<AppStore>, window: &mut Window, cx: &mut App) {
+    if store.read(cx).close_dialog_open() && window.has_active_dialog(cx) {
+        return;
+    }
+
+    let initial_action = store.read(cx).last_close_action();
+    with_store(store, cx, |s, cx| s.set_close_dialog_open(true, cx));
+
+    let body = cx.new(|_| CloseWindowDialogBody {
+        action: initial_action,
+        remember: false,
+    });
+    let store = store.clone();
+    let title: SharedString = t!("app.close_dialog.title").into();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let remember = body.read(cx).remember;
+        let body_remember = body.clone();
+        let body_ok = body.clone();
+        let body_confirm = body.clone();
+        let store_close = store.clone();
+        let store_cancel = store.clone();
+        let store_ok = store.clone();
+        let store_confirm = store.clone();
+
+        standard_dialog(dialog, title.clone(), None, body.clone())
+            .on_close(move |_, _, cx| {
+                with_store(&store_close, cx, |s, cx| s.set_close_dialog_open(false, cx));
+            })
+            .on_ok(move |_, window, cx| {
+                let (action, remember) = {
+                    let b = body_ok.read(cx);
+                    (b.action, b.remember)
+                };
+                apply_close_window_action(&store_ok, action, remember, window, cx);
+                true
+            })
+            .footer(
+                DialogFooter::new()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        Checkbox::new("close-dlg-remember")
+                            .checked(remember)
+                            .label(t!("app.close_dialog.dont_ask_again").to_string())
+                            .on_change(move |checked, window, cx| {
+                                body_remember.update(cx, |b, cx| {
+                                    b.remember = *checked;
+                                    cx.notify();
+                                });
+                                window.refresh();
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("close-dlg-cancel")
+                                    .outline()
+                                    .label(t!("app.common.cancel"))
+                                    .on_click(move |_, window, cx| {
+                                        with_store(&store_cancel, cx, |s, cx| {
+                                            s.set_close_dialog_open(false, cx);
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("close-dlg-confirm")
+                                    .primary()
+                                    .label(t!("app.common.confirm"))
+                                    .on_click(move |_, window, cx| {
+                                        let (action, remember) = {
+                                            let b = body_confirm.read(cx);
+                                            (b.action, b.remember)
+                                        };
+                                        window.close_dialog(cx);
+                                        apply_close_window_action(
+                                            &store_confirm,
+                                            action,
+                                            remember,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    ),
+            )
     });
 }

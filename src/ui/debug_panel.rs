@@ -5,6 +5,7 @@ use crate::app::{AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::model::{AuthRevokedReason, MockPersona};
 use crate::ui::common::{IconLabel, labeled_button};
+use crate::ui::dialogs::open_close_confirm_dialog;
 use crate::ui::tokens::{DEBUG_PANEL_WIDTH, HEADER_HEIGHT};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -384,6 +385,19 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                                 cx,
                                             );
                                         });
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("dbg-trigger-close-dialog")
+                                .outline()
+                                .small()
+                                .w_full()
+                                .label(t!("app.debug.trigger_close_dialog"))
+                                .on_click({
+                                    let store = store.clone();
+                                    move |_, window, cx| {
+                                        open_close_confirm_dialog(&store, window, cx);
                                     }
                                 }),
                         )

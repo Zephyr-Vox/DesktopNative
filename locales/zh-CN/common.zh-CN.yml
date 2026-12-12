@@ -87,3 +87,8 @@ app:
     transfer_ownership_desc: "转让后你的账号将立即降级为普通成员，新所有者名下的全部禁言也会被清除，此操作无法撤销"
     remove_server_title: "移除服务器"
     remove_server_desc: "移除后将清除本机保存的该服务器连接配置，之后可随时通过服务器卡片链接重新添加"
+  close_dialog:
+    title: "关闭窗口后"
+    hide_to_tray: "隐藏到任务栏托盘"
+    quit_app: "退出主程序"
+    dont_ask_again: "不再显示"

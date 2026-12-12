@@ -8,20 +8,25 @@ pub mod fonts;
 pub mod i18n;
 pub mod mock;
 pub mod model;
+pub mod platform;
 pub mod ui;
 
 use crate::app::AppStore;
 use crate::fonts::{apply_global_font, load_embedded_fonts};
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::mock::MockBackend;
+use crate::platform::UiShellWindowHost;
+use crate::ui::dialogs::handle_window_close_request;
 use crate::ui::tokens::{
     WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
 };
 use crate::ui::{RootView, bind_keys};
 use gpui_kit::component::{Theme, ThemeMode, TitleBar};
 use gpui_kit::{
-    AppContext as _, Bounds, Size, TaskExt as _, WindowBounds, WindowDecorations, WindowOptions,
+    App, AppContext as _, Bounds, Entity, QuitMode, Size, TaskExt as _, WindowBounds,
+    WindowDecorations, WindowOptions,
 };
+use std::rc::Rc;
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -55,28 +60,50 @@ fn main() {
             set_app_locale(initial_locale);
             bind_keys(cx);
 
-            // Open the main desktop window with client-side chrome compatible with `TitleBar`.
-            let bounds = Bounds::centered(
-                None,
-                Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
-                cx,
-            );
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
-                window_decorations: Some(WindowDecorations::Client),
-                app_id: Some("com.zephyrvox.client".to_string()),
-                ..TitleBar::window_options()
-            };
+            // Keep the process alive when windows close explicitly so a future tray runtime can
+            // destroy and reopen the UI window while voice and WebSocket state stay resident.
+            cx.set_quit_mode(QuitMode::Explicit);
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("ZephyrVox");
-                let store =
-                    cx.new(|cx| AppStore::new(Box::new(MockBackend::new()), initial_locale, cx));
-                cx.new(|cx| RootView::new(store, window, cx))
-            })
-            .detach_and_log_err(cx);
+            // Create the central app-scoped store so its lifecycle outlives any individual window.
+            let store = cx.new(|cx| {
+                AppStore::new_with_host(
+                    Box::new(MockBackend::new()),
+                    Rc::new(UiShellWindowHost),
+                    initial_locale,
+                    cx,
+                )
+            });
+
+            open_main_window(store, cx);
         });
+}
+
+// Opens (or reopens after a future tray hide) the main desktop window bound to `store` and
+// registers the cross-platform close interception hook.
+fn open_main_window(store: Entity<AppStore>, cx: &mut App) {
+    let bounds = Bounds::centered(
+        None,
+        Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
+        cx,
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
+        window_decorations: Some(WindowDecorations::Client),
+        app_id: Some("com.zephyrvox.client".to_string()),
+        ..TitleBar::window_options()
+    };
+
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("ZephyrVox");
+        let close_store = store.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            handle_window_close_request(&close_store, window, cx);
+            false
+        });
+        cx.new(|cx| RootView::new(store, window, cx))
+    })
+    .detach_and_log_err(cx);
 }
 
 // Selects initial UI locale based on standard POSIX locale environment variables.

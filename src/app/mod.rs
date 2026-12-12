@@ -8,10 +8,12 @@ use crate::audio::{SoundCue, SoundEngine};
 use crate::fonts::apply_global_font;
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::model::*;
+use crate::platform::{DesktopWindowHost, TraySupport, UiShellWindowHost};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{App, ClipboardItem, Context, Entity, Pixels, Point, SharedString, Task, Window};
 use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Active full-screen or modal overlay displayed over the main workspace.
@@ -112,6 +114,7 @@ const DEFAULT_SIMULATED_LATENCY_MS: u64 = 600;
 /// Central GPUI entity holding synchronized server snapshots and UI state.
 pub struct AppStore {
     backend: Box<dyn ClientBackend>,
+    window_host: Rc<dyn DesktopWindowHost>,
     servers: Vec<ServerProfile>,
     active_server_id: String,
     snapshot: Option<ServerSnapshot>,
@@ -133,6 +136,9 @@ pub struct AppStore {
     debug_panel_open: bool,
     theme_mode: ThemeMode,
     locale: AppLocale,
+    close_window_behavior: CloseWindowBehavior,
+    last_close_action: CloseWindowAction,
+    close_dialog_open: bool,
     local_audio: LocalAudioSettings,
     input_devices: Vec<AudioDeviceEntry>,
     output_devices: Vec<AudioDeviceEntry>,
@@ -157,9 +163,20 @@ pub struct AppStore {
 }
 
 impl AppStore {
-    /// Constructs a new [`AppStore`] backed by `backend` and starts the background tick loop.
+    /// Constructs a new [`AppStore`] backed by `backend` with the default UI-shell window host.
     pub fn new(
         backend: Box<dyn ClientBackend>,
+        initial_locale: AppLocale,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_host(backend, Rc::new(UiShellWindowHost), initial_locale, cx)
+    }
+
+    /// Constructs a new [`AppStore`] backed by `backend` and an injected [`DesktopWindowHost`],
+    /// then starts the background tick loop.
+    pub fn new_with_host(
+        backend: Box<dyn ClientBackend>,
+        window_host: Rc<dyn DesktopWindowHost>,
         initial_locale: AppLocale,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -175,6 +192,7 @@ impl AppStore {
 
         let mut store = Self {
             backend,
+            window_host,
             servers,
             active_server_id,
             snapshot,
@@ -196,6 +214,9 @@ impl AppStore {
             debug_panel_open: false,
             theme_mode: ThemeMode::Dark,
             locale: initial_locale,
+            close_window_behavior: CloseWindowBehavior::default(),
+            last_close_action: CloseWindowAction::default(),
+            close_dialog_open: false,
             local_audio: LocalAudioSettings::default(),
             input_devices: AudioDeviceEntry::default_input_devices(),
             output_devices: AudioDeviceEntry::default_output_devices(),
@@ -586,6 +607,75 @@ impl AppStore {
     /// Returns the active UI locale.
     pub fn locale(&self) -> AppLocale {
         self.locale
+    }
+
+    /// Returns the injected platform window/tray host boundary.
+    pub fn window_host(&self) -> Rc<dyn DesktopWindowHost> {
+        self.window_host.clone()
+    }
+
+    /// Reports the active platform tray capability.
+    #[allow(dead_code)]
+    pub fn tray_support(&self) -> TraySupport {
+        self.window_host.tray_support()
+    }
+
+    /// Returns the configured behavior when closing the main desktop window.
+    pub fn close_window_behavior(&self) -> CloseWindowBehavior {
+        self.close_window_behavior
+    }
+
+    /// Updates the configured main-window close behavior preference.
+    pub fn set_close_window_behavior(
+        &mut self,
+        behavior: CloseWindowBehavior,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_window_behavior = behavior;
+        match behavior {
+            CloseWindowBehavior::HideToTray => {
+                self.last_close_action = CloseWindowAction::HideToTray;
+            }
+            CloseWindowBehavior::Quit => {
+                self.last_close_action = CloseWindowAction::Quit;
+            }
+            CloseWindowBehavior::Ask => {}
+        }
+        cx.notify();
+    }
+
+    /// Returns the last action selected in the close confirmation dialog.
+    pub fn last_close_action(&self) -> CloseWindowAction {
+        self.last_close_action
+    }
+
+    /// Returns whether the close confirmation dialog is currently tracked as open.
+    pub fn close_dialog_open(&self) -> bool {
+        self.close_dialog_open
+    }
+
+    /// Marks whether the close confirmation dialog is currently open.
+    pub fn set_close_dialog_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.close_dialog_open != open {
+            self.close_dialog_open = open;
+            cx.notify();
+        }
+    }
+
+    /// Records the user's confirmed close-dialog choice and optionally persists it so future
+    /// window close requests execute without prompting.
+    pub fn record_close_choice(
+        &mut self,
+        action: CloseWindowAction,
+        remember: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_close_action = action;
+        self.close_window_behavior = self
+            .close_window_behavior
+            .apply_dialog_choice(action, remember);
+        self.close_dialog_open = false;
+        cx.notify();
     }
 
     /// Returns client-local audio settings.

@@ -790,6 +790,72 @@ impl LocalVoiceMuteState {
     }
 }
 
+/// Concrete outcome of a main-window close request once resolved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseWindowAction {
+    /// Hide the main window and keep the client running in the background system tray.
+    #[default]
+    HideToTray,
+    /// Terminate the desktop client process.
+    Quit,
+}
+
+/// Persisted client-local preference controlling what happens when the user closes the main window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CloseWindowBehavior {
+    /// Open the close confirmation dialog every time so the user can choose.
+    #[default]
+    Ask,
+    /// Hide the main window to the background system tray without prompting.
+    HideToTray,
+    /// Quit the application immediately without prompting.
+    Quit,
+}
+
+impl CloseWindowBehavior {
+    /// Returns the stable non-localized key used by settings dropdowns and future persistence.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::HideToTray => "hide_to_tray",
+            Self::Quit => "quit",
+        }
+    }
+
+    /// Parses a persisted or dropdown key back into [`Self`], defaulting to [`Self::Ask`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key {
+            "hide_to_tray" => Self::HideToTray,
+            "quit" => Self::Quit,
+            _ => Self::Ask,
+        }
+    }
+
+    /// Resolves a window close request into an immediate action, or `None` when the confirmation
+    /// dialog must be presented first.
+    pub const fn resolve_close(self) -> Option<CloseWindowAction> {
+        match self {
+            Self::Ask => None,
+            Self::HideToTray => Some(CloseWindowAction::HideToTray),
+            Self::Quit => Some(CloseWindowAction::Quit),
+        }
+    }
+
+    /// Computes the updated preference after the user confirms `action` in the close dialog.
+    ///
+    /// When `remember` is `true`, the choice replaces `Ask` so future close requests execute
+    /// directly; when `false`, the existing preference is preserved.
+    pub const fn apply_dialog_choice(self, action: CloseWindowAction, remember: bool) -> Self {
+        if !remember {
+            return self;
+        }
+        match action {
+            CloseWindowAction::HideToTray => Self::HideToTray,
+            CloseWindowAction::Quit => Self::Quit,
+        }
+    }
+}
+
 /// Stable identifier representing the operating system's default audio endpoint.
 pub const SYSTEM_DEFAULT_DEVICE_ID: &str = "default";
 
@@ -1327,6 +1393,51 @@ mod tests {
             sources
                 .iter()
                 .any(|s| s.kind == DesktopAudioSourceKind::SystemLoopback)
+        );
+    }
+
+    #[test]
+    fn close_window_behavior_resolution_and_remember_semantics() {
+        assert_eq!(CloseWindowBehavior::default(), CloseWindowBehavior::Ask);
+        assert_eq!(CloseWindowBehavior::Ask.resolve_close(), None);
+        assert_eq!(
+            CloseWindowBehavior::HideToTray.resolve_close(),
+            Some(CloseWindowAction::HideToTray)
+        );
+        assert_eq!(
+            CloseWindowBehavior::Quit.resolve_close(),
+            Some(CloseWindowAction::Quit)
+        );
+
+        // Confirming without "Don't ask again" keeps Ask intact.
+        assert_eq!(
+            CloseWindowBehavior::Ask.apply_dialog_choice(CloseWindowAction::HideToTray, false),
+            CloseWindowBehavior::Ask
+        );
+        // Confirming with "Don't ask again" persists the selected outcome.
+        assert_eq!(
+            CloseWindowBehavior::Ask.apply_dialog_choice(CloseWindowAction::HideToTray, true),
+            CloseWindowBehavior::HideToTray
+        );
+        assert_eq!(
+            CloseWindowBehavior::Ask.apply_dialog_choice(CloseWindowAction::Quit, true),
+            CloseWindowBehavior::Quit
+        );
+
+        // Key serialization round-trip.
+        for behavior in [
+            CloseWindowBehavior::Ask,
+            CloseWindowBehavior::HideToTray,
+            CloseWindowBehavior::Quit,
+        ] {
+            assert_eq!(
+                CloseWindowBehavior::from_str_key(behavior.as_str()),
+                behavior
+            );
+        }
+        assert_eq!(
+            CloseWindowBehavior::from_str_key("unknown"),
+            CloseWindowBehavior::Ask
         );
     }
 }

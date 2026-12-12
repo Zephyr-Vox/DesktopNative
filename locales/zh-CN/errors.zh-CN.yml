@@ -22,6 +22,7 @@ app:
     revoke_private_channel: "实时收回私密频道权限"
     trigger_kicked: "触发踢出下线弹窗"
     trigger_banned: "触发封禁下线弹窗"
+    trigger_close_dialog: "预览关闭确认弹窗"
     reset_fixtures: "重置全部模拟数据"
   error:
     invalid_input: "请检查输入内容，确保必填项完整且格式正确"

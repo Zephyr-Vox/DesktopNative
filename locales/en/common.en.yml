@@ -87,3 +87,8 @@ app:
     transfer_ownership_desc: "Transferring ownership demotes your account to Member immediately and clears all active mutes on the new Owner. This action cannot be undone."
     remove_server_title: "Remove Server"
     remove_server_desc: "Removing this server clears its saved connection profile from this device. You can add it again later with a ServerCard link."
+  close_dialog:
+    title: "When Closing Window"
+    hide_to_tray: "Minimize to System Tray"
+    quit_app: "Quit ZephyrVox"
+    dont_ask_again: "Don't ask again"

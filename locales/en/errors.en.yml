@@ -22,6 +22,7 @@ app:
     revoke_private_channel: "Revoke Private Channel Access"
     trigger_kicked: "Trigger Kicked Dialog"
     trigger_banned: "Trigger Banned Dialog"
+    trigger_close_dialog: "Preview Close Dialog"
     reset_fixtures: "Reset Mock Data"
   error:
     invalid_input: "Check the entered fields and make sure all required values are in the expected format."

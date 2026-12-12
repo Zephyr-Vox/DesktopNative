@@ -3,6 +3,7 @@
 use crate::app::{ActiveOverlay, AppStore, with_store};
 use crate::model::ServerConnectionState;
 use crate::ui::common::IconLabel;
+use crate::ui::dialogs::handle_window_close_request;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, TitleBar,
@@ -58,132 +59,139 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
         })
         .flatten();
 
-    TitleBar::new().child(
-        h_flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap_2()
-            .mr_2()
-            .overflow_hidden()
-            .child(
-                div().flex_shrink_0().child(
-                    IconLabel::new(IconName::AudioLines, t!("app.name"))
-                        .xsmall()
-                        .icon_color(cx.theme().primary)
-                        .text_color(cx.theme().foreground)
-                        .font_semibold()
-                        .no_truncate(),
-                ),
-            )
-            .when_some(context_label, |row, label| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .flex_shrink_0()
-                        .child("/"),
-                )
+    TitleBar::new()
+        .on_close_window({
+            let store = store.clone();
+            move |_, window, cx| {
+                handle_window_close_request(&store, window, cx);
+            }
+        })
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .mr_2()
+                .overflow_hidden()
                 .child(
-                    div()
-                        .min_w_0()
-                        .line_height(px(16.))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate()
-                        .child(label),
+                    div().flex_shrink_0().child(
+                        IconLabel::new(IconName::AudioLines, t!("app.name"))
+                            .xsmall()
+                            .icon_color(cx.theme().primary)
+                            .text_color(cx.theme().foreground)
+                            .font_semibold()
+                            .no_truncate(),
+                    ),
                 )
-            })
-            .when_some(live_sync_label, |row, sync_msg| {
-                row.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .items_center()
-                        .gap_1p5()
-                        .px_2()
-                        .py_0p5()
-                        .rounded_md()
-                        .bg(cx.theme().secondary)
-                        .child(Spinner::new().xsmall().color(cx.theme().warning))
-                        .child(
-                            div()
-                                .line_height(px(16.))
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(sync_msg),
-                        ),
-                )
-            })
-            .when_some(active_voice, |row, (channel_id, channel_name)| {
-                let status_color = if voice_validating {
-                    cx.theme().warning
-                } else {
-                    cx.theme().success
-                };
-                // Isolate the interactive voice jump button from `TitleBar`'s `WindowControlArea::Drag`
-                // hitbox: `occlude()` prevents Windows `WM_NCHITTEST` from returning `HTCAPTION`
-                // over the pill (avoiding caption drag/double-click maximize), while stopping
-                // left-button propagation after the child `Button` records `pending_mouse_down`
-                // guarantees `WM_NCLBUTTONDOWN` can never enter Win32's modal move loop and swallow
-                // the release event even on a fast pointer transition from the drag area.
-                row.child(
-                    div()
-                        .flex_shrink_0()
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .child(
-                            Button::new("titlebar-active-voice")
-                                .ghost()
-                                .xsmall()
-                                .tooltip(if voice_validating {
-                                    t!("app.voice.validating_path")
-                                } else {
-                                    t!("app.title_bar.focus_voice_channel")
-                                })
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        with_store(&store, cx, |s, cx| {
-                                            s.set_overlay(ActiveOverlay::None, cx);
-                                            s.select_channel(Some(channel_id), cx);
-                                        });
-                                    }
-                                })
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .max_w(px(180.))
-                                        .min_w_0()
-                                        .child(if voice_validating {
-                                            Spinner::new()
-                                                .xsmall()
-                                                .color(status_color)
-                                                .into_any_element()
-                                        } else {
-                                            div()
-                                                .size(px(6.))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(status_color)
-                                                .into_any_element()
-                                        })
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .line_height(px(16.))
-                                                .text_xs()
-                                                .text_color(status_color)
-                                                .truncate()
-                                                .child(channel_name),
-                                        ),
-                                ),
-                        ),
-                )
-            }),
-    )
+                .when_some(context_label, |row, label| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .flex_shrink_0()
+                            .child("/"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_height(px(16.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(label),
+                    )
+                })
+                .when_some(live_sync_label, |row, sync_msg| {
+                    row.child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(cx.theme().secondary)
+                            .child(Spinner::new().xsmall().color(cx.theme().warning))
+                            .child(
+                                div()
+                                    .line_height(px(16.))
+                                    .text_xs()
+                                    .text_color(cx.theme().warning)
+                                    .child(sync_msg),
+                            ),
+                    )
+                })
+                .when_some(active_voice, |row, (channel_id, channel_name)| {
+                    let status_color = if voice_validating {
+                        cx.theme().warning
+                    } else {
+                        cx.theme().success
+                    };
+                    // Isolate the interactive voice jump button from `TitleBar`'s `WindowControlArea::Drag`
+                    // hitbox: `occlude()` prevents Windows `WM_NCHITTEST` from returning `HTCAPTION`
+                    // over the pill (avoiding caption drag/double-click maximize), while stopping
+                    // left-button propagation after the child `Button` records `pending_mouse_down`
+                    // guarantees `WM_NCLBUTTONDOWN` can never enter Win32's modal move loop and swallow
+                    // the release event even on a fast pointer transition from the drag area.
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .child(
+                                Button::new("titlebar-active-voice")
+                                    .ghost()
+                                    .xsmall()
+                                    .tooltip(if voice_validating {
+                                        t!("app.voice.validating_path")
+                                    } else {
+                                        t!("app.title_bar.focus_voice_channel")
+                                    })
+                                    .on_click({
+                                        let store = store.clone();
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_overlay(ActiveOverlay::None, cx);
+                                                s.select_channel(Some(channel_id), cx);
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .max_w(px(180.))
+                                            .min_w_0()
+                                            .child(if voice_validating {
+                                                Spinner::new()
+                                                    .xsmall()
+                                                    .color(status_color)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .size(px(6.))
+                                                    .flex_shrink_0()
+                                                    .rounded_full()
+                                                    .bg(status_color)
+                                                    .into_any_element()
+                                            })
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(16.))
+                                                    .text_xs()
+                                                    .text_color(status_color)
+                                                    .truncate()
+                                                    .child(channel_name),
+                                            ),
+                                    ),
+                            ),
+                    )
+                }),
+        )
 }
