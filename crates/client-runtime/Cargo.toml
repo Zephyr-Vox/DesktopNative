@@ -1,0 +1,19 @@
+[package]
+name = "client-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+client-core.workspace = true
+client-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zephyrvox-sdk.workspace = true
+
+[dev-dependencies]
+zephyrvox-testkit.workspace = true

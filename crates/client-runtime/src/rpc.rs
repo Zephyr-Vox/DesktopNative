@@ -1,0 +1,1660 @@
+//! Full [`ClientRuntime`] RPC implementation backed by `zephyrvox-sdk`.
+
+use crate::SdkRuntime;
+use crate::convert::{
+    admin_metrics_to_server_metrics, core_channel_mode_to_sdk, core_mute_kind_to_sdk,
+    core_permission_to_sdk, core_presence_to_sdk, core_principal_to_sdk, core_scope_to_sdk,
+    core_snowflake_to_sdk, core_visibility_to_sdk, http_error_to_app_error, parse_etag,
+    parse_role_key, sdk_access_entry_to_core, sdk_channel_to_core, sdk_created_invite_to_core,
+    sdk_error_to_app_error, sdk_group_to_core, sdk_invite_to_core, sdk_mute_to_core,
+    sdk_permission_config_to_core, sdk_role_binding_to_core, sdk_role_to_core,
+    sdk_user_detail_to_core,
+};
+use crate::persistence::generate_server_id;
+use crate::server_actor::{ProbeOutcome, RuntimeShared, ServerSlot, ServerSlotState};
+use bytes::Bytes;
+use client_core::model::{
+    AccessEntry, AccessPrincipal, AppError, AudioDeviceEntry, AvatarUploadInput, Channel,
+    ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput,
+    CreatedInvite, DesktopAudioSourceEntry, Invite, Mute, MuteKind, Permission,
+    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard,
+    ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
+    UpdateChannelInput, UpdateGroupInput, UserActivity, UserDetail, VoiceStats,
+};
+use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::watch;
+use zephyrvox_sdk as sdk;
+
+/// Default pagination page size used when collecting full administrative lists.
+const PAGE_LIMIT: u64 = 100;
+
+/// Maximum pages collected in a single list RPC to bound memory against pathological responses.
+const MAX_PAGES: usize = 100;
+
+/// Maximum time auth RPCs wait for initial WS live sync before returning and letting the skeleton finish.
+const AUTH_LIVE_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// Returns current Unix timestamp in milliseconds.
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// Converts a positive minute duration into a Unix-millisecond expiration timestamp.
+fn expires_after_minutes(minutes: Option<u64>) -> Option<i64> {
+    minutes.filter(|&m| m > 0).map(|m| {
+        now_unix_ms().saturating_add(i64::try_from(m).unwrap_or(i64::MAX).saturating_mul(60_000))
+    })
+}
+
+/// Converts a positive hour duration into a Unix-millisecond expiration timestamp.
+fn expires_after_hours(hours: Option<u32>) -> Option<i64> {
+    hours
+        .filter(|&h| h > 0)
+        .map(|h| now_unix_ms().saturating_add(i64::from(h).saturating_mul(3_600_000)))
+}
+
+/// Collects all pages from a paginated Protocol v1 HTTP endpoint into one contiguous `Vec`.
+async fn collect_all_pages<T, F, Fut>(mut fetch: F) -> Result<Vec<T>, AppError>
+where
+    F: FnMut(sdk::PageQuery) -> Fut,
+    Fut: Future<Output = Result<sdk::ApiResponse<sdk::Page<T>>, sdk::HttpError>>,
+{
+    let mut all = Vec::new();
+    let mut offset: u64 = 0;
+
+    for _ in 0..MAX_PAGES {
+        let resp = fetch(sdk::PageQuery::new(PAGE_LIMIT, offset))
+            .await
+            .map_err(|err| http_error_to_app_error(&err))?;
+        let page = resp.data;
+        let received = page.items.len();
+        all.extend(page.items);
+        if received == 0 || (all.len() as u64) >= page.total {
+            break;
+        }
+        offset = offset.saturating_add(received as u64);
+    }
+
+    Ok(all)
+}
+
+/// Runs an async block on the dedicated Tokio runtime so GPUI's foreground executor can `await`
+/// any Tokio-dependent SDK/HTTP/WS future cleanly without a thread-local Tokio context.
+fn on_tokio<T, F>(shared: &Arc<RuntimeShared>, fut: F) -> BoxFuture<'static, Result<T, AppError>>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T, AppError>> + Send + 'static,
+{
+    let handle = shared.tokio.clone();
+    Box::pin(async move {
+        handle
+            .spawn(fut)
+            .await
+            .map_err(|err| AppError::Internal(format!("runtime task failed: {err}")))?
+    })
+}
+
+/// Helper fetching the live `sdk::Client` for `server_id`.
+fn client_for(
+    shared: &RuntimeShared,
+    server_id: &str,
+) -> Result<(Arc<ServerSlot>, sdk::Client), AppError> {
+    let slot = shared.slot(server_id)?;
+    let client = slot
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .client
+        .clone();
+    Ok((slot, client))
+}
+
+/// Connects WS after authentication and waits up to [`AUTH_LIVE_WAIT_TIMEOUT`] for `Live`.
+async fn connect_after_auth(
+    shared: &Arc<RuntimeShared>,
+    slot: &Arc<ServerSlot>,
+    client: &sdk::Client,
+) -> Result<(), AppError> {
+    shared.set_initial_syncing(slot, true);
+    {
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.profile.connection = ServerConnectionState::Syncing;
+    }
+    shared.emit_servers_changed();
+
+    if let Err(err) = client.connect().await {
+        shared.set_initial_syncing(slot, false);
+        return Err(sdk_error_to_app_error(&err));
+    }
+
+    // Wait briefly so the first snapshot arrives before the login modal dismisses.
+    match tokio::time::timeout(AUTH_LIVE_WAIT_TIMEOUT, client.wait_until_live()).await {
+        Ok(Ok(())) => {
+            shared.set_initial_syncing(slot, false);
+            shared.refresh_slot_snapshot(slot, false);
+            Ok(())
+        }
+        Ok(Err(err)) => {
+            shared.set_initial_syncing(slot, false);
+            Err(sdk_error_to_app_error(&err))
+        }
+        Err(_) => {
+            // Timed out waiting for initial live; keep background sync running with skeleton UI.
+            Ok(())
+        }
+    }
+}
+
+/// Resolves the current strong `Etag` for an RBAC role key from local snapshot or HTTP fallback.
+async fn resolve_role_etag(
+    client: &sdk::Client,
+    role_key: &sdk::RoleKey,
+) -> Result<sdk::Etag, AppError> {
+    if let Some(snap) = client.snapshot()
+        && let Some(role) = snap.roles.get(role_key)
+    {
+        return Ok(role.etag.clone());
+    }
+    let roles = collect_all_pages(|page| {
+        let api = client.api().clone();
+        async move { api.rbac().list_roles(page).await }
+    })
+    .await?;
+    roles
+        .into_iter()
+        .find(|r| &r.key == role_key)
+        .map(|r| r.etag)
+        .ok_or(AppError::NotFound)
+}
+
+/// Resolves the current parent group `Etag` for `channel_id` when `grant_parent == true`.
+async fn resolve_parent_group_etag(
+    client: &sdk::Client,
+    channel_id: sdk::Snowflake,
+) -> Result<Option<sdk::Etag>, AppError> {
+    if let Some(snap) = client.snapshot()
+        && let Some(ch) = snap.channels.get(&channel_id)
+    {
+        let Some(group_id) = ch.group_id else {
+            return Ok(None);
+        };
+        if let Some(group) = snap.groups.get(&group_id) {
+            return Ok(Some(group.etag.clone()));
+        }
+        let fetched = client
+            .api()
+            .groups()
+            .get(group_id)
+            .await
+            .map_err(|err| http_error_to_app_error(&err))?;
+        return Ok(Some(fetched.data.etag));
+    }
+
+    let ch = client
+        .api()
+        .channels()
+        .get(channel_id)
+        .await
+        .map_err(|err| http_error_to_app_error(&err))?
+        .data;
+    let Some(group_id) = ch.group_id else {
+        return Ok(None);
+    };
+    let group = client
+        .api()
+        .groups()
+        .get(group_id)
+        .await
+        .map_err(|err| http_error_to_app_error(&err))?
+        .data;
+    Ok(Some(group.etag))
+}
+
+impl ClientRuntime for SdkRuntime {
+    // -----------------------------------------------------------------------
+    // Synchronous Bootstrap Reads
+    // -----------------------------------------------------------------------
+
+    fn initial_servers(&self) -> Vec<ServerProfile> {
+        self.shared.all_profiles()
+    }
+
+    fn initial_snapshot(&self, server_id: &str) -> Option<Arc<ServerSnapshot>> {
+        self.shared.slot(server_id).ok().and_then(|slot| {
+            slot.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .snapshot
+                .clone()
+        })
+    }
+
+    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry> {
+        self.shared.audio.initial_input_devices()
+    }
+
+    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry> {
+        self.shared.audio.initial_output_devices()
+    }
+
+    fn initial_desktop_sources(&self) -> Vec<DesktopAudioSourceEntry> {
+        self.shared.platform.desktop_capture.primary_sources()
+    }
+
+    fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry> {
+        self.shared
+            .platform
+            .desktop_capture
+            .list_running_windows()
+            .unwrap_or_default()
+    }
+
+    // -----------------------------------------------------------------------
+    // Fire-and-Forget Local Controls & Active Context Hints
+    // -----------------------------------------------------------------------
+
+    fn send_audio_command(&self, command: LocalAudioCommand) {
+        match command {
+            LocalAudioCommand::UpdateAudioSettings(settings) => {
+                let _ = self.shared.platform.hotkeys.update_bindings(
+                    &client_platform::HotkeyBindings {
+                        ptt: settings.ptt_hotkey.clone(),
+                        mute: settings.mute_hotkey.clone(),
+                        deafen: settings.deafen_hotkey.clone(),
+                    },
+                );
+                self.shared.audio.apply_settings(settings);
+            }
+            LocalAudioCommand::UpdateUserAudio { user_id, audio } => {
+                self.shared.audio.update_peer_mix(user_id, audio);
+            }
+            LocalAudioCommand::StartDesktopAudio { source_id } => {
+                self.shared.audio.start_desktop_capture(source_id);
+            }
+            LocalAudioCommand::StopDesktopAudio => {
+                self.shared.audio.stop_desktop_capture();
+            }
+        }
+    }
+
+    fn set_active_server(&self, server_id: &str) {
+        let slot = {
+            let mut reg = self
+                .shared
+                .registry
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            reg.active_server_id = Some(server_id.to_owned());
+            reg.slots.get(server_id).cloned()
+        };
+        if let Some(slot) = slot {
+            self.shared.emit_telemetry_if_active(&slot);
+        } else {
+            self.shared.emit_empty_telemetry();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Server Profile & Onboarding RPCs
+    // -----------------------------------------------------------------------
+
+    fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let server_id = generate_server_id();
+            let (client, events) = shared.build_sdk_client(&server_id, &card)?;
+            let profile = RuntimeShared::placeholder_profile(
+                server_id.clone(),
+                None,
+                card,
+                ServerConnectionState::Unauthenticated,
+            );
+            let slot = Arc::new(ServerSlot {
+                id: server_id.clone(),
+                state: StdMutex::new(ServerSlotState {
+                    profile,
+                    client: client.clone(),
+                    client_gen: 1,
+                    presented_fingerprint: None,
+                    snapshot: None,
+                    known_channel_ids: BTreeSet::new(),
+                    last_voice_stats: VoiceStats::default(),
+                    initial_syncing: false,
+                    voice_path_validating: false,
+                    pump_task: None,
+                }),
+            });
+
+            // Probe before registering so unreachable URLs surface immediately while TLS pin
+            // mismatch and protocol mismatch still save a profile for their dedicated UI cards.
+            match shared.probe_slot(&slot).await {
+                ProbeOutcome::Ok(_)
+                | ProbeOutcome::ProtocolMismatch
+                | ProbeOutcome::FingerprintMismatch => {}
+                ProbeOutcome::Failed(err) => {
+                    let _ = client.shutdown().await;
+                    return Err(err);
+                }
+            }
+
+            shared.spawn_server_pump(Arc::clone(&slot), 1, client, events);
+            {
+                let mut reg = shared.registry.write().unwrap_or_else(|e| e.into_inner());
+                reg.order.push(server_id.clone());
+                reg.slots.insert(server_id.clone(), Arc::clone(&slot));
+            }
+            shared.persist_registry();
+            shared.emit_servers_changed();
+
+            let result = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile
+                .clone();
+            Ok(result)
+        })
+    }
+
+    fn update_server_card(
+        &self,
+        server_id: String,
+        card: ServerCard,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let slot = shared.slot(&server_id)?;
+            shared.rebuild_slot_client(&slot, card)?;
+            shared.persist_registry();
+
+            match shared.probe_slot(&slot).await {
+                ProbeOutcome::Ok(meta) => {
+                    if !meta.auth.activation_required {
+                        let client = slot
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .client
+                            .clone();
+                        if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
+                            let _ = connect_after_auth(&shared, &slot, &client).await;
+                        }
+                    }
+                }
+                ProbeOutcome::ProtocolMismatch | ProbeOutcome::FingerprintMismatch => {}
+                ProbeOutcome::Failed(err) => {
+                    shared.emit_servers_changed();
+                    return Err(err);
+                }
+            }
+
+            shared.persist_registry();
+            shared.emit_servers_changed();
+            let profile = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile
+                .clone();
+            Ok(profile)
+        })
+    }
+
+    fn remove_server(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (removed_slot, was_active) = {
+                let mut reg = shared.registry.write().unwrap_or_else(|e| e.into_inner());
+                reg.order.retain(|id| id != &server_id);
+                let removed = reg.slots.remove(&server_id);
+                let was_active = reg.active_server_id.as_deref() == Some(server_id.as_str());
+                if was_active {
+                    reg.active_server_id = reg.order.first().cloned();
+                }
+                (removed, was_active)
+            };
+            let Some(slot) = removed_slot else {
+                return Err(AppError::NotFound);
+            };
+            let (client, pump) = {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                (st.client.clone(), st.pump_task.take())
+            };
+            if let Some(pump) = pump {
+                pump.abort();
+            }
+            shared.audio.attach_voice_session(None);
+            let _ = client.shutdown().await;
+            let _ = shared.platform.secrets.clear_tokens(&server_id);
+
+            shared.persist_registry();
+            shared.emit_servers_changed();
+            if was_active {
+                shared.emit_empty_telemetry();
+            }
+            Ok(())
+        })
+    }
+
+    fn accept_presented_fingerprint(
+        &self,
+        server_id: String,
+    ) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let slot = shared.slot(&server_id)?;
+            let updated_card = {
+                let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let received = st
+                    .presented_fingerprint
+                    .clone()
+                    .or_else(|| match &st.profile.connection {
+                        ServerConnectionState::FingerprintMismatch { received, .. } => {
+                            Some(received.clone())
+                        }
+                        _ => None,
+                    })
+                    .ok_or(AppError::InvalidInput)?;
+                let mut card = st.profile.card.clone();
+                card.tls = true;
+                card.fingerprint = Some(received);
+                card
+            };
+
+            shared.rebuild_slot_client(&slot, updated_card)?;
+            shared.persist_registry();
+
+            match shared.probe_slot(&slot).await {
+                ProbeOutcome::Ok(meta) => {
+                    if !meta.auth.activation_required {
+                        let client = slot
+                            .state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .client
+                            .clone();
+                        if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
+                            let _ = connect_after_auth(&shared, &slot, &client).await;
+                        }
+                    }
+                }
+                ProbeOutcome::ProtocolMismatch | ProbeOutcome::FingerprintMismatch => {}
+                ProbeOutcome::Failed(err) => {
+                    shared.emit_servers_changed();
+                    return Err(err);
+                }
+            }
+
+            shared.persist_registry();
+            shared.emit_servers_changed();
+            let profile = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile
+                .clone();
+            Ok(profile)
+        })
+    }
+
+    fn activate_owner(
+        &self,
+        server_id: String,
+        code: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let mut req = sdk::ActivateRequest::new(code, username, password);
+            if let Some(nick) = nickname.filter(|n| !n.trim().is_empty()) {
+                req = req.with_nickname(nick);
+            }
+            client
+                .activate_and_login(req)
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+
+            // Refresh public metadata so `activation_required` clears immediately.
+            let _ = shared.probe_slot(&slot).await;
+            connect_after_auth(&shared, &slot, &client).await
+        })
+    }
+
+    fn login(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            client
+                .login_with_password(username, password)
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+            connect_after_auth(&shared, &slot, &client).await
+        })
+    }
+
+    fn register(
+        &self,
+        server_id: String,
+        username: String,
+        password: String,
+        nickname: Option<String>,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let mut req = sdk::RegisterRequest::new(username, password);
+            if let Some(nick) = nickname.filter(|n| !n.trim().is_empty()) {
+                req = req.with_nickname(nick);
+            }
+            if let Some(inv) = invite.filter(|i| !i.trim().is_empty()) {
+                req = req.with_invite(inv);
+            }
+            client
+                .register_and_login(req)
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+            connect_after_auth(&shared, &slot, &client).await
+        })
+    }
+
+    fn logout(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            shared.audio.attach_voice_session(None);
+            let res = client.logout().await;
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.snapshot = None;
+                st.known_channel_ids.clear();
+                st.last_voice_stats = VoiceStats::default();
+                st.profile.connection = ServerConnectionState::Unauthenticated;
+            }
+            shared.set_initial_syncing(&slot, false);
+            shared.set_voice_path_validating(&slot, false);
+            shared.event_tx.send(RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: None,
+            });
+            shared.emit_servers_changed();
+            shared.emit_telemetry_if_active(&slot);
+            res.map_err(|err| sdk_error_to_app_error(&err))
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Self Presence, Voice & Account RPCs
+    // -----------------------------------------------------------------------
+
+    fn set_presence(
+        &self,
+        server_id: String,
+        status: PresenceStatus,
+        activity: Option<UserActivity>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let presence = core_presence_to_sdk(status, activity);
+            client
+                .set_presence(presence)
+                .await
+                .map(|_| ())
+                .map_err(|err| sdk_error_to_app_error(&err))
+        })
+    }
+
+    fn join_voice_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(channel_id)?;
+            let should_force = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| snap.other_device_owns_voice());
+
+            let session = match client
+                .join_voice(
+                    cid,
+                    sdk::VoiceJoinOptions::new().with_force_new(should_force),
+                )
+                .await
+            {
+                Ok(sess) => sess,
+                Err(err)
+                    if !should_force
+                        && matches!(
+                            err.error_code(),
+                            Some(sdk::ErrorCode::VoiceTakeoverRequired)
+                        ) =>
+                {
+                    client
+                        .join_voice(cid, sdk::VoiceJoinOptions::new().with_force_new(true))
+                        .await
+                        .map_err(|retry_err| sdk_error_to_app_error(&retry_err))?
+                }
+                Err(err) => return Err(sdk_error_to_app_error(&err)),
+            };
+
+            let validating = !matches!(session.status(), sdk::VoiceStatus::Active);
+            shared.audio.attach_voice_session(Some(session));
+            shared.set_voice_path_validating(&slot, validating);
+            shared.refresh_slot_snapshot(&slot, false);
+            shared.emit_telemetry_if_active(&slot);
+            Ok(())
+        })
+    }
+
+    fn leave_voice_channel(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            shared.audio.attach_voice_session(None);
+            let res = client
+                .leave_voice()
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err));
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.last_voice_stats = VoiceStats::default();
+            }
+            shared.set_voice_path_validating(&slot, false);
+            shared.refresh_slot_snapshot(&slot, false);
+            shared.emit_telemetry_if_active(&slot);
+            res
+        })
+    }
+
+    fn update_self_nickname(
+        &self,
+        server_id: String,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            client
+                .api()
+                .users()
+                .update_me(sdk::UpdateProfileRequest { nickname })
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn set_self_avatar(
+        &self,
+        server_id: String,
+        avatar: Option<AvatarUploadInput>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let Some(upload) = avatar else {
+                client
+                    .api()
+                    .users()
+                    .delete_avatar()
+                    .await
+                    .map_err(|err| http_error_to_app_error(&err))?;
+                return Ok(());
+            };
+
+            let total_bytes = upload.data.len() as u64;
+            let (progress_tx, mut progress_rx) = watch::channel(sdk::UploadProgress {
+                sent_bytes: 0,
+                total_bytes,
+            });
+
+            shared.event_tx.send(RuntimeEvent::AvatarUploadProgress {
+                server_id: server_id.clone(),
+                progress: Some(0.0),
+            });
+
+            let event_tx = shared.event_tx.clone();
+            let sid_for_prog = server_id.clone();
+            let forwarder = shared.tokio.spawn(async move {
+                while progress_rx.changed().await.is_ok() {
+                    let pct = progress_rx.borrow_and_update().fraction() * 100.0;
+                    event_tx.send(RuntimeEvent::AvatarUploadProgress {
+                        server_id: sid_for_prog.clone(),
+                        progress: Some(pct),
+                    });
+                }
+            });
+
+            let res = client
+                .api()
+                .users()
+                .upload_avatar(
+                    &upload.filename,
+                    &upload.content_type,
+                    Bytes::from(upload.data),
+                    Some(progress_tx),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err));
+
+            forwarder.abort();
+            shared.event_tx.send(RuntimeEvent::AvatarUploadProgress {
+                server_id,
+                progress: None,
+            });
+            res
+        })
+    }
+
+    fn change_self_password(
+        &self,
+        server_id: String,
+        old_password: String,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            client
+                .change_password(sdk::ChangePasswordRequest::new(old_password, new_password))
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+
+            shared.audio.attach_voice_session(None);
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.snapshot = None;
+                st.known_channel_ids.clear();
+                st.last_voice_stats = VoiceStats::default();
+                st.profile.connection = ServerConnectionState::Revoked(
+                    client_core::model::AuthRevokedReason::PasswordChanged,
+                );
+            }
+            shared.set_initial_syncing(&slot, false);
+            shared.set_voice_path_validating(&slot, false);
+            shared.event_tx.send(RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: None,
+            });
+            shared.emit_servers_changed();
+            shared.emit_telemetry_if_active(&slot);
+            Ok(())
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Channel Groups, Channels & Private ACL RPCs
+    // -----------------------------------------------------------------------
+
+    fn create_group(
+        &self,
+        server_id: String,
+        input: CreateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let resp = client
+                .api()
+                .groups()
+                .create(sdk::CreateGroupRequest {
+                    name: input.name,
+                    position: i64::from(input.position),
+                    visibility: core_visibility_to_sdk(input.visibility),
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_group_to_core(&resp.data))
+        })
+    }
+
+    fn update_group(
+        &self,
+        server_id: String,
+        input: UpdateGroupInput,
+    ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let gid = core_snowflake_to_sdk(input.group_id)?;
+            let etag = parse_etag(&input.if_match)?;
+            let resp = client
+                .api()
+                .groups()
+                .update(
+                    gid,
+                    &etag,
+                    sdk::UpdateGroupRequest {
+                        name: Some(input.name),
+                        position: Some(i64::from(input.position)),
+                        visibility: Some(core_visibility_to_sdk(input.visibility)),
+                    },
+                )
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_group_to_core(&resp.data))
+        })
+    }
+
+    fn delete_group(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let gid = core_snowflake_to_sdk(group_id)?;
+            let etag = parse_etag(&if_match)?;
+            client
+                .api()
+                .groups()
+                .delete(gid, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn list_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let gid = core_snowflake_to_sdk(group_id)?;
+            let entries = collect_all_pages(|page| {
+                let api = client.api().clone();
+                async move { api.groups().list_access(gid, page).await }
+            })
+            .await?;
+            Ok(entries.into_iter().map(sdk_access_entry_to_core).collect())
+        })
+    }
+
+    fn add_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let gid = core_snowflake_to_sdk(group_id)?;
+            let etag = parse_etag(&if_match)?;
+            let principal = core_principal_to_sdk(principal)?;
+            let resp = client
+                .api()
+                .groups()
+                .add_access(gid, &etag, principal)
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_access_entry_to_core(resp.data))
+        })
+    }
+
+    fn delete_group_access(
+        &self,
+        server_id: String,
+        group_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let gid = core_snowflake_to_sdk(group_id)?;
+            let aid = core_snowflake_to_sdk(access_id)?;
+            let etag = parse_etag(&if_match)?;
+            client
+                .api()
+                .groups()
+                .delete_access(gid, aid, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn create_channel(
+        &self,
+        server_id: String,
+        input: CreateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let group_id = input.group_id.map(core_snowflake_to_sdk).transpose()?;
+            let resp = client
+                .api()
+                .channels()
+                .create(sdk::CreateChannelRequest {
+                    group_id,
+                    name: input.name,
+                    mode: core_channel_mode_to_sdk(input.mode),
+                    temporary: input.temporary,
+                    visibility: core_visibility_to_sdk(input.visibility),
+                    capacity: i64::from(input.capacity),
+                    position: i64::from(input.position),
+                    pinned: input.pinned,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_channel_to_core(&resp.data))
+        })
+    }
+
+    fn update_channel(
+        &self,
+        server_id: String,
+        input: UpdateChannelInput,
+    ) -> BoxFuture<'_, Result<Channel, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(input.channel_id)?;
+            let etag = parse_etag(&input.if_match)?;
+            let group_id = input.group_id.map(core_snowflake_to_sdk).transpose()?;
+            let resp = client
+                .api()
+                .channels()
+                .update(
+                    cid,
+                    &etag,
+                    sdk::UpdateChannelRequest {
+                        group_id: Some(group_id),
+                        name: Some(input.name),
+                        visibility: Some(core_visibility_to_sdk(input.visibility)),
+                        capacity: Some(i64::from(input.capacity)),
+                        position: Some(i64::from(input.position)),
+                        pinned: Some(input.pinned),
+                    },
+                )
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_channel_to_core(&resp.data))
+        })
+    }
+
+    fn delete_channel(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(channel_id)?;
+            let etag = parse_etag(&if_match)?;
+            client
+                .api()
+                .channels()
+                .delete(cid, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn list_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(channel_id)?;
+            let entries = collect_all_pages(|page| {
+                let api = client.api().clone();
+                async move { api.channels().list_access(cid, page).await }
+            })
+            .await?;
+            Ok(entries.into_iter().map(sdk_access_entry_to_core).collect())
+        })
+    }
+
+    fn add_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        if_match: String,
+        principal: AccessPrincipal,
+        grant_parent: bool,
+    ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(channel_id)?;
+            let etag = parse_etag(&if_match)?;
+            let principal = core_principal_to_sdk(principal)?;
+            let grant = if grant_parent {
+                match resolve_parent_group_etag(&client, cid).await? {
+                    Some(parent_etag) => sdk::ChannelAccessGrant::WithParent {
+                        principal,
+                        parent_etag,
+                    },
+                    None => sdk::ChannelAccessGrant::ChannelOnly(principal),
+                }
+            } else {
+                sdk::ChannelAccessGrant::ChannelOnly(principal)
+            };
+            let resp = client
+                .api()
+                .channels()
+                .add_access(cid, &etag, grant)
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_access_entry_to_core(resp.data.entry))
+        })
+    }
+
+    fn delete_channel_access(
+        &self,
+        server_id: String,
+        channel_id: SnowflakeId,
+        access_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let cid = core_snowflake_to_sdk(channel_id)?;
+            let aid = core_snowflake_to_sdk(access_id)?;
+            let etag = parse_etag(&if_match)?;
+            client
+                .api()
+                .channels()
+                .delete_access(cid, aid, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Members, Moderation & Invites RPCs
+    // -----------------------------------------------------------------------
+
+    fn list_users(&self, server_id: String) -> BoxFuture<'_, Result<Vec<UserDetail>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let users = collect_all_pages(|page| {
+                let api = client.api().clone();
+                async move { api.users().list(page).await }
+            })
+            .await?;
+            Ok(users.into_iter().map(sdk_user_detail_to_core).collect())
+        })
+    }
+
+    fn admin_update_nickname(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        nickname: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .update(
+                    uid,
+                    sdk::UpdateUserRequest {
+                        nickname: Some(nickname),
+                    },
+                )
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn admin_reset_password(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        new_password: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .reset_password(uid, sdk::ResetPasswordRequest::new(new_password))
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn admin_kick_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .kick(uid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn admin_ban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .ban(uid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn admin_unban_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .unban(uid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn admin_delete_user(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            client
+                .api()
+                .users()
+                .delete(uid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn list_invites(&self, server_id: String) -> BoxFuture<'_, Result<Vec<Invite>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let invites = collect_all_pages(|page| {
+                let api = client.api().clone();
+                async move { api.admin().list_invites(page).await }
+            })
+            .await?;
+            Ok(invites.into_iter().map(sdk_invite_to_core).collect())
+        })
+    }
+
+    fn create_invite(
+        &self,
+        server_id: String,
+        input: CreateInviteInput,
+    ) -> BoxFuture<'_, Result<CreatedInvite, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let role = if input.role_key.trim().is_empty() {
+                None
+            } else {
+                Some(parse_role_key(&input.role_key)?)
+            };
+            let uses = (input.uses > 0).then(|| i64::from(input.uses));
+            let expires_at = expires_after_hours(input.expires_in_hours);
+            let resp = client
+                .api()
+                .admin()
+                .create_invite(sdk::CreateInviteRequest {
+                    role,
+                    uses,
+                    expires_at,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_created_invite_to_core(resp.data))
+        })
+    }
+
+    fn delete_invite(
+        &self,
+        server_id: String,
+        invite_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let iid = core_snowflake_to_sdk(invite_id)?;
+            client
+                .api()
+                .admin()
+                .delete_invite(iid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // RBAC Roles, Bindings, Permission Matrix & Ownership Transfer RPCs
+    // -----------------------------------------------------------------------
+
+    fn create_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: i64,
+    ) -> BoxFuture<'_, Result<Role, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let role_key = parse_role_key(&key)?;
+            let resp = client
+                .api()
+                .rbac()
+                .create_role(sdk::CreateRoleRequest {
+                    key: role_key,
+                    display_name,
+                    rank,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_role_to_core(&resp.data))
+        })
+    }
+
+    fn update_role(
+        &self,
+        server_id: String,
+        key: String,
+        display_name: String,
+        rank: Option<i64>,
+    ) -> BoxFuture<'_, Result<Role, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let role_key = parse_role_key(&key)?;
+            let etag = resolve_role_etag(&client, &role_key).await?;
+            let resp = client
+                .api()
+                .rbac()
+                .update_role(
+                    &role_key,
+                    &etag,
+                    sdk::UpdateRoleRequest {
+                        display_name: Some(display_name),
+                        rank,
+                    },
+                )
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_role_to_core(&resp.data))
+        })
+    }
+
+    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let role_key = parse_role_key(&key)?;
+            let etag = resolve_role_etag(&client, &role_key).await?;
+            client
+                .api()
+                .rbac()
+                .delete_role(&role_key, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn list_bindings(
+        &self,
+        server_id: String,
+    ) -> BoxFuture<'_, Result<Vec<RoleBinding>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let bindings = collect_all_pages(|page| {
+                let api = client.api().clone();
+                async move {
+                    api.rbac()
+                        .list_bindings(sdk::ListBindingsQuery {
+                            user_id: None,
+                            scope: None,
+                            page,
+                        })
+                        .await
+                }
+            })
+            .await?;
+            Ok(bindings.into_iter().map(sdk_role_binding_to_core).collect())
+        })
+    }
+
+    fn create_binding(
+        &self,
+        server_id: String,
+        user_id: SnowflakeId,
+        role_key: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<RoleBinding, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(user_id)?;
+            let role_key = parse_role_key(&role_key)?;
+            let scope = core_scope_to_sdk(scope)?;
+            let resp = client
+                .api()
+                .rbac()
+                .create_binding(sdk::CreateBindingRequest {
+                    user_id: uid,
+                    role_key,
+                    scope,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_role_binding_to_core(resp.data))
+        })
+    }
+
+    fn delete_binding(
+        &self,
+        server_id: String,
+        binding_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let bid = core_snowflake_to_sdk(binding_id)?;
+            client
+                .api()
+                .rbac()
+                .delete_binding(bid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn get_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let scope = core_scope_to_sdk(scope)?;
+            let resp = client
+                .api()
+                .rbac()
+                .get_config(scope)
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_permission_config_to_core(resp.data))
+        })
+    }
+
+    fn update_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+        config: BTreeMap<String, BTreeSet<Permission>>,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let scope = core_scope_to_sdk(scope)?;
+            let etag = parse_etag(&if_match)?;
+            let mut mapped: BTreeMap<sdk::RoleKey, Vec<sdk::Permission>> = BTreeMap::new();
+            for (role, perms) in config {
+                let role_key = parse_role_key(&role)?;
+                let list = perms.into_iter().map(core_permission_to_sdk).collect();
+                mapped.insert(role_key, list);
+            }
+            let resp = client
+                .api()
+                .rbac()
+                .update_config(scope, &etag, mapped)
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_permission_config_to_core(resp.data))
+        })
+    }
+
+    fn reset_permission_config(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let scope = core_scope_to_sdk(scope)?;
+            let etag = parse_etag(&if_match)?;
+            let resp = client
+                .api()
+                .rbac()
+                .reset_config(scope, &etag)
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_permission_config_to_core(resp.data))
+        })
+    }
+
+    fn transfer_ownership(
+        &self,
+        server_id: String,
+        target_user_id: SnowflakeId,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let uid = core_snowflake_to_sdk(target_user_id)?;
+            client
+                .api()
+                .rbac()
+                .transfer_owner(uid)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    // -----------------------------------------------------------------------
+    // Moderation Mutes & Server Metrics RPCs
+    // -----------------------------------------------------------------------
+
+    fn list_mutes(
+        &self,
+        server_id: String,
+        scope: ScopeRef,
+        kind_filter: Option<MuteKind>,
+    ) -> BoxFuture<'_, Result<Vec<Mute>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let scope = core_scope_to_sdk(scope)?;
+            let kind = kind_filter.map(core_mute_kind_to_sdk);
+            let mutes = collect_all_pages(|page| {
+                let api = client.api().clone();
+                let kind = kind.clone();
+                async move {
+                    api.moderation()
+                        .list(sdk::ListMutesQuery {
+                            scope,
+                            user_id: None,
+                            kind,
+                            page,
+                        })
+                        .await
+                }
+            })
+            .await?;
+            Ok(mutes.into_iter().map(sdk_mute_to_core).collect())
+        })
+    }
+
+    fn create_mute(
+        &self,
+        server_id: String,
+        input: CreateMuteInput,
+    ) -> BoxFuture<'_, Result<Mute, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let scope = core_scope_to_sdk(input.scope)?;
+            let user_id = core_snowflake_to_sdk(input.user_id)?;
+            let reason = (!input.reason.trim().is_empty()).then_some(input.reason);
+            let resp = client
+                .api()
+                .moderation()
+                .create(sdk::CreateMuteRequest {
+                    scope,
+                    user_id,
+                    kind: core_mute_kind_to_sdk(input.kind),
+                    expires_at: expires_after_minutes(input.duration_minutes),
+                    reason,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_mute_to_core(resp.data))
+        })
+    }
+
+    fn update_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+        duration_minutes: Option<u64>,
+        reason: String,
+    ) -> BoxFuture<'_, Result<Mute, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let mid = core_snowflake_to_sdk(mute_id)?;
+            let etag = parse_etag(&if_match)?;
+            let resp = client
+                .api()
+                .moderation()
+                .update(
+                    mid,
+                    &etag,
+                    sdk::UpdateMuteRequest {
+                        reason: Some(reason),
+                        expires_at: Some(expires_after_minutes(duration_minutes)),
+                    },
+                )
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(sdk_mute_to_core(resp.data))
+        })
+    }
+
+    fn delete_mute(
+        &self,
+        server_id: String,
+        mute_id: SnowflakeId,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let mid = core_snowflake_to_sdk(mute_id)?;
+            let etag = parse_etag(&if_match)?;
+            client
+                .api()
+                .moderation()
+                .delete(mid, &etag)
+                .await
+                .map(|_| ())
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+    }
+
+    fn get_metrics(&self, server_id: String) -> BoxFuture<'_, Result<ServerMetrics, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (_, client) = client_for(&shared, &server_id)?;
+            let resp = client
+                .api()
+                .admin()
+                .metrics()
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            Ok(admin_metrics_to_server_metrics(&resp.data))
+        })
+    }
+}

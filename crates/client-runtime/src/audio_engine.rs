@@ -1,0 +1,119 @@
+//! Local audio engine boundary separating `client-runtime` from `AudioKit`.
+//!
+//! While `AudioKit` is undergoing its own refactor, [`StubAudioEngine`] provides a clean,
+//! zero-mock-hardware fallback that reports only the OS default endpoints and accepts voice
+//! session handles safely without dropping control-plane or UDP path validation functionality.
+
+use client_core::model::{
+    AudioDeviceEntry, AudioDeviceKind, LocalAudioSettings, LocalUserAudio,
+    SYSTEM_DEFAULT_DEVICE_ID, SnowflakeId,
+};
+use zephyrvox_sdk::VoiceSession;
+
+/// Abstract audio pipeline contract consumed by [`crate::SdkRuntime`].
+///
+/// Once the refactored `AudioKit` crate lands, a real implementation will bind microphone
+/// capture, DSP/VAD/PTT, Opus encode/decode, per-user mixing, and desktop loopback capture
+/// directly to the active [`VoiceSession`] without modifying `client-runtime` or the UI shell.
+pub trait AudioEngine: Send + Sync + 'static {
+    /// Returns the initial enumerated microphone input devices.
+    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry>;
+
+    /// Returns the initial enumerated speaker/headphone output devices.
+    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry>;
+
+    /// Applies updated client-local audio settings (devices, volumes, VAD/PTT, DSP, mute state).
+    fn apply_settings(&self, settings: LocalAudioSettings);
+
+    /// Applies updated per-participant playback mix settings.
+    fn update_peer_mix(&self, user_id: SnowflakeId, audio: LocalUserAudio);
+
+    /// Attaches or detaches the live UDP [`VoiceSession`] carrying encoded media frames.
+    fn attach_voice_session(&self, session: Option<VoiceSession>);
+
+    /// Begins capturing desktop/process loopback audio for `source_id` onto stream type `2`.
+    fn start_desktop_capture(&self, source_id: String);
+
+    /// Stops active desktop/process loopback audio capture.
+    fn stop_desktop_capture(&self);
+
+    /// Releases hardware audio streams cleanly during application shutdown.
+    fn shutdown(&self);
+}
+
+/// Safe placeholder [`AudioEngine`] used until `AudioKit` integration is wired in.
+#[derive(Debug, Default)]
+pub struct StubAudioEngine;
+
+impl AudioEngine for StubAudioEngine {
+    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry> {
+        vec![AudioDeviceEntry {
+            id: SYSTEM_DEFAULT_DEVICE_ID.to_owned(),
+            kind: AudioDeviceKind::SystemDefaultInput,
+            raw_name: String::new(),
+        }]
+    }
+
+    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry> {
+        vec![AudioDeviceEntry {
+            id: SYSTEM_DEFAULT_DEVICE_ID.to_owned(),
+            kind: AudioDeviceKind::SystemDefaultOutput,
+            raw_name: String::new(),
+        }]
+    }
+
+    fn apply_settings(&self, settings: LocalAudioSettings) {
+        tracing::trace!(
+            target: "client_runtime::audio",
+            input = %settings.input_device,
+            output = %settings.output_device,
+            mic_muted = settings.is_mic_muted(),
+            deafened = settings.is_deafened(),
+            "audio settings updated (AudioKit stub)"
+        );
+    }
+
+    fn update_peer_mix(&self, user_id: SnowflakeId, audio: LocalUserAudio) {
+        tracing::trace!(
+            target: "client_runtime::audio",
+            %user_id,
+            mic_volume = audio.mic_volume,
+            desktop_volume = audio.desktop_volume,
+            locally_muted = audio.locally_muted,
+            "peer audio mix updated (AudioKit stub)"
+        );
+    }
+
+    fn attach_voice_session(&self, session: Option<VoiceSession>) {
+        match session {
+            Some(sess) => tracing::debug!(
+                target: "client_runtime::audio",
+                session_id = %sess.session_id(),
+                channel_id = %sess.channel_id(),
+                encrypted = sess.is_encrypted(),
+                "voice session attached to AudioEngine stub"
+            ),
+            None => tracing::debug!(
+                target: "client_runtime::audio",
+                "voice session detached from AudioEngine stub"
+            ),
+        }
+    }
+
+    fn start_desktop_capture(&self, source_id: String) {
+        tracing::debug!(
+            target: "client_runtime::audio",
+            %source_id,
+            "desktop audio capture requested (AudioKit stub)"
+        );
+    }
+
+    fn stop_desktop_capture(&self) {
+        tracing::debug!(
+            target: "client_runtime::audio",
+            "desktop audio capture stopped (AudioKit stub)"
+        );
+    }
+
+    fn shutdown(&self) {}
+}
