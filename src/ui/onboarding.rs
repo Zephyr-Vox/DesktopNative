@@ -62,12 +62,10 @@ impl OnboardingView {
             }),
             host_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .default_value("localhost")
                     .placeholder(t!("app.onboarding.host_placeholder").to_string())
             }),
             port_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .default_value("8745")
                     .placeholder(t!("app.onboarding.port_placeholder").to_string())
             }),
             fp_input: cx.new(|cx| {
@@ -85,12 +83,10 @@ impl OnboardingView {
             }),
             username_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .default_value("alice")
                     .placeholder(t!("app.onboarding.username_placeholder").to_string())
             }),
             password_input: cx.new(|cx| {
                 InputState::new(window, cx)
-                    .default_value("Secret123")
                     .placeholder(t!("app.onboarding.password_placeholder").to_string())
                     .masked(true)
             }),

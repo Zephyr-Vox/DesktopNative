@@ -4,7 +4,7 @@ use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
 };
 use crate::ui::components::{
-    context_menu_button, context_menu_button_loading, secondary_tag, server_monogram, warning_tag,
+    context_menu_button, context_menu_button_loading, server_monogram, success_tag, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH};
@@ -378,7 +378,7 @@ pub fn render_server_context_menu(
                                             )
                                             .child(div().flex_shrink_0().child(
                                                 if profile.card.tls {
-                                                    secondary_tag(t!("app.server_menu.tls_pinned"))
+                                                    success_tag(t!("app.server_menu.tls_pinned"))
                                                 } else {
                                                     warning_tag(t!(
                                                         "app.server_menu.plaintext_badge"

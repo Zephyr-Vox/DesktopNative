@@ -165,11 +165,11 @@ impl ServerCard {
         cloned
     }
 
-    /// Returns a short display summary of the fingerprint (`abcd1234...ef567890`).
+    /// Returns a display summary of the SPKI fingerprint (`16...16` hex characters) for cards.
     pub fn short_fingerprint(&self) -> Option<String> {
         let fp = self.fingerprint.as_deref()?;
-        if fp.len() >= 16 {
-            Some(format!("{}...{}", &fp[..8], &fp[fp.len() - 8..]))
+        if fp.len() > 36 {
+            Some(format!("{}...{}", &fp[..16], &fp[fp.len() - 16..]))
         } else {
             Some(fp.to_string())
         }

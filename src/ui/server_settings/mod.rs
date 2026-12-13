@@ -228,7 +228,8 @@ impl ServerSettingsView {
                             let full_fp = full_fingerprint.clone();
                             h_flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap_2()
+                                .child(success_tag(t!("app.server_menu.tls_pinned")))
                                 .child(
                                     div()
                                         .text_sm()
