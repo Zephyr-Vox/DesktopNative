@@ -11,9 +11,9 @@ use crate::credentials::PlatformCredentialStore;
 use crate::persistence::{PersistedRegistry, PersistedServerEntry, SettingsStore, save_registry};
 use crate::presence_sync::spawn_server_presence_sync;
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthStatus, DEFAULT_AVATAR_BASE_PATH, PresenceStatus,
-    RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata, ServerProfile,
-    ServerSnapshot, SnowflakeId, UserPresence, VoiceEndpoint, VoiceStats,
+    ActivityPrivacy, AppError, AuthStatus, DEFAULT_AVATAR_BASE_PATH, DesktopAudioSourceEntry,
+    PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata,
+    ServerProfile, ServerSnapshot, SnowflakeId, UserPresence, VoiceEndpoint, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
 use client_platform::PlatformBundle;
@@ -53,7 +53,7 @@ pub struct RuntimeShared {
     pub telemetry_tx: WatchSender<VoiceTelemetry>,
     /// Ordered registry of saved servers and the currently focused server ID.
     pub registry: RwLock<ServerRegistryState>,
-    /// Serializes atomic `servers.json` writes.
+    /// Serializes atomic `servers.json` writes across background tasks.
     pub persist_lock: StdMutex<()>,
     /// Global throttled activity output from the cross-platform `ActivityFsm`.
     pub published_activity: RwLock<Option<PublishedActivity>>,
@@ -61,6 +61,8 @@ pub struct RuntimeShared {
     pub activity_cmd_tx: StdMutex<
         Option<tokio::sync::mpsc::UnboundedSender<crate::presence_sync::ActivityCoordinatorCmd>>,
     >,
+    /// Latest enumerated running desktop windows eligible for process loopback capture.
+    pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
 }
 
 /// In-memory ordered map of live [`ServerSlot`] entries.

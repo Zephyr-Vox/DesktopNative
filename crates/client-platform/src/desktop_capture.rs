@@ -1,7 +1,7 @@
 //! OS desktop audio capture target enumeration (system loopback + per-application windows).
 
 use crate::PlatformError;
-use client_core::model::{DesktopAudioSourceEntry, DesktopAudioSourceKind};
+use client_core::model::DesktopAudioSourceEntry;
 use client_core::runtime::EventSender;
 
 /// Feature matrix describing which desktop audio capture modes the current OS supports.
@@ -52,11 +52,7 @@ impl DesktopCaptureEnumerator for StubDesktopCaptureEnumerator {
     }
 
     fn primary_sources(&self) -> Vec<DesktopAudioSourceEntry> {
-        vec![DesktopAudioSourceEntry {
-            id: "system_loopback".to_string(),
-            kind: DesktopAudioSourceKind::SystemLoopback,
-            raw_name: String::new(),
-        }]
+        vec![DesktopAudioSourceEntry::system_loopback()]
     }
 
     fn list_running_windows(&self) -> Result<Vec<DesktopAudioSourceEntry>, PlatformError> {

@@ -5,17 +5,21 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
-    IconLabel, audio_device_label, desktop_source_icon, desktop_source_label, volume_slider_header,
+    IconLabel, audio_device_label, desktop_quick_source_label, desktop_source_icon,
+    desktop_source_label, status_dot, volume_slider_header,
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use client_core::model::{
-    LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, VoiceStats,
+    DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT,
+    MAX_DESKTOP_AUDIO_VOLUME_PERCENT, VoiceStats, filter_fallback_desktop_windows,
+    resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     switch::Switch,
     v_flex,
@@ -474,12 +478,21 @@ pub fn render_desktop_audio_flyout(
     let other_open = store.read(cx).desktop_other_sources_open();
     let primary_sources = store.read(cx).desktop_audio_sources().to_vec();
     let running_windows = store.read(cx).running_audio_windows().to_vec();
+    let quick_sources = audio.desktop_quick_sources.clone();
+    let fallback_windows: Vec<DesktopAudioSourceEntry> =
+        filter_fallback_desktop_windows(&running_windows, &quick_sources)
+            .into_iter()
+            .cloned()
+            .collect();
     let active_source = audio
         .local_desktop_audio_sharing
         .then_some(audio.desktop_source.as_deref())
         .flatten();
-    let custom_window_selected = active_source
-        .is_some_and(|src| running_windows.iter().any(|entry| entry.id.as_str() == src));
+    let custom_window_selected = active_source.is_some_and(|src| {
+        fallback_windows
+            .iter()
+            .any(|entry| entry.id.as_str() == src)
+    });
 
     v_flex()
         .id("capsule-desktop-flyout")
@@ -491,9 +504,106 @@ pub fn render_desktop_audio_flyout(
         .child(
             v_flex()
                 .gap_0p5()
+                .children(quick_sources.into_iter().enumerate().map(|(idx, preset)| {
+                    let matched =
+                        resolve_quick_source_window(&preset, &running_windows, active_source)
+                            .cloned();
+                    let is_running = matched.is_some();
+                    let display_label = desktop_quick_source_label(&preset);
+                    let icon = desktop_source_icon(preset.kind);
+                    let selected = matched
+                        .as_ref()
+                        .is_some_and(|win| active_source == Some(win.id.as_str()));
+                    let has_active_audio = matched.as_ref().is_some_and(|win| win.has_active_audio);
+                    let store_hover = store.clone();
+                    let store_click = store.clone();
+
+                    h_flex()
+                        .id(("desk-quick-opt", idx))
+                        .w_full()
+                        .h_8()
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .rounded_md()
+                        .when(is_running, |row| {
+                            row.cursor_pointer()
+                                .hover(|s| s.bg(cx.theme().sidebar_accent))
+                        })
+                        .when(!is_running, |row| row.opacity(0.6))
+                        .on_hover(move |hovered, _, cx| {
+                            if *hovered {
+                                with_store(&store_hover, cx, |s, cx| {
+                                    s.set_desktop_other_sources_open(false, cx);
+                                });
+                            }
+                        })
+                        .when_some(matched, |row, win_entry| {
+                            let target_id = win_entry.id;
+                            row.on_click(move |_, _, cx| {
+                                let target_id = target_id.clone();
+                                with_store(&store_click, cx, |s, cx| {
+                                    s.start_local_desktop_audio(target_id, cx);
+                                });
+                            })
+                        })
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(icon)
+                                        .small()
+                                        .flex_shrink_0()
+                                        .text_color(if selected {
+                                            cx.theme().success
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .when(!has_active_audio && !selected, |d| {
+                                            d.text_color(cx.theme().foreground)
+                                        })
+                                        .child(display_label),
+                                ),
+                        )
+                        .map(|row| {
+                            if selected {
+                                row.child(
+                                    Icon::new(IconName::Check)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().success),
+                                )
+                            } else if has_active_audio {
+                                row.child(status_dot(cx.theme().success, px(6.)))
+                            } else if !is_running {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.voice.source_not_running")),
+                                )
+                            } else {
+                                row
+                            }
+                        })
+                }))
                 .children(
                     primary_sources
                         .into_iter()
+                        .filter(|s| s.kind == DesktopAudioSourceKind::SystemLoopback)
                         .enumerate()
                         .map(|(idx, source)| {
                             let selected = active_source == Some(source.id.as_str());
@@ -650,12 +760,29 @@ pub fn render_desktop_audio_flyout(
                                                     })
                                                     .child(
                                                         v_flex()
-                                                            .w(px(216.))
+                                                            .w(px(236.))
+                                                            .max_h(px(280.))
+                                                            .overflow_y_scrollbar()
                                                             .popover_style(cx)
                                                             .p_2()
                                                             .gap_0p5()
+                                                            .when(fallback_windows.is_empty(), |menu| {
+                                                                menu.child(
+                                                                    div()
+                                                                        .px_2()
+                                                                        .py_1p5()
+                                                                        .text_xs()
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .muted_foreground,
+                                                                        )
+                                                                        .child(t!(
+                                                                            "app.voice.no_other_sources"
+                                                                        )),
+                                                                )
+                                                            })
                                                             .children(
-                                                                running_windows
+                                                                fallback_windows
                                                                     .into_iter()
                                                                     .enumerate()
                                                                     .map(|(idx, win_src)| {
@@ -663,6 +790,8 @@ pub fn render_desktop_audio_flyout(
                                                                             == Some(
                                                                                 win_src.id.as_str(),
                                                                             );
+                                                                        let has_audio =
+                                                                            win_src.has_active_audio;
                                                                         let label =
                                                                             desktop_source_label(
                                                                                 &win_src,
@@ -719,9 +848,8 @@ pub fn render_desktop_audio_flyout(
                                                                                     .text_xs()
                                                                                     .child(label),
                                                                             )
-                                                                            .when(
-                                                                                selected,
-                                                                                |row| {
+                                                                            .map(|row| {
+                                                                                if selected {
                                                                                     row.child(
                                                                                         Icon::new(
                                                                                             IconName::Check,
@@ -733,8 +861,16 @@ pub fn render_desktop_audio_flyout(
                                                                                                 .success,
                                                                                         ),
                                                                                     )
-                                                                                },
-                                                                            )
+                                                                                } else if has_audio {
+                                                                                    row.child(status_dot(
+                                                                                        cx.theme()
+                                                                                            .success,
+                                                                                        px(6.),
+                                                                                    ))
+                                                                                } else {
+                                                                                    row
+                                                                                }
+                                                                            })
                                                                     }),
                                                             ),
                                                     ),

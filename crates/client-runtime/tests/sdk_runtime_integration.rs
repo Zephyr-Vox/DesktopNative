@@ -3,14 +3,16 @@
 
 use client_core::model::{
     ActivityPrivacy, AppError, AuthRevokedReason, AvatarAsset, AvatarUploadInput, ClientSettings,
-    CloseWindowAction, CloseWindowBehavior, LocalInputMode, LocalUserAudio, LocalVoiceMuteState,
-    PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState, SnowflakeId,
-    ThemePreference, UpdateGroupInput, Visibility,
+    CloseWindowAction, CloseWindowBehavior, DesktopAudioSourceEntry, DesktopAudioSourceKind,
+    DesktopQuickSource, LocalInputMode, LocalUserAudio, LocalVoiceMuteState, PresenceStatus,
+    RegistrationMode, ServerCard, ServerConnectionState, SnowflakeId, ThemePreference,
+    UpdateGroupInput, Visibility,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry};
 use client_platform::{
-    ActivityDetector, ActivitySignal, ActivitySnapshot, MediaListeningObservation,
-    MediaPlaybackState, PlatformBundle, PlatformError, PowerNetworkEvent, PowerNetworkMonitor,
+    ActivityDetector, ActivitySignal, ActivitySnapshot, DesktopCaptureCapabilities,
+    DesktopCaptureEnumerator, MediaListeningObservation, MediaPlaybackState, PlatformBundle,
+    PlatformError, PowerNetworkEvent, PowerNetworkMonitor,
 };
 use client_runtime::{SdkRuntime, SdkRuntimeConfig};
 use serde_json::json;
@@ -548,6 +550,56 @@ impl PowerNetworkMonitor for FakePowerMonitor {
     }
 }
 
+struct FakeDesktopCaptureEnumerator {
+    windows: Mutex<Vec<DesktopAudioSourceEntry>>,
+    tx: Mutex<Option<EventSender<Vec<DesktopAudioSourceEntry>>>>,
+}
+
+impl FakeDesktopCaptureEnumerator {
+    fn new(windows: Vec<DesktopAudioSourceEntry>) -> Self {
+        Self {
+            windows: Mutex::new(windows),
+            tx: Mutex::new(None),
+        }
+    }
+
+    fn emit(&self, next: Vec<DesktopAudioSourceEntry>) {
+        *self.windows.lock().expect("fake windows") = next.clone();
+        if let Some(tx) = self.tx.lock().expect("fake capture tx").as_ref() {
+            tx.send(next);
+        }
+    }
+}
+
+impl DesktopCaptureEnumerator for FakeDesktopCaptureEnumerator {
+    fn capabilities(&self) -> DesktopCaptureCapabilities {
+        DesktopCaptureCapabilities {
+            system_loopback: true,
+            per_app_loopback: true,
+        }
+    }
+
+    fn primary_sources(&self) -> Vec<DesktopAudioSourceEntry> {
+        vec![DesktopAudioSourceEntry::system_loopback()]
+    }
+
+    fn list_running_windows(&self) -> Result<Vec<DesktopAudioSourceEntry>, PlatformError> {
+        Ok(self.windows.lock().expect("fake windows").clone())
+    }
+
+    fn start_watcher(
+        &self,
+        changes_tx: EventSender<Vec<DesktopAudioSourceEntry>>,
+    ) -> Result<(), PlatformError> {
+        *self.tx.lock().expect("fake capture tx") = Some(changes_tx);
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        *self.tx.lock().expect("fake capture tx") = None;
+    }
+}
+
 async fn recv_presence_set(ws: &mut zephyrvox_testkit::MockWsHandle) -> serde_json::Value {
     loop {
         let msg = tokio::time::timeout(Duration::from_secs(5), ws.recv())
@@ -920,5 +972,78 @@ async fn avatar_upload_caches_and_fetch_avatar_serves_from_disk_cache() {
     assert!(!cached_path.exists());
 
     drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn desktop_capture_watcher_and_audio_settings_persist_across_restarts() {
+    let dir = unique_test_dir("desktop-capture-persist");
+    let win1 = DesktopAudioSourceEntry::application_window(
+        "winproc:100",
+        "YouTube - Google Chrome",
+        "chrome.exe",
+        true,
+    );
+    let win2 =
+        DesktopAudioSourceEntry::application_window("winproc:200", "OBS 30.2", "obs64.exe", false);
+
+    let fake_capture = Arc::new(FakeDesktopCaptureEnumerator::new(vec![win1.clone()]));
+    let mut platform = PlatformBundle::for_testing(&dir);
+    platform.desktop_capture = Arc::clone(&fake_capture) as _;
+
+    let cfg = SdkRuntimeConfig::new(platform).with_worker_threads(1);
+    let (runtime, mut channels) = SdkRuntime::spawn_with_config(cfg);
+
+    assert_eq!(runtime.initial_running_windows(), vec![win1.clone()]);
+    assert_eq!(
+        runtime.initial_settings().audio.desktop_quick_sources,
+        DesktopQuickSource::default_presets()
+    );
+
+    // Duplicate emission is ignored; real change arrives on RuntimeEvent::RunningAudioWindowsChanged.
+    fake_capture.emit(vec![win1.clone()]);
+    fake_capture.emit(vec![win1.clone(), win2.clone()]);
+    let ev = tokio::time::timeout(Duration::from_secs(2), channels.events.recv())
+        .await
+        .expect("capture event timeout")
+        .expect("event channel open");
+    match ev {
+        RuntimeEvent::RunningAudioWindowsChanged(list) => {
+            assert_eq!(list, vec![win1.clone(), win2.clone()]);
+        }
+        other => panic!("expected RunningAudioWindowsChanged, got {other:?}"),
+    }
+    assert_eq!(runtime.initial_running_windows(), vec![win1, win2]);
+
+    // Customize quick sources and set transient sharing flag, then drop runtime to flush disk.
+    let mut updated_settings = runtime.initial_settings();
+    updated_settings.audio.desktop_source = Some("winproc:200".into());
+    updated_settings.audio.local_desktop_audio_sharing = true;
+    updated_settings
+        .audio
+        .desktop_quick_sources
+        .push(DesktopQuickSource {
+            executable: "obs64.exe".into(),
+            label: "OBS Studio".into(),
+            kind: DesktopAudioSourceKind::ApplicationWindow,
+        });
+    runtime.save_settings(updated_settings);
+    drop(runtime);
+
+    // Cold-start a fresh runtime on the same directory and verify persisted quick sources & cleanup.
+    let platform2 = PlatformBundle::for_testing(&dir);
+    let (runtime2, _channels2) =
+        SdkRuntime::spawn_with_config(SdkRuntimeConfig::new(platform2).with_worker_threads(1));
+    let reloaded = runtime2.initial_settings().audio;
+    assert!(!reloaded.local_desktop_audio_sharing);
+    assert_eq!(reloaded.desktop_source, None);
+    assert!(
+        reloaded
+            .desktop_quick_sources
+            .iter()
+            .any(|p| p.executable == "obs64.exe" && p.label == "OBS Studio")
+    );
+
+    drop(runtime2);
     let _ = std::fs::remove_dir_all(&dir);
 }

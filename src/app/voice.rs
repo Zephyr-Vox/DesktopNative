@@ -3,8 +3,9 @@
 use crate::app::{AppStore, PendingOp};
 use crate::audio::SoundCue;
 use client_core::model::{
-    AudioDeviceEntry, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
-    MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
+    AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAudioSettings,
+    LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot,
+    SnowflakeId, desktop_executable_matches, normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -56,6 +57,9 @@ impl AppStore {
         windows: Vec<DesktopAudioSourceEntry>,
         cx: &mut Context<Self>,
     ) {
+        if self.running_audio_windows == windows {
+            return;
+        }
         self.running_audio_windows = windows;
         if let Some(active) = self.local_audio.desktop_source.as_deref() {
             let exists_primary = self
@@ -213,6 +217,64 @@ impl AppStore {
             ));
         self.persist_settings();
         cx.notify();
+    }
+
+    /// Enables or disables a curated common software entry in the primary desktop audio menu,
+    /// preserving canonical catalog ordering.
+    pub fn set_desktop_quick_source_enabled(
+        &mut self,
+        preset: DesktopQuickSource,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let exe = normalize_quick_source_executable(&preset.executable);
+        if exe.is_empty() {
+            return;
+        }
+        let currently_enabled = self
+            .local_audio
+            .desktop_quick_sources
+            .iter()
+            .any(|item| desktop_executable_matches(&item.executable, &exe));
+        if currently_enabled == enabled {
+            return;
+        }
+        self.update_local_audio(
+            |a| {
+                if enabled {
+                    let catalog = DesktopQuickSource::catalog_presets();
+                    let mut existing = std::mem::take(&mut a.desktop_quick_sources);
+                    existing.push(DesktopQuickSource {
+                        executable: exe.clone(),
+                        label: preset.label.clone(),
+                        kind: preset.kind,
+                    });
+                    let mut ordered = Vec::with_capacity(existing.len());
+                    for entry in catalog {
+                        if let Some(pos) = existing.iter().position(|item| {
+                            desktop_executable_matches(&item.executable, &entry.executable)
+                        }) {
+                            ordered.push(existing.remove(pos));
+                        }
+                    }
+                    ordered.extend(existing);
+                    a.desktop_quick_sources = ordered;
+                } else {
+                    a.desktop_quick_sources
+                        .retain(|item| !desktop_executable_matches(&item.executable, &exe));
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Restores the default primary desktop audio software preset list.
+    pub fn reset_desktop_quick_sources(&mut self, cx: &mut Context<Self>) {
+        let defaults = DesktopQuickSource::default_presets();
+        if self.local_audio.desktop_quick_sources == defaults {
+            return;
+        }
+        self.update_local_audio(|a| a.desktop_quick_sources = defaults, cx);
     }
 
     /// Adjusts local per-user audio mix settings for `user_id` on the active server and forwards

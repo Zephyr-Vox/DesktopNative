@@ -3,17 +3,21 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    audio_device_label, close_hide_action_label, hotkey_setting_field, labeled_button,
-    setting_dropdown_button,
+    audio_device_label, close_hide_action_label, desktop_quick_source_label, desktop_source_icon,
+    hotkey_setting_field, labeled_button, setting_dropdown_button, status_dot,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
 };
-use client_core::model::{CloseWindowBehavior, LocalAudioSettings, LocalInputMode};
+use client_core::model::{
+    CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
+    desktop_executable_matches, resolve_quick_source_window,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Size, ThemeMode,
+    ActiveTheme as _, Icon, Sizable as _, Size, ThemeMode,
+    checkbox::Checkbox,
     group_box::GroupBoxVariant,
     h_flex,
     setting::{
@@ -25,8 +29,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Axis, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, px,
+    AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -354,6 +359,176 @@ impl AppSettingsView {
                         )
                         .id("audio-output-device"),
                     ),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.personal_settings.group_desktop_sources").to_string())
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.quick_sources_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.quick_sources_desc").into();
+                        let store_render = store.clone();
+
+                        SettingItem::render({
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let state = store_render.read(cx);
+                                let enabled_presets = &state.local_audio().desktop_quick_sources;
+                                let running_windows = state.running_audio_windows();
+                                let catalog = DesktopQuickSource::catalog_presets();
+
+                                v_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .child(
+                                        v_flex()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .line_height(px(20.))
+                                                    .child(title.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .line_height(px(16.))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(desc.clone()),
+                                            ),
+                                    )
+                                    .child(v_flex().w_full().children(
+                                        catalog.into_iter().enumerate().map(|(idx, preset)| {
+                                            let checked = enabled_presets.iter().any(|item| {
+                                                desktop_executable_matches(
+                                                    &item.executable,
+                                                    &preset.executable,
+                                                )
+                                            });
+                                            let is_running = resolve_quick_source_window(
+                                                &preset,
+                                                running_windows,
+                                                None,
+                                            )
+                                            .is_some();
+                                            let label = desktop_quick_source_label(&preset);
+                                            let icon = desktop_source_icon(preset.kind);
+                                            let store_toggle = store_render.clone();
+                                            let preset_toggle = preset.clone();
+
+                                            h_flex()
+                                                .id(("quick-src-cfg-row", idx))
+                                                .w_full()
+                                                .gap_2()
+                                                .items_center()
+                                                .justify_between()
+                                                .when(idx > 0, |row| {
+                                                    row.mt_2()
+                                                        .pt_2()
+                                                        .border_t_1()
+                                                        .border_color(cx.theme().border)
+                                                })
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            Icon::new(icon)
+                                                                .small()
+                                                                .flex_shrink_0()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .child(label),
+                                                        )
+                                                        .when(is_running, |row| {
+                                                            row.child(
+                                                                h_flex()
+                                                                    .flex_shrink_0()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child(status_dot(
+                                                                        cx.theme().success,
+                                                                        px(6.),
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(
+                                                                                cx.theme().success,
+                                                                            )
+                                                                            .child(t!(
+                                                                                "app.personal_settings.quick_sources_running_badge"
+                                                                            )),
+                                                                    ),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div().flex_shrink_0().child(
+                                                        Checkbox::new(("quick-src-check", idx))
+                                                            .checked(checked)
+                                                            .on_change(move |val, _, cx| {
+                                                                let preset_toggle =
+                                                                    preset_toggle.clone();
+                                                                with_store(
+                                                                    &store_toggle,
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.set_desktop_quick_source_enabled(
+                                                                            preset_toggle,
+                                                                            *val,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            }),
+                                                    ),
+                                                )
+                                        }),
+                                    ))
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    let presets = &store.read(cx).local_audio().desktop_quick_sources;
+                                    let defaults = DesktopQuickSource::default_presets();
+                                    presets.len() != defaults.len()
+                                        || presets
+                                            .iter()
+                                            .zip(defaults.iter())
+                                            .any(|(a, b)| {
+                                                !desktop_executable_matches(
+                                                    &a.executable,
+                                                    &b.executable,
+                                                ) || a.label != b.label
+                                                    || a.kind != b.kind
+                                            })
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.reset_desktop_quick_sources(cx);
+                                    });
+                                }
+                            },
+                        )
+                        .id("audio-desktop-quick-sources")
+                        .keywords([title.to_string(), desc.to_string()])
+                    }),
             )
             .group(capture_group)
             .group(

@@ -250,10 +250,10 @@ impl ClientRuntime for SdkRuntime {
 
     fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry> {
         self.shared
-            .platform
-            .desktop_capture
-            .list_running_windows()
-            .unwrap_or_default()
+            .running_audio_windows
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy {
