@@ -8,7 +8,7 @@ use client_core::model::{
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, EntityId, Window};
 use rust_i18n::t;
 
 impl AppStore {
@@ -145,6 +145,23 @@ impl AppStore {
             mute: self.local_audio.mute_hotkey.clone(),
             deafen: self.local_audio.deafen_hotkey.clone(),
         });
+    }
+
+    /// Coordinates exclusive hotkey recording ownership so global shortcuts stay suspended while
+    /// a recorder captures input, even across focus handoffs between multiple shortcut fields.
+    pub fn set_hotkey_capture_active(
+        &mut self,
+        recorder_id: EntityId,
+        active: bool,
+        _cx: &mut Context<Self>,
+    ) {
+        if active {
+            self.active_hotkey_recorder = Some(recorder_id);
+            self.window_host.set_hotkeys_suspended(true);
+        } else if self.active_hotkey_recorder == Some(recorder_id) {
+            self.active_hotkey_recorder = None;
+            self.window_host.set_hotkeys_suspended(false);
+        }
     }
 
     /// Starts or switches local desktop audio capture (UDP stream type 2) to `source`.

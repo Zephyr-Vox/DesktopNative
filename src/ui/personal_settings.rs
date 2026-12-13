@@ -3,7 +3,8 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    audio_device_label, close_hide_action_label, labeled_button, setting_dropdown_button,
+    audio_device_label, close_hide_action_label, hotkey_setting_field, labeled_button,
+    setting_dropdown_button,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
@@ -221,27 +222,16 @@ impl AppSettingsView {
                 .id("audio-vad-threshold"),
             );
         } else {
-            capture_group = capture_group.item(
-                SettingItem::new(
-                    t!("app.personal_settings.ptt_hotkey").to_string(),
-                    SettingField::input(
-                        {
-                            let store = store.clone();
-                            move |cx| store.read(cx).local_audio().ptt_hotkey.clone().into()
-                        },
-                        {
-                            let store = store.clone();
-                            move |val, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.update_local_audio(|a| a.ptt_hotkey = val.to_string(), cx);
-                                });
-                            }
-                        },
-                    )
-                    .default_value(defaults.ptt_hotkey.clone()),
-                )
-                .id("audio-ptt-hotkey"),
-            );
+            capture_group = capture_group.item(hotkey_setting_item(
+                "audio-ptt-hotkey",
+                "ptt",
+                t!("app.personal_settings.ptt_hotkey").to_string(),
+                true,
+                defaults.ptt_hotkey.clone(),
+                store.clone(),
+                |a| a.ptt_hotkey.as_str(),
+                |a, val| a.ptt_hotkey = val,
+            ));
         }
 
         let opus_title: SharedString = t!("app.personal_settings.opus_ptime").into();
@@ -709,60 +699,26 @@ impl AppSettingsView {
             .group(
                 SettingGroup::new()
                     .title(t!("app.personal_settings.group_shortcuts").to_string())
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.mute_hotkey").to_string(),
-                            SettingField::input(
-                                {
-                                    let store = store.clone();
-                                    move |cx| {
-                                        store.read(cx).local_audio().mute_hotkey.clone().into()
-                                    }
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.update_local_audio(
-                                                |a| a.mute_hotkey = val.to_string(),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(defaults.mute_hotkey.clone()),
-                        )
-                        .layout(Axis::Horizontal)
-                        .id("shortcuts-mute"),
-                    )
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.deafen_hotkey").to_string(),
-                            SettingField::input(
-                                {
-                                    let store = store.clone();
-                                    move |cx| {
-                                        store.read(cx).local_audio().deafen_hotkey.clone().into()
-                                    }
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.update_local_audio(
-                                                |a| a.deafen_hotkey = val.to_string(),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(defaults.deafen_hotkey),
-                        )
-                        .layout(Axis::Horizontal)
-                        .id("shortcuts-deafen"),
-                    ),
+                    .item(hotkey_setting_item(
+                        "shortcuts-mute",
+                        "mute",
+                        t!("app.personal_settings.mute_hotkey").to_string(),
+                        false,
+                        defaults.mute_hotkey.clone(),
+                        store.clone(),
+                        |a| a.mute_hotkey.as_str(),
+                        |a, val| a.mute_hotkey = val,
+                    ))
+                    .item(hotkey_setting_item(
+                        "shortcuts-deafen",
+                        "deafen",
+                        t!("app.personal_settings.deafen_hotkey").to_string(),
+                        false,
+                        defaults.deafen_hotkey,
+                        store,
+                        |a| a.deafen_hotkey.as_str(),
+                        |a, val| a.deafen_hotkey = val,
+                    )),
             )
     }
 }
@@ -812,4 +768,43 @@ impl Render for AppSettingsView {
             )
             .child(div().flex_1().min_h_0().w_full().child(settings))
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hotkey_setting_item(
+    item_id: &'static str,
+    field_id: &'static str,
+    title: String,
+    allow_standalone_modifier: bool,
+    default_value: String,
+    store: Entity<AppStore>,
+    read_field: fn(&LocalAudioSettings) -> &str,
+    write_field: fn(&mut LocalAudioSettings, String),
+) -> SettingItem {
+    let field = hotkey_setting_field(
+        field_id,
+        allow_standalone_modifier,
+        default_value,
+        {
+            let store = store.clone();
+            move |cx| read_field(store.read(cx).local_audio()).to_owned().into()
+        },
+        {
+            let store = store.clone();
+            move |val, cx| {
+                with_store(&store, cx, |s, cx| {
+                    s.update_local_audio(|audio| write_field(audio, val), cx);
+                });
+            }
+        },
+        move |recording, recorder_id, cx| {
+            with_store(&store, cx, |s, cx| {
+                s.set_hotkey_capture_active(recorder_id, recording, cx);
+            });
+        },
+    );
+
+    SettingItem::new(title, field)
+        .layout(Axis::Horizontal)
+        .id(item_id)
 }

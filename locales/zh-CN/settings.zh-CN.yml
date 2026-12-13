@@ -60,3 +60,7 @@ app:
     close_behavior_ask: "每次询问"
     mute_hotkey: "麦克风静音快捷键"
     deafen_hotkey: "扬声器静音快捷键"
+    hotkey_unbound: "未设置"
+    hotkey_recording: "请按下快捷键…"
+    hotkey_clear: "清除快捷键"
+    hotkey_unsupported: "不支持的按键"

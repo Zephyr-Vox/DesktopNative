@@ -70,6 +70,11 @@ impl AppStore {
 
     /// Opens or closes an application overlay view.
     pub fn set_overlay(&mut self, overlay: ActiveOverlay, cx: &mut Context<Self>) {
+        if !matches!(overlay, ActiveOverlay::AppSettings(_))
+            && self.active_hotkey_recorder.take().is_some()
+        {
+            self.window_host.set_hotkeys_suspended(false);
+        }
         self.active_overlay = overlay;
         self.member_menu = None;
         self.member_menu_detail = None;

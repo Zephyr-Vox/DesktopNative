@@ -60,3 +60,7 @@ app:
     close_behavior_ask: "Ask every time"
     mute_hotkey: "Mute Microphone Shortcut"
     deafen_hotkey: "Mute Speaker Shortcut"
+    hotkey_unbound: "Unassigned"
+    hotkey_recording: "Press shortcut…"
+    hotkey_clear: "Clear shortcut"
+    hotkey_unsupported: "Unsupported key"

@@ -23,7 +23,9 @@ use client_core::model::*;
 use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle};
 use client_platform::{HotkeyEvent, TrayAction};
 use gpui_kit::component::{ThemeMode, WindowExt as _, notification::Notification};
-use gpui_kit::{App, AppContext as _, Context, Entity, Pixels, Point, SharedString, Task, Window};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EntityId, Pixels, Point, SharedString, Task, Window,
+};
 use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -151,6 +153,7 @@ pub struct AppStore {
     pub(super) close_window_behavior: CloseWindowBehavior,
     pub(super) last_close_action: CloseWindowAction,
     pub(super) close_dialog_open: bool,
+    pub(super) active_hotkey_recorder: Option<EntityId>,
     pub(super) local_audio: LocalAudioSettings,
     pub(super) input_devices: Vec<AudioDeviceEntry>,
     pub(super) output_devices: Vec<AudioDeviceEntry>,
@@ -267,6 +270,7 @@ impl AppStore {
             close_window_behavior: CloseWindowBehavior::default(),
             last_close_action: CloseWindowAction::default(),
             close_dialog_open: false,
+            active_hotkey_recorder: None,
             local_audio: LocalAudioSettings::default(),
             input_devices,
             output_devices,

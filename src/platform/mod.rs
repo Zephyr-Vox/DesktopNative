@@ -24,6 +24,43 @@ use gpui_kit::{
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const HOTKEY_RESUME_COOLDOWN: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeyGate {
+    Active,
+    Suspended,
+    CooldownUntil(Instant),
+}
+
+impl HotkeyGate {
+    fn suspend(&mut self) {
+        *self = Self::Suspended;
+    }
+
+    fn resume(&mut self, now: Instant) {
+        if matches!(self, Self::Suspended) {
+            *self = Self::CooldownUntil(now + HOTKEY_RESUME_COOLDOWN);
+        }
+    }
+
+    fn allows(&mut self, now: Instant) -> bool {
+        match *self {
+            Self::Active => true,
+            Self::Suspended => false,
+            Self::CooldownUntil(until) => {
+                if now < until {
+                    false
+                } else {
+                    *self = Self::Active;
+                    true
+                }
+            }
+        }
+    }
+}
 
 /// Reports whether a real OS system tray icon is registered to restore a hidden window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +100,9 @@ pub trait DesktopWindowHost: 'static {
 
     /// Synchronizes configured global PTT, mute, and deafen bindings with the host service.
     fn sync_hotkey_bindings(&self, _bindings: &HotkeyBindings) {}
+
+    /// Temporarily suspends global hotkey dispatch while a settings recorder captures input.
+    fn set_hotkeys_suspended(&self, _suspended: bool) {}
 }
 
 /// Resident desktop application session keeping [`AppStore`] alive across hide-to-tray
@@ -127,6 +167,7 @@ pub struct PlatformWindowHost {
     tray: Arc<dyn SystemTray>,
     hotkeys: Arc<dyn GlobalHotkeyService>,
     tray_active: Cell<bool>,
+    hotkey_gate: Rc<Cell<HotkeyGate>>,
     main_window: Rc<RefCell<Option<AnyWindowHandle>>>,
     opening_window: Rc<Cell<bool>>,
     tray_pump: RefCell<Option<Task<()>>>,
@@ -140,6 +181,7 @@ impl PlatformWindowHost {
             tray,
             hotkeys,
             tray_active: Cell::new(false),
+            hotkey_gate: Rc::new(Cell::new(HotkeyGate::Active)),
             main_window: Rc::new(RefCell::new(None)),
             opening_window: Rc::new(Cell::new(false)),
             tray_pump: RefCell::new(None),
@@ -212,10 +254,18 @@ impl PlatformWindowHost {
         if self.hotkey_pump.borrow().is_none()
             && let Some(rx) = self.try_start_hotkeys()
         {
+            let gate = Rc::clone(&self.hotkey_gate);
             *self.hotkey_pump.borrow_mut() = Some(spawn_store_event_pump(
                 store,
                 rx,
-                AppStore::handle_hotkey_event,
+                move |store, event, cx| {
+                    let mut state = gate.get();
+                    let allow = state.allows(Instant::now());
+                    gate.set(state);
+                    if allow {
+                        store.handle_hotkey_event(event, cx);
+                    }
+                },
                 cx,
             ));
         }
@@ -224,6 +274,7 @@ impl PlatformWindowHost {
     /// Stops tray and hotkey event pumps and tears down both native services idempotently.
     pub fn shutdown(&self) {
         self.tray_active.set(false);
+        self.hotkey_gate.set(HotkeyGate::Active);
         self.tray_pump.borrow_mut().take();
         self.hotkey_pump.borrow_mut().take();
         self.tray.shutdown();
@@ -374,6 +425,16 @@ impl DesktopWindowHost for PlatformWindowHost {
             );
         }
     }
+
+    fn set_hotkeys_suspended(&self, suspended: bool) {
+        let mut gate = self.hotkey_gate.get();
+        if suspended {
+            gate.suspend();
+        } else {
+            gate.resume(Instant::now());
+        }
+        self.hotkey_gate.set(gate);
+    }
 }
 
 #[cfg(test)]
@@ -504,5 +565,15 @@ mod tests {
                 .load(std::sync::atomic::Ordering::Relaxed),
             1
         );
+
+        let now = Instant::now();
+        let mut gate = HotkeyGate::Active;
+        assert!(gate.allows(now));
+        gate.suspend();
+        assert!(!gate.allows(now));
+        gate.resume(now);
+        assert!(!gate.allows(now + Duration::from_millis(20)));
+        assert!(gate.allows(now + HOTKEY_RESUME_COOLDOWN + Duration::from_millis(1)));
+        assert_eq!(gate, HotkeyGate::Active);
     }
 }
