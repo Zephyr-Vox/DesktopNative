@@ -7,6 +7,7 @@ pub mod avatar;
 pub mod badges;
 pub mod buttons;
 pub mod forms;
+mod games;
 pub mod hotkey_input;
 pub mod labels;
 pub mod skeletons;
@@ -24,9 +25,10 @@ pub use forms::{
     render_server_card_preview, searchable_select, setting_divided_row, setting_field_row,
     setting_select_row, stacked_field, visibility_toggle_group, volume_slider_header,
 };
+pub use games::{localized_game_name, localized_game_name_for_locale};
 pub use hotkey_input::hotkey_setting_field;
 pub use labels::{
     audio_device_label, close_hide_action_label, desktop_source_icon, desktop_source_label,
-    format_activity_text, localized_activity_type, localized_feature_name,
+    format_activity_text, localized_activity_name, localized_activity_type, localized_feature_name,
 };
 pub use skeletons::{render_list_skeleton, render_workspace_skeleton};

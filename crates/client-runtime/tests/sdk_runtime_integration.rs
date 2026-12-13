@@ -2,14 +2,17 @@
 //! (in-process HTTP, WebSocket, and loopback encrypted ZVX1 UDP voice peers).
 
 use client_core::model::{
-    AppError, AuthRevokedReason, RegistrationMode, ServerCard, ServerConnectionState, SnowflakeId,
-    UpdateGroupInput, Visibility,
+    ActivityPrivacy, AppError, AuthRevokedReason, PresenceStatus, RegistrationMode, ServerCard,
+    ServerConnectionState, SnowflakeId, UpdateGroupInput, Visibility,
 };
-use client_core::runtime::{RuntimeEvent, VoiceTelemetry};
-use client_platform::PlatformBundle;
+use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry};
+use client_platform::{
+    ActivityDetector, ActivitySignal, ActivitySnapshot, MediaListeningObservation,
+    MediaPlaybackState, PlatformBundle, PlatformError, PowerNetworkEvent, PowerNetworkMonitor,
+};
 use client_runtime::{SdkRuntime, SdkRuntimeConfig};
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zephyrvox_sdk as sdk;
 use zephyrvox_testkit::{MockHttpTransport, MockUdpVoicePeer, MockWsConnector, fixtures};
@@ -477,6 +480,268 @@ async fn auth_revoked_transitions_server_profile_and_clears_snapshot() {
     .expect("timed out waiting for auth.revoked transition");
 
     assert!(runtime.initial_snapshot(&profile.id).is_none());
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[derive(Default)]
+struct FakeActivityDetector {
+    tx: Mutex<Option<EventSender<ActivitySignal>>>,
+    snap: Mutex<ActivitySnapshot>,
+}
+
+impl FakeActivityDetector {
+    fn emit(&self, signal: ActivitySignal) {
+        if let Some(tx) = self.tx.lock().expect("fake activity tx").as_ref() {
+            tx.send(signal);
+        }
+    }
+}
+
+impl ActivityDetector for FakeActivityDetector {
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    fn start(&self, event_tx: EventSender<ActivitySignal>) -> Result<(), PlatformError> {
+        *self.tx.lock().expect("fake activity tx") = Some(event_tx);
+        Ok(())
+    }
+
+    fn snapshot(&self) -> ActivitySnapshot {
+        self.snap.lock().expect("fake activity snap").clone()
+    }
+
+    fn shutdown(&self) {
+        *self.tx.lock().expect("fake activity tx") = None;
+    }
+}
+
+#[derive(Default)]
+struct FakePowerMonitor {
+    tx: Mutex<Option<EventSender<PowerNetworkEvent>>>,
+}
+
+impl FakePowerMonitor {
+    fn emit(&self, ev: PowerNetworkEvent) {
+        if let Some(tx) = self.tx.lock().expect("fake power tx").as_ref() {
+            tx.send(ev);
+        }
+    }
+}
+
+impl PowerNetworkMonitor for FakePowerMonitor {
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    fn start(&self, event_tx: EventSender<PowerNetworkEvent>) -> Result<(), PlatformError> {
+        *self.tx.lock().expect("fake power tx") = Some(event_tx);
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        *self.tx.lock().expect("fake power tx") = None;
+    }
+}
+
+async fn recv_presence_set(ws: &mut zephyrvox_testkit::MockWsHandle) -> serde_json::Value {
+    loop {
+        let msg = tokio::time::timeout(Duration::from_secs(5), ws.recv())
+            .await
+            .expect("timed out waiting for presence.set")
+            .expect("ws closed");
+        match msg {
+            sdk::transport::realtime::WebSocketMessage::Ping(payload) => {
+                ws.send(sdk::transport::realtime::WebSocketMessage::Pong(payload));
+            }
+            sdk::transport::realtime::WebSocketMessage::Text(text) => {
+                let frame: serde_json::Value =
+                    serde_json::from_str(&text).expect("valid client json frame");
+                if frame["type"] == "presence.set" {
+                    let req_id = frame["request_id"].as_str().expect("request_id").to_owned();
+                    ws.send_json(&json!({
+                        "type": "command.ok",
+                        "request_id": req_id,
+                        "data": { "command_type": "presence.set", "command_id": "1" }
+                    }));
+                    return frame["data"].clone();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test]
+async fn multi_server_activity_sync_privacy_invisible_and_sleep_clear() {
+    let dir = unique_test_dir("multi-presence");
+    let fake_activity = Arc::new(FakeActivityDetector::default());
+    let fake_power = Arc::new(FakePowerMonitor::default());
+
+    let mut platform = PlatformBundle::for_testing(&dir);
+    platform.activity = Arc::clone(&fake_activity) as _;
+    platform.power = Arc::clone(&fake_power) as _;
+
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
+    let (runtime, _channels) = SdkRuntime::spawn_with_config(cfg);
+
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let snapshot = fixtures::sample_snapshot(uid, cid);
+
+    // Register and sign into Server A and Server B.
+    let card_a = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("card a");
+    let card_b = ServerCard::parse("zephyrvox://127.0.0.1:8746?v=1").expect("card b");
+    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    let srv_a = runtime.add_server(card_a).await.expect("add srv a");
+    http.enqueue_ok(200, &fixtures::sample_metadata(9001));
+    let srv_b = runtime.add_server(card_b).await.expect("add srv b");
+
+    let ctrl_a =
+        sdk::ControlConnectionId::parse_hex("11111111111111111111111111111111").expect("ctrl a");
+    http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_a = ws.enqueue_session();
+    let snap_a = snapshot.clone();
+    let hs_a = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_a, ctrl_a, &snap_a).await;
+        ws_a
+    });
+    runtime
+        .login(srv_a.id.clone(), "alice".into(), "pw".into())
+        .await
+        .expect("login a");
+    let mut ws_a = hs_a.await.expect("ws a ready");
+
+    let ctrl_b =
+        sdk::ControlConnectionId::parse_hex("22222222222222222222222222222222").expect("ctrl b");
+    http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_b = ws.enqueue_session();
+    let snap_b = snapshot.clone();
+    let hs_b = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_b, ctrl_b, &snap_b).await;
+        ws_b
+    });
+    runtime
+        .login(srv_b.id.clone(), "alice".into(), "pw".into())
+        .await
+        .expect("login b");
+    let mut ws_b = hs_b.await.expect("ws b ready");
+
+    // 1. OS detects music playback -> both servers receive `"Midnight City - M83"` (`public`).
+    fake_activity.emit(ActivitySignal::MediaChanged(Some(
+        MediaListeningObservation {
+            player_id: "spotify.exe".into(),
+            display_name: "Midnight City - M83".into(),
+            state: MediaPlaybackState::Playing,
+        },
+    )));
+    let p_a1 = recv_presence_set(&mut ws_a).await;
+    let p_b1 = recv_presence_set(&mut ws_b).await;
+    assert_eq!(p_a1["activity"]["type"], "listening");
+    assert_eq!(p_a1["activity"]["name"], "Midnight City - M83");
+    assert_eq!(p_a1["activity"]["privacy"], "public");
+    assert_eq!(p_b1["activity"]["type"], "listening");
+    assert_eq!(p_b1["activity"]["name"], "Midnight City - M83");
+
+    // 2. Toggle Server B privacy to `private` -> ONLY Server B pushes `privacy: "private"` immediately.
+    runtime
+        .set_activity_privacy(srv_b.id.clone(), ActivityPrivacy::Private)
+        .await
+        .expect("privacy b private");
+    let p_b2 = recv_presence_set(&mut ws_b).await;
+    assert_eq!(p_b2["activity"]["type"], "listening");
+    assert_eq!(p_b2["activity"]["privacy"], "private");
+    assert_eq!(
+        runtime.initial_activity_privacy(&srv_b.id),
+        ActivityPrivacy::Private
+    );
+    assert_eq!(
+        runtime.initial_activity_privacy(&srv_a.id),
+        ActivityPrivacy::Public
+    );
+
+    // 3. Toggle Server A status to `Invisible` (clears activity) then back to `Online` (restores activity).
+    let (res_inv, p_a2) = tokio::join!(
+        runtime.set_presence_status(srv_a.id.clone(), PresenceStatus::Invisible),
+        recv_presence_set(&mut ws_a),
+    );
+    res_inv.expect("invisible a");
+    assert_eq!(p_a2["status"], "invisible");
+    assert!(p_a2["activity"].is_null());
+
+    let (res_on, p_a3) = tokio::join!(
+        runtime.set_presence_status(srv_a.id.clone(), PresenceStatus::Online),
+        recv_presence_set(&mut ws_a),
+    );
+    res_on.expect("online a");
+    assert_eq!(p_a3["status"], "online");
+    assert_eq!(p_a3["activity"]["type"], "listening");
+    assert_eq!(p_a3["activity"]["name"], "Midnight City - M83");
+    assert_eq!(p_a3["activity"]["privacy"], "public");
+
+    // Re-selecting the already-converged status resolves cleanly without redundant WS frames,
+    // while `Offline` is rejected upfront.
+    runtime
+        .set_presence_status(srv_a.id.clone(), PresenceStatus::Online)
+        .await
+        .expect("idempotent online a");
+    assert_eq!(
+        runtime
+            .set_presence_status(srv_a.id.clone(), PresenceStatus::Offline)
+            .await,
+        Err(AppError::InvalidInput)
+    );
+
+    // 4. Server A temporarily disconnects while game/music continues, then reconnects with an
+    // empty server snapshot -> `last_synced_projection` triggers automatic re-sync on `Ready`.
+    let mut ws_a_reconnected = ws.enqueue_session();
+    drop(ws_a);
+    let ctrl_a_re =
+        sdk::ControlConnectionId::parse_hex("33333333333333333333333333333333").expect("ctrl a re");
+    let snap_re = snapshot.clone();
+    let hs_re = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_a_reconnected, ctrl_a_re, &snap_re).await;
+        ws_a_reconnected
+    });
+    // Trigger wake with music still playing in snapshot to simulate disconnect recovery + wake re-sync.
+    *fake_activity.snap.lock().expect("fake snap") = ActivitySnapshot {
+        foreground_game: None,
+        background_games: Vec::new(),
+        media_listening: Some(MediaListeningObservation {
+            player_id: "spotify.exe".into(),
+            display_name: "Midnight City - M83".into(),
+            state: MediaPlaybackState::Playing,
+        }),
+        session_locked: false,
+    };
+    fake_power.emit(PowerNetworkEvent::SystemDidWake);
+    let mut ws_a = hs_re.await.expect("reconnected ws a");
+    let p_a_re = recv_presence_set(&mut ws_a).await;
+    assert_eq!(p_a_re["status"], "online");
+    assert_eq!(p_a_re["activity"]["type"], "listening");
+    assert_eq!(p_a_re["activity"]["name"], "Midnight City - M83");
+    assert_eq!(p_a_re["activity"]["privacy"], "public");
+
+    // Server B also receives re-reconciled private activity after wake.
+    let p_b_re = recv_presence_set(&mut ws_b).await;
+    assert_eq!(p_b_re["activity"]["type"], "listening");
+    assert_eq!(p_b_re["activity"]["privacy"], "private");
+
+    // 5. System enters sleep -> best-effort clear sent to both live servers.
+    fake_power.emit(PowerNetworkEvent::SystemWillSleep);
+    let (p_a_sleep, p_b_sleep) =
+        tokio::join!(recv_presence_set(&mut ws_a), recv_presence_set(&mut ws_b));
+    assert!(p_a_sleep["activity"].is_null());
+    assert!(p_b_sleep["activity"].is_null());
 
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);

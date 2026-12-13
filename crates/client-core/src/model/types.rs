@@ -137,6 +137,26 @@ pub enum ActivityPrivacy {
     Private,
 }
 
+/// Canonical client-detected presence activity category (`playing` or `listening`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    /// Playing an identified desktop game.
+    Playing,
+    /// Listening to music via an eligible desktop audio player.
+    Listening,
+}
+
+impl ActivityKind {
+    /// Returns the lowercase wire label used in [`UserActivity::activity_type`].
+    pub const fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Playing => "playing",
+            Self::Listening => "listening",
+        }
+    }
+}
+
 /// Optional user activity attached to server-global presence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserActivity {
@@ -146,6 +166,17 @@ pub struct UserActivity {
     pub name: String,
     /// Visibility preference.
     pub privacy: ActivityPrivacy,
+}
+
+impl UserActivity {
+    /// Constructs a [`UserActivity`] from a canonical [`ActivityKind`], label, and visibility.
+    pub fn new(kind: ActivityKind, name: impl Into<String>, privacy: ActivityPrivacy) -> Self {
+        Self {
+            activity_type: kind.as_wire_str().to_owned(),
+            name: name.into(),
+            privacy,
+        }
+    }
 }
 
 /// Combined presence status and optional activity.

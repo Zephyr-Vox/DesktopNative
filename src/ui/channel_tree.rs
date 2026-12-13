@@ -693,15 +693,11 @@ fn render_self_user_bar(
                 .content({
                     let store = store.clone();
                     move |_, _, cx| {
-                        let current_presence = store
+                        let current_status = store
                             .read(cx)
                             .snapshot()
-                            .map(|s| s.self_state.presence.clone());
-                        let current_status = current_presence
-                            .as_ref()
-                            .map(|p| p.status)
+                            .map(|s| s.self_state.presence.status)
                             .unwrap_or(PresenceStatus::Online);
-                        let detected_activity = current_presence.and_then(|p| p.activity);
                         let ws_syncing = store.read(cx).active_server().is_some_and(|p| {
                             matches!(
                                 p.connection,
@@ -766,16 +762,10 @@ fn render_self_user_bar(
                                             )
                                             .on_click({
                                                 let store = store.clone();
-                                                let activity = detected_activity.clone();
                                                 let popover = popover.clone();
                                                 move |_, window, cx| {
                                                     with_store(&store, cx, |s, cx| {
-                                                        s.set_presence(
-                                                            st,
-                                                            activity.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
+                                                        s.set_presence_status(st, window, cx);
                                                     });
                                                     popover.update(cx, |p, cx| {
                                                         p.dismiss(window, cx);

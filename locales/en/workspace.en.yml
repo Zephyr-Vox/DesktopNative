@@ -62,9 +62,7 @@ app:
     privacy_public: "Public"
     privacy_private: "Only Me"
     activity_playing: "Playing"
-    activity_streaming: "Streaming"
     activity_listening: "Listening"
-    activity_watching: "Watching"
   members:
     search_placeholder: "Search members…"
     online_section: "Online"

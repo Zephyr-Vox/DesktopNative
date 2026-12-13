@@ -237,33 +237,33 @@ fn build_main_tls_server() -> MockServer {
         alice,
         UserPresence {
             status: PresenceStatus::Online,
-            activity: Some(UserActivity {
-                activity_type: "Playing".into(),
-                name: "Counter-Strike 2".into(),
-                privacy: ActivityPrivacy::Public,
-            }),
+            activity: Some(UserActivity::new(
+                ActivityKind::Playing,
+                "Counter-Strike 2",
+                ActivityPrivacy::Public,
+            )),
         },
     );
     presences.insert(
         bob,
         UserPresence {
             status: PresenceStatus::Online,
-            activity: Some(UserActivity {
-                activity_type: "Playing".into(),
-                name: "Elden Ring".into(),
-                privacy: ActivityPrivacy::Public,
-            }),
+            activity: Some(UserActivity::new(
+                ActivityKind::Playing,
+                "Elden Ring",
+                ActivityPrivacy::Public,
+            )),
         },
     );
     presences.insert(
         carol,
         UserPresence {
             status: PresenceStatus::Online,
-            activity: Some(UserActivity {
-                activity_type: "Streaming".into(),
-                name: "Desktop Audio".into(),
-                privacy: ActivityPrivacy::Public,
-            }),
+            activity: Some(UserActivity::new(
+                ActivityKind::Listening,
+                "Late Night Lo-Fi",
+                ActivityPrivacy::Public,
+            )),
         },
     );
     presences.insert(
@@ -277,11 +277,11 @@ fn build_main_tls_server() -> MockServer {
         eve,
         UserPresence {
             status: PresenceStatus::Afk,
-            activity: Some(UserActivity {
-                activity_type: "Listening".into(),
-                name: "Synthwave Radio".into(),
-                privacy: ActivityPrivacy::Public,
-            }),
+            activity: Some(UserActivity::new(
+                ActivityKind::Listening,
+                "Synthwave Radio",
+                ActivityPrivacy::Public,
+            )),
         },
     );
     presences.insert(

@@ -1,6 +1,6 @@
 //! Atomic persistence of saved community server profiles and stable client `device_id`.
 
-use client_core::model::ServerCard;
+use client_core::model::{ActivityPrivacy, ServerCard};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use zephyrvox_sdk::transport::http::generate_idempotency_key;
@@ -18,6 +18,9 @@ pub struct PersistedServerEntry {
     pub display_name: Option<String>,
     /// Connection card including pinned SPKI fingerprint when using TLS.
     pub card: ServerCard,
+    /// Per-server auto-detected activity visibility preference.
+    #[serde(default)]
+    pub activity_privacy: ActivityPrivacy,
 }
 
 /// Complete persisted client registry stored in `servers.json`.
@@ -138,6 +141,7 @@ mod tests {
             id: generate_server_id(),
             display_name: Some("Lab Server".into()),
             card: ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card"),
+            activity_privacy: ActivityPrivacy::Private,
         });
         save_registry(&path, &updated).expect("save registry");
 

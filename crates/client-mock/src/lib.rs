@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Interactive in-memory mock backend implementing [`ClientBackend`] and [`DebugControls`].
 pub struct MockBackend {
     servers: Vec<MockServer>,
+    activity_privacy: BTreeMap<String, ActivityPrivacy>,
 }
 
 impl Default for MockBackend {
@@ -29,7 +30,42 @@ impl MockBackend {
     pub fn new() -> Self {
         Self {
             servers: build_initial_servers(),
+            activity_privacy: BTreeMap::new(),
         }
+    }
+
+    /// Returns the stored per-server activity visibility preference (defaults to `Public`).
+    pub fn activity_privacy(&self, server_id: &str) -> ActivityPrivacy {
+        if let Some(privacy) = self.activity_privacy.get(server_id) {
+            return *privacy;
+        }
+        self.server(server_id)
+            .ok()
+            .and_then(|srv| {
+                let actor = srv.current_user_id?;
+                srv.presences
+                    .get(&actor)
+                    .and_then(|p| p.activity.as_ref())
+                    .map(|a| a.privacy)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Updates per-server activity visibility and applies it immediately to any active mock presence.
+    pub fn set_activity_privacy(
+        &mut self,
+        server_id: &str,
+        privacy: ActivityPrivacy,
+    ) -> Result<(), AppError> {
+        self.activity_privacy.insert(server_id.to_owned(), privacy);
+        let srv = self.server_mut(server_id)?;
+        if let Some(actor) = srv.current_user_id
+            && let Some(presence) = srv.presences.get_mut(&actor)
+            && let Some(activity) = presence.activity.as_mut()
+        {
+            activity.privacy = privacy;
+        }
+        Ok(())
     }
 
     // Finds a server immutably by local profile ID.
@@ -633,27 +669,17 @@ impl ClientBackend for MockBackend {
         self.server(server_id).ok()?.build_snapshot()
     }
 
-    fn set_presence(
+    fn set_presence_status(
         &mut self,
         server_id: &str,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
     ) -> Result<(), AppError> {
         if status == PresenceStatus::Offline {
             return Err(AppError::InvalidInput);
         }
-        if let Some(act) = &activity
-            && (act.activity_type.is_empty()
-                || act.activity_type.len() > 64
-                || act.name.is_empty()
-                || act.name.len() > 256)
-        {
-            return Err(AppError::InvalidInput);
-        }
         let srv = self.server_mut(server_id)?;
         let actor = srv.actor_id()?;
-        srv.presences
-            .insert(actor, UserPresence { status, activity });
+        srv.presences.entry(actor).or_default().status = status;
         Ok(())
     }
 

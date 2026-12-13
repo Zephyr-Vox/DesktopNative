@@ -62,9 +62,7 @@ app:
     privacy_public: "公开"
     privacy_private: "仅自己可见"
     activity_playing: "正在玩"
-    activity_streaming: "正在直播"
     activity_listening: "正在收听"
-    activity_watching: "正在观看"
   members:
     search_placeholder: "搜索成员…"
     online_section: "在线"

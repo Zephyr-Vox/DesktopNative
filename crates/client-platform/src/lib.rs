@@ -26,7 +26,10 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-pub use activity::{ActivityDetector, DetectedActivity, NoopActivityDetector};
+pub use activity::{
+    ActivityDetector, ActivitySignal, ActivitySnapshot, ForegroundGameObservation,
+    MediaListeningObservation, MediaPlaybackState, NoopActivityDetector,
+};
 pub use autostart::{AutostartManager, NoopAutostartManager};
 pub use desktop_capture::{
     DesktopCaptureCapabilities, DesktopCaptureEnumerator, StubDesktopCaptureEnumerator,

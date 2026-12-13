@@ -1,5 +1,6 @@
 //! Per-server SDK client lifecycle, metadata probing, and realtime event pumping.
 
+use crate::activity_fsm::PublishedActivity;
 use crate::audio_engine::AudioEngine;
 use crate::convert::{
     card_to_sdk, sdk_auth_revoked_reason, sdk_error_to_app_error, sdk_metadata_to_core,
@@ -7,9 +8,11 @@ use crate::convert::{
 };
 use crate::credentials::PlatformCredentialStore;
 use crate::persistence::{PersistedRegistry, PersistedServerEntry, save_registry};
+use crate::presence_sync::spawn_server_presence_sync;
 use client_core::model::{
-    AppError, AuthStatus, RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata,
-    ServerProfile, ServerSnapshot, SnowflakeId, VoiceEndpoint, VoiceStats,
+    ActivityPrivacy, AppError, AuthStatus, PresenceStatus, RegistrationMode, ServerCard,
+    ServerConnectionState, ServerMetadata, ServerProfile, ServerSnapshot, SnowflakeId,
+    UserPresence, VoiceEndpoint, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
 use client_platform::PlatformBundle;
@@ -17,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use zephyrvox_sdk as sdk;
 use zephyrvox_sdk::transport::http::HttpTransport;
@@ -46,6 +50,12 @@ pub struct RuntimeShared {
     pub registry: RwLock<ServerRegistryState>,
     /// Serializes atomic `servers.json` writes.
     pub persist_lock: StdMutex<()>,
+    /// Global throttled activity output from the cross-platform `ActivityFsm`.
+    pub published_activity: RwLock<Option<PublishedActivity>>,
+    /// Coordinator command channel used to forward power/wake transitions to `ActivityFsm`.
+    pub activity_cmd_tx: StdMutex<
+        Option<tokio::sync::mpsc::UnboundedSender<crate::presence_sync::ActivityCoordinatorCmd>>,
+    >,
 }
 
 /// In-memory ordered map of live [`ServerSlot`] entries.
@@ -65,6 +75,8 @@ pub struct ServerSlot {
     pub id: String,
     /// Synchronized mutable state (short critical sections; never held across `.await`).
     pub state: StdMutex<ServerSlotState>,
+    /// Wakes the per-server presence reconciler whenever config, status, activity, or link changes.
+    pub presence_notify: Notify,
 }
 
 /// Mutable state stored inside [`ServerSlot`].
@@ -89,6 +101,43 @@ pub struct ServerSlotState {
     pub voice_path_validating: bool,
     /// Background event pump task for the active `client`.
     pub pump_task: Option<JoinHandle<()>>,
+    /// Sequential per-server `presence.set` reconciliation task for the active `client`.
+    pub presence_task: Option<JoinHandle<()>>,
+    /// User-configured activity visibility preference for this server (persisted in `servers.json`).
+    pub activity_privacy: ActivityPrivacy,
+    /// Explicitly chosen online availability status (`None` tracks initial snapshot status).
+    pub desired_status: Option<PresenceStatus>,
+    /// One-shot callers awaiting confirmation for an explicit `set_presence_status` update.
+    pub status_ack_waiters: Vec<oneshot::Sender<Result<(), AppError>>>,
+    /// Last presence payload confirmed by `command.ok` (or matched to initial snapshot) on this WS session.
+    pub last_synced_projection: Option<UserPresence>,
+}
+
+impl ServerSlotState {
+    /// Resolves the desired [`PresenceStatus`] to project for this server.
+    pub fn effective_status(&self) -> PresenceStatus {
+        self.desired_status
+            .or_else(|| self.snapshot.as_ref().map(|s| s.self_state.presence.status))
+            .unwrap_or(PresenceStatus::Online)
+    }
+
+    /// Fails all pending explicit status callers with `err` (for disconnects/teardown).
+    pub fn fail_status_waiters(&mut self, err: AppError) {
+        for tx in self.status_ack_waiters.drain(..) {
+            let _ = tx.send(Err(err.clone()));
+        }
+    }
+
+    /// Aborts background event pump and presence reconciliation tasks owned by this slot generation.
+    pub fn abort_tasks(&mut self) {
+        self.fail_status_waiters(AppError::NotConnected);
+        if let Some(task) = self.pump_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.presence_task.take() {
+            task.abort();
+        }
+    }
 }
 
 /// Outcome of probing a server's `GET /api/v1/metadata` endpoint.
@@ -214,18 +263,23 @@ impl RuntimeShared {
             return;
         };
         let _guard = self.persist_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let profiles = self.all_profiles();
+        let ordered_slots = self.all_slots();
+        let servers = ordered_slots
+            .into_iter()
+            .map(|slot| {
+                let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                PersistedServerEntry {
+                    id: st.profile.id.clone(),
+                    display_name: Some(st.profile.display_name.clone()),
+                    card: st.profile.card.clone(),
+                    activity_privacy: st.activity_privacy,
+                }
+            })
+            .collect();
         let persisted = PersistedRegistry {
             version: 1,
             device_id: self.device_id.clone(),
-            servers: profiles
-                .into_iter()
-                .map(|p| PersistedServerEntry {
-                    id: p.id,
-                    display_name: Some(p.display_name),
-                    card: p.card,
-                })
-                .collect(),
+            servers,
         };
         if let Err(err) = save_registry(path, &persisted) {
             tracing::warn!(
@@ -273,7 +327,7 @@ impl RuntimeShared {
                 let voice_status = st.client.voice_status();
                 let active_streams = st.client.active_voice_streams();
                 let control_id = st.client.control_connection_id();
-                Arc::new(sdk_state_to_snapshot(
+                let snap = sdk_state_to_snapshot(
                     &client_state,
                     control_id,
                     &self.device_id,
@@ -281,7 +335,8 @@ impl RuntimeShared {
                     voice_status,
                     &active_streams,
                     &st.last_voice_stats,
-                ))
+                );
+                Arc::new(snap)
             });
 
             if let Some(snap) = &projected {
@@ -375,6 +430,7 @@ impl RuntimeShared {
     ) {
         let shared = Arc::clone(self);
         let slot_for_task = Arc::clone(&slot);
+        let sync_client = client.clone();
         let handle = self.tokio.spawn(async move {
             let mut active_streams_rx = client.active_voice_streams_rx();
             let mut voice_status_rx = client.voice_status_rx();
@@ -419,13 +475,19 @@ impl RuntimeShared {
             }
         });
 
+        let presence_handle =
+            spawn_server_presence_sync(self, Arc::clone(&slot), my_gen, sync_client);
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.client_gen == my_gen {
             if let Some(prev) = st.pump_task.replace(handle) {
                 prev.abort();
             }
+            if let Some(prev) = st.presence_task.replace(presence_handle) {
+                prev.abort();
+            }
         } else {
             handle.abort();
+            presence_handle.abort();
         }
     }
 
@@ -594,11 +656,11 @@ impl RuntimeShared {
         new_card: ServerCard,
     ) -> Result<(), AppError> {
         let (new_client, new_events) = self.build_sdk_client(&slot.id, &new_card)?;
-        let (old_client, old_pump, new_gen) = {
+        let (old_client, new_gen) = {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             st.client_gen = st.client_gen.wrapping_add(1).max(1);
             let next_gen = st.client_gen;
-            let old_pump = st.pump_task.take();
+            st.abort_tasks();
             let old_client = std::mem::replace(&mut st.client, new_client.clone());
             st.profile.card = new_card;
             st.profile.connection = ServerConnectionState::Unauthenticated;
@@ -608,11 +670,9 @@ impl RuntimeShared {
             st.last_voice_stats = VoiceStats::default();
             st.initial_syncing = false;
             st.voice_path_validating = false;
-            (old_client, old_pump, next_gen)
+            st.last_synced_projection = None;
+            (old_client, next_gen)
         };
-        if let Some(pump) = old_pump {
-            pump.abort();
-        }
         self.audio.attach_voice_session(None);
         drop(old_client);
 
@@ -722,14 +782,19 @@ fn handle_client_event(
             if conn_changed {
                 shared.emit_servers_changed();
             }
+            if status == sdk::ConnectionStatus::Live {
+                slot.presence_notify.notify_one();
+            }
         }
         sdk::ClientEvent::Ready { .. } => {
             shared.refresh_slot_snapshot(slot, false);
+            slot.presence_notify.notify_one();
         }
         sdk::ClientEvent::SnapshotReplaced => {
             shared.set_initial_syncing(slot, false);
             shared.refresh_slot_snapshot(slot, true);
             shared.emit_telemetry_if_active(slot);
+            slot.presence_notify.notify_one();
         }
         sdk::ClientEvent::State(_) => {
             shared.refresh_slot_snapshot(slot, false);
@@ -780,6 +845,14 @@ fn handle_client_event(
             shared.emit_telemetry_if_active(slot);
         }
         sdk::ClientEvent::Disconnected { will_reconnect, .. } => {
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.client_gen != my_gen {
+                    return;
+                }
+                st.last_synced_projection = None;
+                st.fail_status_waiters(AppError::NotConnected);
+            }
             if will_reconnect {
                 let changed = {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -807,6 +880,8 @@ fn handle_client_event(
                 st.snapshot = None;
                 st.known_channel_ids.clear();
                 st.last_voice_stats = VoiceStats::default();
+                st.last_synced_projection = None;
+                st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(slot, false);
             shared.set_voice_path_validating(slot, false);
@@ -825,6 +900,8 @@ fn handle_client_event(
                 if st.client_gen != my_gen {
                     return;
                 }
+                st.last_synced_projection = None;
+                st.fail_status_waiters(AppError::NotConnected);
                 let next_conn = match &close_reason {
                     sdk::CloseReason::TlsPinMismatch { expected, actual } => {
                         let expected_hex = expected.to_hex();

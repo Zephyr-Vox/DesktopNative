@@ -139,6 +139,7 @@ pub fn core_presence_to_sdk(
         activity: activity.and_then(|act| {
             let trimmed = act.name.trim().to_owned();
             (!trimmed.is_empty()).then_some(sdk::PresenceActivity {
+                activity_type: sdk::ActivityType::parse(act.activity_type.trim()),
                 name: trimmed,
                 privacy: core_activity_privacy_to_sdk(act.privacy),
             })
@@ -151,8 +152,7 @@ pub fn sdk_presence_to_core(presence: &sdk::Presence) -> core::UserPresence {
     core::UserPresence {
         status: sdk_presence_status_to_core(&presence.status),
         activity: presence.activity.as_ref().map(|act| core::UserActivity {
-            // Protocol v1 carries activity name + privacy without a separate activity_type wire field.
-            activity_type: String::new(),
+            activity_type: act.activity_type.as_str().to_owned(),
             name: act.name.clone(),
             privacy: sdk_activity_privacy_to_core(&act.privacy),
         }),

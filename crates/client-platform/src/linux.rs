@@ -4,7 +4,7 @@
 //! - [`crate::SystemTray`] — `org.kde.StatusNotifierItem` over D-Bus (`zbus`)
 //! - [`crate::GlobalHotkeyService`] — X11 `XInput2` / Wayland `org.freedesktop.portal.GlobalShortcuts`
 //! - [`crate::DesktopCaptureEnumerator`] — PipeWire audio node graph enumeration (`pw-registry`)
-//! - [`crate::ActivityDetector`] — `/proc` process scanner + MPRIS2 (`org.mpris.MediaPlayer2`) D-Bus
+//! - [`crate::ActivityDetector`] — `/proc` foreground game scanner + MPRIS2 (`org.mpris.MediaPlayer2`) D-Bus listening monitor
 //! - [`crate::PowerNetworkMonitor`] — `org.freedesktop.login1.Manager::PrepareForSleep` + Netlink route monitor
 //! - [`crate::DesktopNotificationService`] — `org.freedesktop.Notifications` D-Bus service
 //! - [`crate::AutostartManager`] — `$XDG_CONFIG_HOME/autostart/zephyrvox.desktop`
