@@ -108,6 +108,12 @@ fn render_member_section(
                 .as_ref()
                 .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
+            let avatar_name = if is_self {
+                snap.self_state.avatar.as_deref()
+            } else {
+                user.avatar.as_deref()
+            };
+            let avatar_image = store.read(cx).avatar_source(avatar_name);
             let status = presence.status;
             let voice_ch_name = voice_channel.map(|ch| ch.name.clone());
 
@@ -140,6 +146,7 @@ fn render_member_section(
                 })
                 .child(avatar_with_status(
                     &nick,
+                    avatar_image,
                     Size::Small,
                     Some(status),
                     false,

@@ -182,6 +182,8 @@ impl AccountSettingsView {
                                     return div().into_any_element();
                                 };
                                 let has_avatar = snap.self_state.avatar.is_some();
+                                let avatar_image =
+                                    store_ref.avatar_source(snap.self_state.avatar.as_deref());
                                 let uploading = store_ref.is_pending(&PendingOp::UploadSelfAvatar);
                                 let deleting = store_ref.is_pending(&PendingOp::DeleteSelfAvatar);
                                 let upload_progress = store_ref.avatar_upload_progress();
@@ -200,6 +202,7 @@ impl AccountSettingsView {
                                             .gap_3()
                                             .child(user_avatar(
                                                 &snap.self_state.nickname,
+                                                avatar_image,
                                                 Size::Size(px(40.)),
                                                 cx,
                                             ))

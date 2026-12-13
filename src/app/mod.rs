@@ -8,6 +8,7 @@
 
 pub mod admin;
 pub mod auth;
+mod avatar;
 pub mod overlay;
 pub mod pending;
 pub mod telemetry;
@@ -16,6 +17,7 @@ pub mod voice;
 pub use pending::{AdminResourceCache, PendingOp};
 pub use telemetry::VoiceTelemetryStore;
 
+use crate::app::avatar::AvatarStore;
 use crate::audio::{SoundCue, SoundEngine};
 use crate::i18n::AppLocale;
 use crate::platform::{DesktopWindowHost, TraySupport};
@@ -24,7 +26,8 @@ use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle};
 use client_platform::{HotkeyEvent, TrayAction};
 use gpui_kit::component::{ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EntityId, Pixels, Point, SharedString, Task, Window,
+    App, AppContext as _, Context, Entity, EntityId, ImageSource, Pixels, Point, SharedString,
+    Task, Window,
 };
 use rust_i18n::t;
 use std::collections::{BTreeMap, BTreeSet};
@@ -150,6 +153,7 @@ pub struct AppStore {
     pub(super) debug_panel_open: bool,
     pub(super) theme_mode: ThemeMode,
     pub(super) locale: AppLocale,
+    pub(super) persisted_locale: Option<String>,
     pub(super) close_window_behavior: CloseWindowBehavior,
     pub(super) last_close_action: CloseWindowAction,
     pub(super) close_dialog_open: bool,
@@ -160,7 +164,8 @@ pub struct AppStore {
     pub(super) desktop_audio_sources: Vec<DesktopAudioSourceEntry>,
     pub(super) running_audio_windows: Vec<DesktopAudioSourceEntry>,
     pub(super) sound: SoundEngine,
-    pub(super) user_audio: BTreeMap<SnowflakeId, LocalUserAudio>,
+    pub(super) user_audio: BTreeMap<String, BTreeMap<SnowflakeId, LocalUserAudio>>,
+    pub(in crate::app) avatars: AvatarStore,
     pub(super) server_activity_privacy: BTreeMap<String, ActivityPrivacy>,
     pub(super) member_search_query: String,
     pub(super) precondition_conflict: bool,
@@ -188,11 +193,20 @@ impl AppStore {
         initial_locale: AppLocale,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut settings = runtime.initial_settings();
+        settings.sanitize();
+
         let servers = runtime.initial_servers();
-        let active_server_id = servers
-            .first()
-            .map(|srv| srv.id.clone())
+        let active_server_id = settings
+            .active_server_id
+            .clone()
+            .filter(|id| servers.iter().any(|srv| srv.id == *id))
+            .or_else(|| servers.first().map(|srv| srv.id.clone()))
             .unwrap_or_default();
+        if !active_server_id.is_empty() {
+            runtime.set_active_server(&active_server_id);
+        }
+
         let snapshot = runtime.initial_snapshot(&active_server_id);
         let selected_channel_id = snapshot
             .as_ref()
@@ -241,7 +255,7 @@ impl AppStore {
             }
         });
 
-        let store = Self {
+        let mut store = Self {
             runtime,
             window_host,
             telemetry,
@@ -251,7 +265,7 @@ impl AppStore {
             debug_state,
             selected_channel_id,
             collapsed_groups: BTreeSet::new(),
-            right_sidebar_open: true,
+            right_sidebar_open: settings.right_sidebar_open,
             active_overlay: ActiveOverlay::None,
             member_menu: None,
             member_menu_detail: None,
@@ -265,19 +279,21 @@ impl AppStore {
             capsule_flyout_gen: 0,
             capsule_flyout_close_task: None,
             debug_panel_open: false,
-            theme_mode: ThemeMode::Dark,
+            theme_mode: theme_preference_to_mode(settings.theme),
             locale: initial_locale,
-            close_window_behavior: CloseWindowBehavior::default(),
-            last_close_action: CloseWindowAction::default(),
+            persisted_locale: settings.locale,
+            close_window_behavior: settings.close_window_behavior,
+            last_close_action: settings.last_close_action,
             close_dialog_open: false,
             active_hotkey_recorder: None,
-            local_audio: LocalAudioSettings::default(),
+            local_audio: settings.audio,
             input_devices,
             output_devices,
             desktop_audio_sources,
             running_audio_windows,
             sound: SoundEngine::new(),
-            user_audio: BTreeMap::new(),
+            user_audio: settings.user_audio,
+            avatars: AvatarStore::default(),
             server_activity_privacy: BTreeMap::new(),
             member_search_query: String::new(),
             precondition_conflict: false,
@@ -299,6 +315,18 @@ impl AppStore {
         store.runtime.send_audio_command(
             client_core::runtime::LocalAudioCommand::UpdateAudioSettings(store.local_audio.clone()),
         );
+        if let Some(active_mix) = store.user_audio.get(&store.active_server_id) {
+            for (&user_id, &audio) in active_mix {
+                store.runtime.send_audio_command(
+                    client_core::runtime::LocalAudioCommand::UpdateUserAudio {
+                        server_id: store.active_server_id.clone(),
+                        user_id,
+                        audio,
+                    },
+                );
+            }
+        }
+        store.prefetch_snapshot_avatars(cx);
         store
     }
 
@@ -316,6 +344,7 @@ impl AppStore {
                         .map(|s| s.id.clone())
                         .unwrap_or_default();
                 }
+                self.prefetch_snapshot_avatars(cx);
                 self.sync_tray_voice_state();
                 cx.notify();
             }
@@ -375,6 +404,7 @@ impl AppStore {
                     self.active_overlay = ActiveOverlay::None;
                 }
 
+                self.prefetch_snapshot_avatars(cx);
                 self.sync_tray_voice_state();
                 cx.notify();
             }
@@ -478,6 +508,89 @@ impl AppStore {
                     ?event,
                     "PTT hotkey edge received"
                 );
+            }
+        }
+    }
+
+    // Serializes current client-local preferences and dispatches a non-blocking persistence save.
+    pub(super) fn persist_settings(&self) {
+        let mut settings = ClientSettings {
+            theme: theme_mode_to_preference(self.theme_mode),
+            locale: self.persisted_locale.clone(),
+            close_window_behavior: self.close_window_behavior,
+            last_close_action: self.last_close_action,
+            active_server_id: (!self.active_server_id.is_empty())
+                .then(|| self.active_server_id.clone()),
+            right_sidebar_open: self.right_sidebar_open,
+            audio: self.local_audio.clone(),
+            user_audio: self.user_audio.clone(),
+        };
+        settings.sanitize();
+        self.runtime.save_settings(settings);
+    }
+
+    /// Synchronously flushes any pending client-local settings write before process exit.
+    pub fn flush_settings(&self) {
+        self.runtime.flush_settings();
+    }
+
+    /// Returns the cached GPUI [`ImageSource`] for an avatar filename on the active server,
+    /// without issuing any side effects during `render()`.
+    pub fn avatar_source(&self, filename: Option<&str>) -> Option<ImageSource> {
+        let name = filename?;
+        self.avatars.get(&self.active_server_id, name)
+    }
+
+    // Schedules a deduplicated background fetch for `(server_id, filename)` if not yet cached.
+    pub(super) fn prefetch_avatar(
+        &mut self,
+        server_id: &str,
+        filename: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.avatars.begin_fetch(server_id, filename) {
+            return;
+        }
+        let sid = server_id.to_owned();
+        let fname = filename.to_owned();
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |weak, cx| {
+            let asset = runtime.fetch_avatar(sid.clone(), fname.clone()).await.ok();
+            let _ = weak.update(cx, |this, cx| {
+                if this.avatars.finish_fetch(&sid, &fname, asset) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    // Prefetches all avatar images referenced by the currently active server snapshot.
+    pub(super) fn prefetch_snapshot_avatars(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let sid = self.active_server_id.clone();
+        if let Some(ref avatar) = snap.self_state.avatar {
+            self.prefetch_avatar(&sid, avatar, cx);
+        }
+        for user in &snap.users {
+            if let Some(ref avatar) = user.avatar {
+                self.prefetch_avatar(&sid, avatar, cx);
+            }
+        }
+    }
+
+    // Prefetches all avatar images referenced by loaded administrative `UserDetail` records.
+    pub(super) fn prefetch_user_details_avatars(
+        &mut self,
+        users: &[UserDetail],
+        cx: &mut Context<Self>,
+    ) {
+        let sid = self.active_server_id.clone();
+        for user in users {
+            if let Some(ref avatar) = user.avatar {
+                self.prefetch_avatar(&sid, avatar, cx);
             }
         }
     }
@@ -772,9 +885,13 @@ impl AppStore {
         &self.running_audio_windows
     }
 
-    /// Returns local per-user audio settings (volume / local mute) for `user_id`.
+    /// Returns local per-user audio settings (volume / local mute) for `user_id` on the active server.
     pub fn user_audio(&self, user_id: SnowflakeId) -> LocalUserAudio {
-        self.user_audio.get(&user_id).copied().unwrap_or_default()
+        self.user_audio
+            .get(&self.active_server_id)
+            .and_then(|server_map| server_map.get(&user_id))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Returns the current member directory search query.
@@ -847,6 +964,22 @@ pub fn error_message(err: &AppError) -> SharedString {
                 format!("{}: {detail}", t!("app.error.internal")).into()
             }
         }
+    }
+}
+
+/// Converts a persisted [`ThemePreference`] into GPUI Kit's [`ThemeMode`].
+pub const fn theme_preference_to_mode(pref: ThemePreference) -> ThemeMode {
+    match pref {
+        ThemePreference::Dark => ThemeMode::Dark,
+        ThemePreference::Light => ThemeMode::Light,
+    }
+}
+
+/// Converts GPUI Kit's [`ThemeMode`] into a persisted [`ThemePreference`].
+pub const fn theme_mode_to_preference(mode: ThemeMode) -> ThemePreference {
+    match mode {
+        ThemeMode::Dark => ThemePreference::Dark,
+        ThemeMode::Light => ThemePreference::Light,
     }
 }
 

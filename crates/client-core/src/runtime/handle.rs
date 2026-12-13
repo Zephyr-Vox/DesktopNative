@@ -6,8 +6,8 @@
 
 use crate::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AuthRevokedReason,
-    AvatarUploadInput, Channel, ChannelGroup, CreateChannelInput, CreateGroupInput,
-    CreateInviteInput, CreateMuteInput, CreatedInvite, DebugSimulationState,
+    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput,
+    CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite, DebugSimulationState,
     DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission, PermissionConfigView,
     PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics, ServerProfile,
     ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
@@ -59,12 +59,21 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Returns the persisted or effective activity visibility preference for `server_id`.
     fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy;
 
+    /// Returns the persisted client-local settings loaded at runtime startup.
+    fn initial_settings(&self) -> ClientSettings;
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
 
     /// Dispatches a low-latency local audio configuration or capture command.
     fn send_audio_command(&self, command: LocalAudioCommand);
+
+    /// Persists updated client-local settings asynchronously without blocking the UI thread.
+    fn save_settings(&self, settings: ClientSettings);
+
+    /// Synchronously flushes any pending client-local settings write before process shutdown.
+    fn flush_settings(&self);
 
     /// Informs the runtime which saved server is currently focused in the UI.
     ///
@@ -164,11 +173,21 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Uploads or deletes the local user's avatar, streaming optional progress via
     /// [`RuntimeEvent::AvatarUploadProgress`].
+    ///
+    /// Returns the newly assigned bare avatar object filename on upload, or `None` on deletion.
     fn set_self_avatar(
         &self,
         server_id: String,
         avatar: Option<AvatarUploadInput>,
-    ) -> BoxFuture<'_, Result<(), AppError>>;
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>>;
+
+    /// Resolves a user avatar object (`<avatar_base_path>/<filename>`) from local disk cache or
+    /// the server's SPKI-pinned HTTP transport.
+    fn fetch_avatar(
+        &self,
+        server_id: String,
+        filename: String,
+    ) -> BoxFuture<'_, Result<AvatarAsset, AppError>>;
 
     /// Changes the local user's password and revokes all active sessions.
     fn change_self_password(

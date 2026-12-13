@@ -318,11 +318,17 @@ fn render_voice_stage(
         } else {
             let cards = members.into_iter().map(|membership| {
                 let uid = membership.user_id;
-                let nick = users_by_id
-                    .get(&uid)
+                let user = users_by_id.get(&uid).copied();
+                let nick = user
                     .map(|u| u.nickname.clone())
                     .unwrap_or_else(|| uid.to_string());
                 let is_self = uid == snap.self_state.id;
+                let avatar_name = if is_self {
+                    snap.self_state.avatar.as_deref()
+                } else {
+                    user.and_then(|u| u.avatar.as_deref())
+                };
+                let avatar_image = store_ref.avatar_source(avatar_name);
                 let speaking = local_joined
                     && (telemetry.is_speaking(active_sid, uid)
                         || (is_self && !local_audio.is_mic_muted()));
@@ -383,7 +389,14 @@ fn render_voice_stage(
                                 .child(accent_tag(t!("app.voice.desktop_audio_badge"))),
                         )
                     })
-                    .child(avatar_with_status(&nick, Size::Medium, None, speaking, cx))
+                    .child(avatar_with_status(
+                        &nick,
+                        avatar_image,
+                        Size::Medium,
+                        None,
+                        speaking,
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .max_w_full()

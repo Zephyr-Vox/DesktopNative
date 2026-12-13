@@ -649,6 +649,7 @@ fn build_main_tls_server() -> MockServer {
             },
             metadata: ServerMetadata {
                 protocol_version: 1,
+                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.into(),
                 voice_endpoint: VoiceEndpoint {
                     host: "voice.zephyrvox.local".into(),
                     port: 8746,

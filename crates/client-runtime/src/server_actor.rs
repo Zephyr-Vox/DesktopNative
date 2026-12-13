@@ -2,17 +2,18 @@
 
 use crate::activity_fsm::PublishedActivity;
 use crate::audio_engine::AudioEngine;
+use crate::avatar_cache::AvatarCache;
 use crate::convert::{
     card_to_sdk, sdk_auth_revoked_reason, sdk_error_to_app_error, sdk_metadata_to_core,
     sdk_state_to_snapshot, sdk_voice_stats_to_core,
 };
 use crate::credentials::PlatformCredentialStore;
-use crate::persistence::{PersistedRegistry, PersistedServerEntry, save_registry};
+use crate::persistence::{PersistedRegistry, PersistedServerEntry, SettingsStore, save_registry};
 use crate::presence_sync::spawn_server_presence_sync;
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthStatus, PresenceStatus, RegistrationMode, ServerCard,
-    ServerConnectionState, ServerMetadata, ServerProfile, ServerSnapshot, SnowflakeId,
-    UserPresence, VoiceEndpoint, VoiceStats,
+    ActivityPrivacy, AppError, AuthStatus, DEFAULT_AVATAR_BASE_PATH, PresenceStatus,
+    RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata, ServerProfile,
+    ServerSnapshot, SnowflakeId, UserPresence, VoiceEndpoint, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
 use client_platform::PlatformBundle;
@@ -38,6 +39,10 @@ pub struct RuntimeShared {
     pub device_id: String,
     /// Path to `servers.json` for atomic profile persistence (`None` if storage unavailable).
     pub registry_path: Option<PathBuf>,
+    /// Coalesced persistence store for client-local preferences (`settings.json`).
+    pub(crate) settings: Arc<SettingsStore>,
+    /// Disk-backed, singleflight-deduplicated cache for downloaded avatar images.
+    pub(crate) avatar_cache: Arc<AvatarCache>,
     /// Optional injected HTTP transport override (used by `zephyrvox-testkit` tests).
     pub http_transport: Option<Arc<dyn HttpTransport>>,
     /// Optional injected WebSocket connector override (used by `zephyrvox-testkit` tests).
@@ -175,6 +180,7 @@ impl RuntimeShared {
             },
             metadata: ServerMetadata {
                 protocol_version: u32::from(sdk::PROTOCOL_VERSION),
+                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.to_owned(),
                 voice_endpoint: VoiceEndpoint {
                     host: card.host,
                     port: card.port,

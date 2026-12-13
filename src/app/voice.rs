@@ -26,6 +26,7 @@ impl AppStore {
                 .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                     self.local_audio.clone(),
                 ));
+            self.persist_settings();
         }
         cx.notify();
     }
@@ -44,6 +45,7 @@ impl AppStore {
                 .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                     self.local_audio.clone(),
                 ));
+            self.persist_settings();
         }
         cx.notify();
     }
@@ -82,6 +84,7 @@ impl AppStore {
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
             ));
+        self.persist_settings();
         self.sync_tray_voice_state();
         if self.local_audio.is_mic_muted() {
             self.play_cue(SoundCue::MicMute);
@@ -99,6 +102,7 @@ impl AppStore {
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
             ));
+        self.persist_settings();
         self.sync_tray_voice_state();
         if self.local_audio.is_deafened() {
             self.play_cue(SoundCue::SpeakerDeafen);
@@ -207,24 +211,45 @@ impl AppStore {
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
             ));
+        self.persist_settings();
         cx.notify();
     }
 
-    /// Adjusts local per-user audio mix settings for `user_id` and forwards them to the runtime.
+    /// Adjusts local per-user audio mix settings for `user_id` on the active server and forwards
+    /// them to the runtime.
     pub fn update_user_audio(
         &mut self,
         user_id: SnowflakeId,
         f: impl FnOnce(&mut LocalUserAudio),
         cx: &mut Context<Self>,
     ) {
-        let entry = self.user_audio.entry(user_id).or_default();
-        f(entry);
-        let updated = *entry;
+        let server_id = self.active_server_id.clone();
+        let mut updated = self.user_audio(user_id);
+        f(&mut updated);
+        updated.mic_volume = updated.mic_volume.clamp(0.0, 200.0);
+        updated.desktop_volume = updated.desktop_volume.clamp(0.0, 200.0);
+
+        if updated == LocalUserAudio::default() {
+            if let Some(server_map) = self.user_audio.get_mut(&server_id) {
+                server_map.remove(&user_id);
+                if server_map.is_empty() {
+                    self.user_audio.remove(&server_id);
+                }
+            }
+        } else {
+            self.user_audio
+                .entry(server_id.clone())
+                .or_default()
+                .insert(user_id, updated);
+        }
+
         self.runtime
             .send_audio_command(LocalAudioCommand::UpdateUserAudio {
+                server_id,
                 user_id,
                 audio: updated,
             });
+        self.persist_settings();
         cx.notify();
     }
 

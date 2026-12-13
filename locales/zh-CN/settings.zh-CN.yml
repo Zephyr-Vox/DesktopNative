@@ -5,6 +5,8 @@ app:
     group_privacy: "活动隐私"
     activity_visibility_desc: "当前活动由客户端自动检测，可在此控制是否向该服务器的其他成员展示"
     uploading_avatar: "正在上传头像…"
+    avatar_updated: "头像已更新"
+    avatar_removed: "头像已移除"
   personal_settings:
     title: "应用设置"
     section_account: "账号"

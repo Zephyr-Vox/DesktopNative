@@ -4,8 +4,9 @@
 //! `minimize_window`, `App::quit`) with the OS-agnostic [`client_platform::SystemTray`] capability
 //! so [`crate::app::AppStore`] and the UI shell remain decoupled from native OS tray crates.
 
-use crate::app::AppStore;
-use crate::i18n::AppLocale;
+use crate::app::{AppStore, theme_preference_to_mode};
+use crate::fonts::apply_global_font;
+use crate::i18n::{AppLocale, set_app_locale};
 use crate::ui::RootView;
 use crate::ui::dialogs::handle_window_close_request;
 use crate::ui::tokens::{
@@ -16,7 +17,7 @@ use client_platform::{
     GlobalHotkeyService, HotkeyBindings, HotkeyEvent, PlatformBundle, SystemTray, TrayAction,
     TrayState,
 };
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, QuitMode, Size, Task,
     Window, WindowBounds, WindowDecorations, WindowOptions,
@@ -130,7 +131,18 @@ impl DesktopSession {
         let host_trait: Rc<dyn DesktopWindowHost> = host.clone();
         let (runtime, channels) = spawn_runtime(platform);
 
-        let store = cx.new(|cx| AppStore::new(runtime, channels, host_trait, initial_locale, cx));
+        // Apply persisted theme and locale before opening the first window to prevent startup flicker.
+        let initial_settings = runtime.initial_settings();
+        let effective_locale = initial_settings
+            .locale
+            .as_deref()
+            .map(AppLocale::from_code)
+            .unwrap_or(initial_locale);
+        Theme::change(theme_preference_to_mode(initial_settings.theme), None, cx);
+        apply_global_font(cx);
+        set_app_locale(effective_locale);
+
+        let store = cx.new(|cx| AppStore::new(runtime, channels, host_trait, effective_locale, cx));
         cx.set_global(Self {
             store: store.clone(),
             host: Rc::clone(&host),
@@ -144,6 +156,7 @@ impl DesktopSession {
                     store = ?session.store.entity_id(),
                     "shutting down resident desktop session"
                 );
+                session.store.read(cx).flush_settings();
                 session.host.shutdown();
             }
             async {}

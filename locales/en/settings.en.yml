@@ -5,6 +5,8 @@ app:
     group_privacy: "Activity Privacy"
     activity_visibility_desc: "Activity is detected automatically by the client. Choose whether other members on this server can see it."
     uploading_avatar: "Uploading avatar…"
+    avatar_updated: "Avatar updated"
+    avatar_removed: "Avatar removed"
   personal_settings:
     title: "App Settings"
     section_account: "Account"

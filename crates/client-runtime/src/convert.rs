@@ -64,6 +64,7 @@ pub fn sdk_metadata_to_core(meta: &sdk::Metadata) -> (core::AuthStatus, core::Se
     };
     let server_meta = core::ServerMetadata {
         protocol_version: u32::from(meta.protocol_version),
+        avatar_base_path: meta.avatar_base_path.clone(),
         voice_endpoint: core::VoiceEndpoint {
             host: meta.voice.endpoint.host.clone(),
             port: meta.voice.endpoint.port,

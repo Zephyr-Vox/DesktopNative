@@ -1,11 +1,12 @@
-//! Circular monogram avatars, speaking/presence badges, and server rail monograms.
+//! Circular user avatars (photo with monogram fallback), speaking/presence badges, and server rail
+//! monograms.
 
 use crate::ui::components::badges::presence_color;
 use client_core::model::PresenceStatus;
 use gpui_kit::component::{ActiveTheme as _, Size, theme::oklch};
 use gpui_kit::{
-    App, FontWeight, Hsla, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    App, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _, SharedString,
+    Styled as _, StyledImage as _, div, img, prelude::FluentBuilder as _, px,
 };
 use std::hash::{Hash as _, Hasher as _};
 
@@ -43,32 +44,17 @@ fn avatar_identity_colors(initials: &str, cx: &App) -> (Hsla, Hsla, Hsla) {
     }
 }
 
-/// Renders a circular monogram avatar with exact floating-point text centering and balanced
-/// proportions across all desktop sizes.
-///
-/// Uses `w_full().text_center()` with an explicit inner-diameter line height instead of
-/// shrink-to-fit flexbox centering so initials never drift leftward from integer box rounding
-/// or clip inside compact (`20px`) channel-tree circles.
-pub fn user_avatar(name: &str, size: Size, cx: &App) -> impl IntoElement {
-    let (diameter, font_size) = match size {
-        Size::XSmall => (px(20.), px(9.)),
-        Size::Small => (px(28.), px(11.)),
-        Size::Medium => (px(48.), px(16.)),
-        Size::Large => (px(64.), px(22.)),
-        Size::Size(d) => (d, (d * 0.375).max(px(9.))),
-    };
-    let inner_diameter = (diameter - px(2.)).max(px(1.));
-    let initials = avatar_initials(name);
-    let (bg, fg, border) = avatar_identity_colors(&initials, cx);
-
+// Builds the centered monogram fallback element shared between plain, loading, and error states.
+fn render_monogram_fallback(
+    initials: SharedString,
+    inner_diameter: gpui_kit::Pixels,
+    font_size: gpui_kit::Pixels,
+    bg: Hsla,
+    fg: Hsla,
+) -> gpui_kit::AnyElement {
     div()
-        .size(diameter)
-        .flex_shrink_0()
-        .rounded_full()
-        .overflow_hidden()
+        .size_full()
         .bg(bg)
-        .border_1()
-        .border_color(border)
         .flex()
         .items_center()
         .justify_center()
@@ -83,12 +69,92 @@ pub fn user_avatar(name: &str, size: Size, cx: &App) -> impl IntoElement {
                 .text_color(fg)
                 .child(initials),
         )
+        .into_any_element()
+}
+
+/// Renders a circular user avatar displaying `image` when available, falling back to a balanced
+/// two-letter monogram circle while loading, on decode error, or when no avatar is set.
+///
+/// Uses `w_full().text_center()` with an explicit inner-diameter line height instead of
+/// shrink-to-fit flexbox centering so fallback initials never drift leftward from integer box
+/// rounding or clip inside compact (`20px`) channel-tree circles.
+pub fn user_avatar(
+    name: &str,
+    image: Option<ImageSource>,
+    size: Size,
+    cx: &App,
+) -> impl IntoElement {
+    let (diameter, font_size) = match size {
+        Size::XSmall => (px(20.), px(9.)),
+        Size::Small => (px(28.), px(11.)),
+        Size::Medium => (px(48.), px(16.)),
+        Size::Large => (px(64.), px(22.)),
+        Size::Size(d) => (d, (d * 0.375).max(px(9.))),
+    };
+    let inner_diameter = (diameter - px(2.)).max(px(1.));
+    let initials = avatar_initials(name);
+    let (bg, fg, identity_border) = avatar_identity_colors(&initials, cx);
+    let border = if image.is_some() {
+        cx.theme().border
+    } else {
+        identity_border
+    };
+
+    let container = div()
+        .size(diameter)
+        .flex_shrink_0()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .flex()
+        .items_center()
+        .justify_center();
+
+    if let Some(source) = image {
+        let loading_initials = initials.clone();
+        let fallback_initials = initials;
+        container.child(
+            img(source)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .rounded_full()
+                .with_loading(move || {
+                    render_monogram_fallback(
+                        loading_initials.clone(),
+                        inner_diameter,
+                        font_size,
+                        bg,
+                        fg,
+                    )
+                })
+                .with_fallback(move || {
+                    render_monogram_fallback(
+                        fallback_initials.clone(),
+                        inner_diameter,
+                        font_size,
+                        bg,
+                        fg,
+                    )
+                }),
+        )
+    } else {
+        container.child(render_monogram_fallback(
+            initials,
+            inner_diameter,
+            font_size,
+            bg,
+            fg,
+        ))
+    }
 }
 
 /// Renders an avatar with a speaking highlight ring (for voice slots) or an optional
 /// corner presence dot (for self-profile and member-directory rows).
 pub fn avatar_with_status(
     name: &str,
+    image: Option<ImageSource>,
     size: Size,
     status: Option<PresenceStatus>,
     speaking: bool,
@@ -115,7 +181,7 @@ pub fn avatar_with_status(
                 .border_2()
                 .border_color(ring_color)
         })
-        .child(user_avatar(name, size, cx))
+        .child(user_avatar(name, image, size, cx))
         .when_some(status, |this, st| {
             this.child(
                 div()

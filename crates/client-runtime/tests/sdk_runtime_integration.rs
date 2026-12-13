@@ -2,8 +2,10 @@
 //! (in-process HTTP, WebSocket, and loopback encrypted ZVX1 UDP voice peers).
 
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthRevokedReason, PresenceStatus, RegistrationMode, ServerCard,
-    ServerConnectionState, SnowflakeId, UpdateGroupInput, Visibility,
+    ActivityPrivacy, AppError, AuthRevokedReason, AvatarAsset, AvatarUploadInput, ClientSettings,
+    CloseWindowAction, CloseWindowBehavior, LocalInputMode, LocalUserAudio, LocalVoiceMuteState,
+    PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState, SnowflakeId,
+    ThemePreference, UpdateGroupInput, Visibility,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry};
 use client_platform::{
@@ -742,6 +744,179 @@ async fn multi_server_activity_sync_privacy_invisible_and_sleep_clear() {
         tokio::join!(recv_presence_set(&mut ws_a), recv_presence_set(&mut ws_b));
     assert!(p_a_sleep["activity"].is_null());
     assert!(p_b_sleep["activity"].is_null());
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn client_settings_persist_across_runtime_restarts() {
+    let dir = unique_test_dir("settings-persist");
+
+    let mut expected = ClientSettings {
+        theme: ThemePreference::Light,
+        locale: Some("zh-CN".to_owned()),
+        close_window_behavior: CloseWindowBehavior::HideToTray,
+        last_close_action: CloseWindowAction::HideToTray,
+        active_server_id: Some("srv-saved".to_owned()),
+        right_sidebar_open: false,
+        ..ClientSettings::default()
+    };
+    expected.audio.input_device = "hw:mic-1".to_owned();
+    expected.audio.output_device = "hw:out-1".to_owned();
+    expected.audio.input_volume = 125.0;
+    expected.audio.output_volume = 80.0;
+    expected.audio.desktop_volume = 65.0;
+    expected.audio.input_mode = LocalInputMode::PushToTalk;
+    expected.audio.vad_threshold = 55.0;
+    expected.audio.ptt_hotkey = "F13".to_owned();
+    expected.audio.mute_hotkey = "Ctrl+Alt+M".to_owned();
+    expected.audio.deafen_hotkey = "Ctrl+Alt+D".to_owned();
+    expected.audio.opus_ptime_ms = 40;
+    expected.audio.auto_overload_downgrade = false;
+    expected.audio.ai_noise_suppression = true;
+    expected.audio.aec_enabled = false;
+    expected.audio.ns_enabled = false;
+    expected.audio.agc_enabled = false;
+    expected.audio.mute_state = LocalVoiceMuteState::SelfMuted;
+    expected.set_user_audio(
+        "srv-saved",
+        SnowflakeId::new(42),
+        LocalUserAudio {
+            mic_volume: 145.0,
+            desktop_volume: 30.0,
+            locally_muted: true,
+        },
+    );
+
+    // Ephemeral capture state should be stripped when persisted.
+    let mut to_save = expected.clone();
+    to_save.audio.desktop_source = Some("system_loopback".to_owned());
+    to_save.audio.local_desktop_audio_sharing = true;
+
+    {
+        let platform = PlatformBundle::for_testing(&dir);
+        let (runtime, _channels) = SdkRuntime::spawn(platform);
+        runtime.save_settings(to_save);
+        runtime.flush_settings();
+        drop(runtime);
+    }
+
+    {
+        let platform = PlatformBundle::for_testing(&dir);
+        let (runtime, _channels) = SdkRuntime::spawn(platform);
+        let reloaded = runtime.initial_settings();
+        assert_eq!(reloaded, expected);
+        assert_eq!(reloaded.audio.desktop_source, None);
+        assert!(!reloaded.audio.local_desktop_audio_sharing);
+        drop(runtime);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn avatar_upload_caches_and_fetch_avatar_serves_from_disk_cache() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("avatar-flow");
+
+    let mut meta = fixtures::sample_metadata(9010);
+    meta.avatar_base_path = "/api/v1/avatars".to_owned();
+    http.enqueue_ok(200, &meta);
+
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    let profile = runtime.add_server(card).await.expect("add server");
+    assert_eq!(profile.metadata.avatar_base_path, "/api/v1/avatars");
+
+    // Login + initial WS sync.
+    let uid = sdk::Snowflake::new(100).expect("valid uid");
+    let cid = sdk::Snowflake::new(200).expect("valid cid");
+    let control_id = sdk::ControlConnectionId::from_bytes([7; 16]).expect("valid control id");
+    let snap = fixtures::sample_snapshot(uid, cid);
+    http.enqueue_ok(200, &login_response_json(100, "alice", "Alice"));
+    http.enqueue_ok(200, &snap);
+    let mut ws_handle = ws.enqueue_session();
+
+    let server_id = profile.id.clone();
+    let snap_for_ws = snap.clone();
+    let ws_task = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle, control_id, &snap_for_ws).await;
+        ws_handle
+    });
+    runtime
+        .login(server_id.clone(), "alice".into(), "pw".into())
+        .await
+        .expect("login succeeds");
+    let _ws_handle = ws_task.await.expect("ws handshake task");
+
+    // Enqueue avatar upload response and immediate post-upload cache warm GET response.
+    let transcoded_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+    http.enqueue_ok(200, &json!({ "avatar": "777.jpg" }));
+    http.enqueue(Ok(sdk::transport::http::HttpResponse {
+        status: 200,
+        headers: vec![("content-type".to_owned(), "image/jpeg".to_owned())],
+        body: bytes::Bytes::from(transcoded_jpeg.clone()),
+    }));
+
+    // Upload a GIF with a non-ASCII source filename to verify format support & filename sanitization.
+    let upload_input = AvatarUploadInput::from_bytes(
+        Some(std::path::Path::new("我的头像.gif")),
+        b"GIF89a\x01\x00\x01\x00".to_vec(),
+    )
+    .expect("gif upload input");
+    assert_eq!(upload_input.filename, "avatar.gif");
+    assert_eq!(upload_input.content_type, "image/gif");
+
+    let uploaded_name = runtime
+        .set_self_avatar(server_id.clone(), Some(upload_input))
+        .await
+        .expect("upload avatar");
+    assert_eq!(uploaded_name.as_deref(), Some("777.jpg"));
+
+    // Verify the final avatar upload progress event resets the bar to `None`.
+    let mut last_progress: Option<Option<f32>> = None;
+    while let Some(ev) = channels.events.try_recv() {
+        if let RuntimeEvent::AvatarUploadProgress {
+            server_id: sid,
+            progress,
+        } = ev
+            && sid == server_id
+        {
+            last_progress = Some(progress);
+        }
+    }
+    assert_eq!(last_progress, Some(None));
+
+    // Subsequent `fetch_avatar` must hit the disk cache without consuming any HTTP response.
+    let cached = runtime
+        .fetch_avatar(server_id.clone(), "777.jpg".to_owned())
+        .await
+        .expect("fetch cached avatar");
+    let AvatarAsset::File(cached_path) = cached else {
+        panic!("expected cached AvatarAsset::File");
+    };
+    assert_eq!(
+        std::fs::read(&cached_path).expect("read cached avatar"),
+        transcoded_jpeg
+    );
+
+    // Deleting avatar succeeds and returns `None`.
+    http.enqueue(Ok(sdk::transport::http::HttpResponse {
+        status: 204,
+        headers: Vec::new(),
+        body: bytes::Bytes::new(),
+    }));
+    let deleted = runtime
+        .set_self_avatar(server_id.clone(), None)
+        .await
+        .expect("delete avatar");
+    assert_eq!(deleted, None);
+
+    // Removing the server cleans up its cached avatar directory on disk.
+    runtime
+        .remove_server(server_id)
+        .await
+        .expect("remove server");
+    assert!(!cached_path.exists());
 
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);

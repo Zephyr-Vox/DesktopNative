@@ -85,6 +85,8 @@ pub enum LocalAudioCommand {
     UpdateAudioSettings(LocalAudioSettings),
     /// Applies updated per-user local playback volume or mute override.
     UpdateUserAudio {
+        /// Local server profile identifier owning the target participant.
+        server_id: String,
         /// Target participant Snowflake ID.
         user_id: SnowflakeId,
         /// Updated local audio controls.

@@ -1,0 +1,233 @@
+//! Persisted client-local application settings domain model.
+
+use crate::model::{
+    CloseWindowAction, CloseWindowBehavior, LocalAudioSettings, LocalUserAudio, SnowflakeId,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Persisted UI color theme preference independent of UI framework types.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreference {
+    /// Dark desktop theme (default).
+    #[default]
+    Dark,
+    /// Light desktop theme.
+    Light,
+}
+
+/// Complete client-local preferences persisted across restarts in `settings.json`.
+///
+/// Server-scoped account data (profiles, avatars, roles) lives on each community server, while
+/// per-server connection cards and activity privacy live in `servers.json`. This model captures
+/// strictly local desktop preferences and per-server local playback mixes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClientSettings {
+    /// UI color scheme preference.
+    pub theme: ThemePreference,
+    /// Explicit BCP 47 locale tag (`"en"` or `"zh-CN"`), or `None` to follow OS detection.
+    pub locale: Option<String>,
+    /// Main window close behavior (`Ask`, `HideToTray`, or `Quit`).
+    pub close_window_behavior: CloseWindowBehavior,
+    /// Last action confirmed in the close confirmation dialog.
+    pub last_close_action: CloseWindowAction,
+    /// Last focused community server profile ID, if any.
+    pub active_server_id: Option<String>,
+    /// Whether the right-hand member directory sidebar is open.
+    pub right_sidebar_open: bool,
+    /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
+    pub audio: LocalAudioSettings,
+    /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
+    pub user_audio: BTreeMap<String, BTreeMap<SnowflakeId, LocalUserAudio>>,
+}
+
+impl Default for ClientSettings {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::Dark,
+            locale: None,
+            close_window_behavior: CloseWindowBehavior::default(),
+            last_close_action: CloseWindowAction::default(),
+            active_server_id: None,
+            right_sidebar_open: true,
+            audio: LocalAudioSettings::default(),
+            user_audio: BTreeMap::new(),
+        }
+    }
+}
+
+impl ClientSettings {
+    /// Returns the effective local playback override for `(server_id, user_id)`, or defaults.
+    pub fn user_audio_for(&self, server_id: &str, user_id: SnowflakeId) -> LocalUserAudio {
+        self.user_audio
+            .get(server_id)
+            .and_then(|server_map| server_map.get(&user_id))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Updates the per-user local audio override for `(server_id, user_id)`, pruning entries that
+    /// return to default values so persisted JSON remains compact.
+    pub fn set_user_audio(
+        &mut self,
+        server_id: &str,
+        user_id: SnowflakeId,
+        mut audio: LocalUserAudio,
+    ) -> LocalUserAudio {
+        audio.mic_volume = audio.mic_volume.clamp(0.0, 200.0);
+        audio.desktop_volume = audio.desktop_volume.clamp(0.0, 200.0);
+        if audio == LocalUserAudio::default() {
+            if let Some(server_map) = self.user_audio.get_mut(server_id) {
+                server_map.remove(&user_id);
+                if server_map.is_empty() {
+                    self.user_audio.remove(server_id);
+                }
+            }
+        } else {
+            self.user_audio
+                .entry(server_id.to_owned())
+                .or_default()
+                .insert(user_id, audio);
+        }
+        audio
+    }
+
+    /// Removes any per-server local preferences associated with `server_id`.
+    pub fn remove_server(&mut self, server_id: &str) {
+        self.user_audio.remove(server_id);
+        if self.active_server_id.as_deref() == Some(server_id) {
+            self.active_server_id = None;
+        }
+    }
+
+    /// Normalizes numeric ranges and strips ephemeral session fields after loading from disk.
+    pub fn sanitize(&mut self) {
+        self.audio.desktop_source = None;
+        self.audio.local_desktop_audio_sharing = false;
+        self.audio.input_volume = clamp_finite(self.audio.input_volume, 0.0, 200.0, 100.0);
+        self.audio.output_volume = clamp_finite(self.audio.output_volume, 0.0, 200.0, 100.0);
+        self.audio.desktop_volume = clamp_finite(self.audio.desktop_volume, 0.0, 200.0, 100.0);
+        self.audio.vad_threshold = clamp_finite(self.audio.vad_threshold, 0.0, 100.0, 42.0);
+        if !matches!(self.audio.opus_ptime_ms, 10 | 20 | 40 | 60) {
+            self.audio.opus_ptime_ms = 20;
+        }
+        if self.audio.input_device.trim().is_empty() {
+            self.audio.input_device = crate::model::SYSTEM_DEFAULT_DEVICE_ID.to_owned();
+        }
+        if self.audio.output_device.trim().is_empty() {
+            self.audio.output_device = crate::model::SYSTEM_DEFAULT_DEVICE_ID.to_owned();
+        }
+        for server_map in self.user_audio.values_mut() {
+            server_map.retain(|_, mix| {
+                mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, 200.0, 100.0);
+                mix.desktop_volume = clamp_finite(mix.desktop_volume, 0.0, 200.0, 100.0);
+                *mix != LocalUserAudio::default()
+            });
+        }
+        self.user_audio
+            .retain(|_, server_map| !server_map.is_empty());
+    }
+}
+
+// Clamps `value` into `[min, max]`, substituting `fallback` for NaN/Inf.
+fn clamp_finite(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{LocalInputMode, LocalVoiceMuteState};
+
+    #[test]
+    fn settings_json_round_trip_skips_ephemeral_desktop_capture_state() {
+        let mut settings = ClientSettings {
+            theme: ThemePreference::Light,
+            locale: Some("zh-CN".into()),
+            close_window_behavior: CloseWindowBehavior::HideToTray,
+            last_close_action: CloseWindowAction::HideToTray,
+            active_server_id: Some("srv-abc".into()),
+            right_sidebar_open: false,
+            ..ClientSettings::default()
+        };
+        settings.audio.input_mode = LocalInputMode::PushToTalk;
+        settings.audio.ptt_hotkey = "F13".into();
+        settings.audio.mute_state = LocalVoiceMuteState::SelfMuted;
+        settings.audio.desktop_source = Some("system_loopback".into());
+        settings.audio.local_desktop_audio_sharing = true;
+        settings.set_user_audio(
+            "srv-abc",
+            SnowflakeId::new(42),
+            LocalUserAudio {
+                mic_volume: 135.0,
+                desktop_volume: 60.0,
+                locally_muted: true,
+            },
+        );
+
+        let json = serde_json::to_string_pretty(&settings).expect("serialize settings");
+        let mut decoded: ClientSettings =
+            serde_json::from_str(&json).expect("deserialize settings");
+        decoded.sanitize();
+
+        assert_eq!(decoded.theme, ThemePreference::Light);
+        assert_eq!(decoded.locale.as_deref(), Some("zh-CN"));
+        assert_eq!(
+            decoded.close_window_behavior,
+            CloseWindowBehavior::HideToTray
+        );
+        assert_eq!(decoded.active_server_id.as_deref(), Some("srv-abc"));
+        assert!(!decoded.right_sidebar_open);
+        assert_eq!(decoded.audio.input_mode, LocalInputMode::PushToTalk);
+        assert_eq!(decoded.audio.ptt_hotkey, "F13");
+        assert_eq!(decoded.audio.mute_state, LocalVoiceMuteState::SelfMuted);
+        assert_eq!(decoded.audio.desktop_source, None);
+        assert!(!decoded.audio.local_desktop_audio_sharing);
+        assert_eq!(
+            decoded.user_audio_for("srv-abc", SnowflakeId::new(42)),
+            LocalUserAudio {
+                mic_volume: 135.0,
+                desktop_volume: 60.0,
+                locally_muted: true,
+            }
+        );
+    }
+
+    #[test]
+    fn set_user_audio_prunes_default_entries_and_remove_server_cleans_up() {
+        let mut settings = ClientSettings::default();
+        let uid = SnowflakeId::new(7);
+        settings.set_user_audio(
+            "srv-1",
+            uid,
+            LocalUserAudio {
+                mic_volume: 50.0,
+                desktop_volume: 100.0,
+                locally_muted: false,
+            },
+        );
+        assert!(settings.user_audio.contains_key("srv-1"));
+
+        settings.set_user_audio("srv-1", uid, LocalUserAudio::default());
+        assert!(!settings.user_audio.contains_key("srv-1"));
+
+        settings.active_server_id = Some("srv-2".into());
+        settings.set_user_audio(
+            "srv-2",
+            uid,
+            LocalUserAudio {
+                locally_muted: true,
+                ..LocalUserAudio::default()
+            },
+        );
+        settings.remove_server("srv-2");
+        assert_eq!(settings.active_server_id, None);
+        assert!(!settings.user_audio.contains_key("srv-2"));
+    }
+}

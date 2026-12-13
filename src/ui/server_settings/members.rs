@@ -184,6 +184,7 @@ impl ServerSettingsView {
                         let is_owner = user.roles.iter().any(|r| r == "owner");
                         let destructive_protected = is_self || is_owner;
                         let row_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
+                        let avatar_image = store.read(cx).avatar_source(user.avatar.as_deref());
 
                         h_flex()
                             .w_full()
@@ -202,7 +203,12 @@ impl ServerSettingsView {
                                     .min_w_0()
                                     .items_center()
                                     .gap_3()
-                                    .child(user_avatar(&user.nickname, Size::Size(px(32.)), cx))
+                                    .child(user_avatar(
+                                        &user.nickname,
+                                        avatar_image,
+                                        Size::Size(px(32.)),
+                                        cx,
+                                    ))
                                     .child(
                                         v_flex()
                                             .flex_1()

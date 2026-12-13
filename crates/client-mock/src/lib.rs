@@ -428,6 +428,7 @@ impl ClientBackend for MockBackend {
             },
             metadata: ServerMetadata {
                 protocol_version: 1,
+                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.into(),
                 voice_endpoint: VoiceEndpoint {
                     host: card.host,
                     port: card.port.saturating_add(1),

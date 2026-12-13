@@ -14,11 +14,11 @@ use crate::persistence::generate_server_id;
 use crate::server_actor::{ProbeOutcome, RuntimeShared, ServerSlot, ServerSlotState};
 use bytes::Bytes;
 use client_core::model::{
-    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AvatarUploadInput,
-    Channel, ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput,
-    CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry, Invite, Mute, MuteKind, Permission,
-    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard,
-    ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
+    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AvatarAsset,
+    AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput, CreateGroupInput,
+    CreateInviteInput, CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry, Invite, Mute,
+    MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef,
+    ServerCard, ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
     UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
@@ -268,6 +268,10 @@ impl ClientRuntime for SdkRuntime {
             .unwrap_or(ActivityPrivacy::Public)
     }
 
+    fn initial_settings(&self) -> ClientSettings {
+        self.shared.settings.snapshot()
+    }
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -277,7 +281,11 @@ impl ClientRuntime for SdkRuntime {
             LocalAudioCommand::UpdateAudioSettings(settings) => {
                 self.shared.audio.apply_settings(settings);
             }
-            LocalAudioCommand::UpdateUserAudio { user_id, audio } => {
+            LocalAudioCommand::UpdateUserAudio {
+                server_id: _,
+                user_id,
+                audio,
+            } => {
                 self.shared.audio.update_peer_mix(user_id, audio);
             }
             LocalAudioCommand::StartDesktopAudio { source_id } => {
@@ -287,6 +295,14 @@ impl ClientRuntime for SdkRuntime {
                 self.shared.audio.stop_desktop_capture();
             }
         }
+    }
+
+    fn save_settings(&self, settings: ClientSettings) {
+        self.shared.settings.update(settings);
+    }
+
+    fn flush_settings(&self) {
+        self.shared.settings.flush();
     }
 
     fn set_active_server(&self, server_id: &str) {
@@ -442,6 +458,9 @@ impl ClientRuntime for SdkRuntime {
             shared.audio.attach_voice_session(None);
             let _ = client.shutdown().await;
             let _ = shared.platform.secrets.clear_tokens(&server_id);
+            let cache = Arc::clone(&shared.avatar_cache);
+            let sid_for_cache = server_id.clone();
+            let _ = tokio::task::spawn_blocking(move || cache.remove_server(&sid_for_cache)).await;
 
             shared.persist_registry();
             shared.emit_servers_changed();
@@ -752,10 +771,10 @@ impl ClientRuntime for SdkRuntime {
         &self,
         server_id: String,
         avatar: Option<AvatarUploadInput>,
-    ) -> BoxFuture<'_, Result<(), AppError>> {
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
             let Some(upload) = avatar else {
                 client
                     .api()
@@ -763,7 +782,7 @@ impl ClientRuntime for SdkRuntime {
                     .delete_avatar()
                     .await
                     .map_err(|err| http_error_to_app_error(&err))?;
-                return Ok(());
+                return Ok(None);
             };
 
             let total_bytes = upload.data.len() as u64;
@@ -799,15 +818,57 @@ impl ClientRuntime for SdkRuntime {
                     Some(progress_tx),
                 )
                 .await
-                .map(|_| ())
+                .map(|resp| Some(resp.data.avatar))
                 .map_err(|err| http_error_to_app_error(&err));
 
-            forwarder.abort();
+            // `progress_tx` has been dropped by `upload_avatar`, so awaiting the forwarder
+            // guarantees no late `Some(pct)` frame can overtake the final `None` reset.
+            let _ = forwarder.await;
             shared.event_tx.send(RuntimeEvent::AvatarUploadProgress {
-                server_id,
+                server_id: server_id.clone(),
                 progress: None,
             });
+
+            // Warm the local disk cache with the server's newly transcoded avatar image.
+            if let Ok(Some(ref filename)) = res {
+                let avatar_base_path = slot
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .profile
+                    .metadata
+                    .avatar_base_path
+                    .clone();
+                let _ = shared
+                    .avatar_cache
+                    .fetch(&server_id, filename, &avatar_base_path, &client)
+                    .await;
+            }
+
             res
+        })
+    }
+
+    fn fetch_avatar(
+        &self,
+        server_id: String,
+        filename: String,
+    ) -> BoxFuture<'_, Result<AvatarAsset, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let avatar_base_path = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile
+                .metadata
+                .avatar_base_path
+                .clone();
+            shared
+                .avatar_cache
+                .fetch(&server_id, &filename, &avatar_base_path, &client)
+                .await
         })
     }
 

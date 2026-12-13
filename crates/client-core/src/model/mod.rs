@@ -3,13 +3,20 @@
 //! This module intentionally has no dependency on `gpui-kit` or any concrete
 //! mock/network backend implementation.
 
+pub mod avatar;
 pub mod id;
 pub mod server_card;
+pub mod settings;
 pub mod state;
 pub mod types;
 
+pub use avatar::{
+    AvatarAsset, AvatarImageFormat, AvatarUploadInput, DEFAULT_AVATAR_BASE_PATH,
+    MAX_AVATAR_UPLOAD_BYTES, is_valid_avatar_filename,
+};
 pub use id::SnowflakeId;
 pub use server_card::{SCHEME_PLAIN, SCHEME_TLS, SERVER_CARD_VERSION, ServerCard, ServerCardError};
+pub use settings::{ClientSettings, ThemePreference};
 use std::collections::{BTreeMap, BTreeSet};
 pub use types::*;
 

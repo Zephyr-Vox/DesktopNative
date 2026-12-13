@@ -166,6 +166,9 @@ impl Drop for MockScheduler {
 
 struct MockRuntimeInner {
     backend: Mutex<MockBackend>,
+    settings: Mutex<ClientSettings>,
+    avatars: Mutex<BTreeMap<(String, String), AvatarAsset>>,
+    avatar_seq: AtomicU64,
     active_server_id: Mutex<String>,
     simulated_latency_ms: AtomicU64,
     sync_gen: AtomicU64,
@@ -298,6 +301,9 @@ impl MockRuntime {
 
         let inner = Arc::new(MockRuntimeInner {
             backend: Mutex::new(backend),
+            settings: Mutex::new(ClientSettings::default()),
+            avatars: Mutex::new(BTreeMap::new()),
+            avatar_seq: AtomicU64::new(1),
             active_server_id: Mutex::new(initial_server_id),
             simulated_latency_ms: AtomicU64::new(latency_ms),
             sync_gen: AtomicU64::new(0),
@@ -360,10 +366,29 @@ impl ClientRuntime for MockRuntime {
             .activity_privacy(server_id)
     }
 
+    fn initial_settings(&self) -> ClientSettings {
+        self.inner
+            .settings
+            .lock()
+            .expect("mock settings mutex poisoned")
+            .clone()
+    }
+
     fn send_audio_command(&self, _command: LocalAudioCommand) {
         // Stage-1 mock runtime has no physical audio pipeline; AudioKit runtime will apply
         // device routing, DSP toggles, and per-user playback gains here.
     }
+
+    fn save_settings(&self, mut settings: ClientSettings) {
+        settings.sanitize();
+        *self
+            .inner
+            .settings
+            .lock()
+            .expect("mock settings mutex poisoned") = settings;
+    }
+
+    fn flush_settings(&self) {}
 
     fn set_active_server(&self, server_id: &str) {
         let server_id = server_id.to_string();
@@ -765,7 +790,7 @@ impl ClientRuntime for MockRuntime {
         &self,
         server_id: String,
         avatar: Option<AvatarUploadInput>,
-    ) -> BoxFuture<'_, Result<(), AppError>> {
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>> {
         let Some(upload) = avatar else {
             return self.inner.run_rpc(move |inner| {
                 inner
@@ -774,10 +799,18 @@ impl ClientRuntime for MockRuntime {
                     .expect("mock backend mutex poisoned")
                     .set_self_avatar(&server_id, None)?;
                 inner.emit_full_state(&server_id);
-                Ok(())
+                Ok(None)
             });
         };
-        let filename = upload.filename;
+        let ext = AvatarImageFormat::from_mime(&upload.content_type)
+            .map(AvatarImageFormat::extension)
+            .unwrap_or("png");
+        let seq = self.inner.avatar_seq.fetch_add(1, AtomicOrdering::Relaxed);
+        let stored_filename = format!("mock-avatar-{seq}.{ext}");
+        let asset = AvatarAsset::Bytes {
+            content_type: upload.content_type,
+            data: Arc::from(upload.data),
+        };
 
         let delay_ms = self
             .inner
@@ -790,11 +823,16 @@ impl ClientRuntime for MockRuntime {
                 .backend
                 .lock()
                 .expect("mock backend mutex poisoned")
-                .set_self_avatar(&server_id, Some(filename));
+                .set_self_avatar(&server_id, Some(stored_filename.clone()));
             if res.is_ok() {
+                inner
+                    .avatars
+                    .lock()
+                    .expect("mock avatars mutex poisoned")
+                    .insert((server_id.clone(), stored_filename.clone()), asset);
                 inner.emit_full_state(&server_id);
             }
-            return Box::pin(async move { res });
+            return Box::pin(async move { res.map(|()| Some(stored_filename)) });
         }
 
         // Stream determinate multipart upload progress updates (`15% -> 42% -> 74% -> 94% -> done`).
@@ -828,7 +866,7 @@ impl ClientRuntime for MockRuntime {
                     .backend
                     .lock()
                     .expect("mock backend mutex poisoned")
-                    .set_self_avatar(&server_id, Some(filename));
+                    .set_self_avatar(&server_id, Some(stored_filename.clone()));
                 inner_done
                     .events_tx
                     .send(RuntimeEvent::AvatarUploadProgress {
@@ -836,11 +874,36 @@ impl ClientRuntime for MockRuntime {
                         progress: None,
                     });
                 if res.is_ok() {
+                    inner_done
+                        .avatars
+                        .lock()
+                        .expect("mock avatars mutex poisoned")
+                        .insert((server_id.clone(), stored_filename.clone()), asset);
                     inner_done.emit_full_state(&server_id);
                 }
-                tx.send(res);
+                tx.send(res.map(|()| Some(stored_filename)));
             });
         Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
+    }
+
+    fn fetch_avatar(
+        &self,
+        server_id: String,
+        filename: String,
+    ) -> BoxFuture<'_, Result<AvatarAsset, AppError>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if !is_valid_avatar_filename(&filename) {
+                return Err(AppError::InvalidInput);
+            }
+            inner
+                .avatars
+                .lock()
+                .expect("mock avatars mutex poisoned")
+                .get(&(server_id, filename))
+                .cloned()
+                .ok_or(AppError::NotFound)
+        })
     }
 
     fn change_self_password(

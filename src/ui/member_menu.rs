@@ -220,6 +220,12 @@ pub fn render_member_context_menu(
     let local_voice_ch = snap.local_voice_channel_id();
     let same_local_voice = voice_channel.is_some_and(|ch| local_voice_ch == Some(ch.id));
     let store_ref = store.read(cx);
+    let avatar_name = if is_self {
+        snap.self_state.avatar.as_deref()
+    } else {
+        user.and_then(|u| u.avatar.as_deref())
+    };
+    let avatar_image = store_ref.avatar_source(avatar_name);
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio().clone();
     let speaking = same_local_voice
@@ -323,6 +329,7 @@ pub fn render_member_context_menu(
                             .gap_2p5()
                             .child(avatar_with_status(
                                 &nick,
+                                avatar_image.clone(),
                                 Size::Size(px(36.)),
                                 Some(status),
                                 false,
@@ -353,7 +360,14 @@ pub fn render_member_context_menu(
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .child(avatar_with_status(&nick, Size::Small, None, speaking, cx))
+                            .child(avatar_with_status(
+                                &nick,
+                                avatar_image,
+                                Size::Small,
+                                None,
+                                speaking,
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex_1()

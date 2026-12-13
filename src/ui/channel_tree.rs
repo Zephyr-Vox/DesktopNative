@@ -451,11 +451,17 @@ fn render_channel_block(
                     .gap_0p5()
                     .children(members.iter().map(|membership| {
                         let uid = membership.user_id;
-                        let nick = users_by_id
-                            .get(&uid)
+                        let user = users_by_id.get(&uid).copied();
+                        let nick = user
                             .map(|u| u.nickname.clone())
                             .unwrap_or_else(|| uid.to_string());
                         let is_self = uid == snap.self_state.id;
+                        let avatar_name = if is_self {
+                            snap.self_state.avatar.as_deref()
+                        } else {
+                            user.and_then(|u| u.avatar.as_deref())
+                        };
+                        let avatar_image = store_ref.avatar_source(avatar_name);
                         let speaking = local_joined
                             && (telemetry.is_speaking(active_sid, uid)
                                 || (is_self && !local_audio.is_mic_muted()));
@@ -498,7 +504,14 @@ fn render_channel_block(
                                     });
                                 }
                             })
-                            .child(avatar_with_status(&nick, Size::XSmall, None, speaking, cx))
+                            .child(avatar_with_status(
+                                &nick,
+                                avatar_image,
+                                Size::XSmall,
+                                None,
+                                speaking,
+                                cx,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -611,6 +624,9 @@ fn render_self_user_bar(
     cx: &App,
 ) -> impl IntoElement {
     let self_presence = snap.self_state.presence.clone();
+    let self_avatar = store
+        .read(cx)
+        .avatar_source(snap.self_state.avatar.as_deref());
     let subtitle = self_presence
         .activity
         .as_ref()
@@ -653,6 +669,7 @@ fn render_self_user_bar(
                                 .gap_2p5()
                                 .child(avatar_with_status(
                                     &snap.self_state.nickname,
+                                    self_avatar,
                                     Size::Size(px(32.)),
                                     Some(self_presence.status),
                                     false,

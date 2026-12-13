@@ -22,6 +22,7 @@ impl AppStore {
                 this.active_server_id = profile.id;
                 this.active_overlay = ActiveOverlay::None;
                 this.admin_cache.clear();
+                this.persist_settings();
                 this.sync_tray_voice_state();
             },
         );
@@ -88,6 +89,8 @@ impl AppStore {
                 let removed_active = this.active_server_id == target_id;
                 this.server_menu = None;
                 this.server_activity_privacy.remove(&target_id);
+                this.user_audio.remove(&target_id);
+                this.avatars.remove_server(&target_id);
                 if removed_active {
                     let remaining = this.runtime.initial_servers();
                     this.servers = remaining;
@@ -114,8 +117,10 @@ impl AppStore {
                     this.precondition_conflict = false;
                     this.created_invite_reveal = None;
                     this.admin_cache.clear();
+                    this.prefetch_snapshot_avatars(cx);
                     this.sync_tray_voice_state();
                 }
+                this.persist_settings();
                 if close_dialog {
                     window.close_dialog(cx);
                 }
@@ -347,13 +352,23 @@ impl AppStore {
             prompt: Some(t!("app.personal_settings.upload_avatar").into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.handle_error(AppError::Internal(err.to_string()), window, cx);
+                    });
+                    return;
+                }
             };
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let read_result = load_avatar_upload_input(&path);
+            let read_result = cx
+                .background_executor()
+                .spawn(async move { AvatarUploadInput::from_file(&path) })
+                .await;
             let _ = weak.update_in(cx, |this, window, cx| match read_result {
                 Ok(input) => this.set_self_avatar(Some(input), window, cx),
                 Err(err) => this.handle_error(err, window, cx),
@@ -381,14 +396,27 @@ impl AppStore {
             PendingOp::DeleteSelfAvatar
         };
         let server_id = self.active_server_id.clone();
+        let server_id_done = server_id.clone();
         let runtime = self.runtime.clone();
         self.run_rpc_op(
             op,
             window,
             cx,
             async move { runtime.set_self_avatar(server_id, avatar).await },
-            |this, _unit, _window, cx| {
+            move |this, uploaded_filename, window, cx| {
                 this.avatar_upload_progress = None;
+                if let Some(filename) = uploaded_filename {
+                    this.prefetch_avatar(&server_id_done, &filename, cx);
+                    window.push_notification(
+                        Notification::success(t!("app.account_settings.avatar_updated")),
+                        cx,
+                    );
+                } else {
+                    window.push_notification(
+                        Notification::success(t!("app.account_settings.avatar_removed")),
+                        cx,
+                    );
+                }
                 this.refresh_loaded_users(cx);
             },
         );
@@ -420,55 +448,5 @@ impl AppStore {
                 this.admin_cache.clear();
             },
         );
-    }
-}
-
-/// Client-side upper bound on avatar file reads before uploading (`8 MiB`).
-const MAX_AVATAR_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
-
-// Reads an image selected from the OS file dialog and validates its MIME type and byte cap.
-fn load_avatar_upload_input(path: &std::path::Path) -> Result<AvatarUploadInput, AppError> {
-    let data = std::fs::read(path).map_err(|err| AppError::Internal(err.to_string()))?;
-    if data.is_empty() {
-        return Err(AppError::InvalidInput);
-    }
-    if data.len() > MAX_AVATAR_UPLOAD_BYTES {
-        return Err(AppError::AvatarTooLarge);
-    }
-    let content_type = detect_avatar_content_type(path, &data).ok_or(AppError::InvalidInput)?;
-    let filename = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .filter(|n| !n.is_empty() && !n.contains('"') && !n.contains(['\r', '\n']))
-        .unwrap_or("avatar.png")
-        .to_owned();
-    Ok(AvatarUploadInput {
-        filename,
-        content_type: content_type.to_owned(),
-        data,
-    })
-}
-
-// Detects image MIME type from file header magic bytes with extension fallback.
-fn detect_avatar_content_type(path: &std::path::Path, bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some("image/png");
-    }
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some("image/jpeg");
-    }
-    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("png") => Some("image/png"),
-        Some("jpg" | "jpeg") => Some("image/jpeg"),
-        Some("webp") => Some("image/webp"),
-        _ => None,
     }
 }

@@ -32,6 +32,7 @@ impl AppStore {
 
         self.runtime.set_active_server(&server_id);
         self.debug_state = self.runtime.debug().and_then(|d| d.debug_state(&server_id));
+        self.persist_settings();
         self.sync_tray_voice_state();
         cx.notify();
     }
@@ -65,6 +66,7 @@ impl AppStore {
     /// Toggles visibility of the right-hand member directory.
     pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
         self.right_sidebar_open = !self.right_sidebar_open;
+        self.persist_settings();
         cx.notify();
     }
 
@@ -314,14 +316,17 @@ impl AppStore {
         self.theme_mode = mode;
         Theme::change(mode, None, cx);
         apply_global_font(cx);
+        self.persist_settings();
         cx.notify();
     }
 
     /// Switches application and `gpui-component` locale immediately without restart.
     pub fn set_locale(&mut self, locale: AppLocale, cx: &mut Context<Self>) {
         self.locale = locale;
+        self.persisted_locale = Some(locale.code().to_owned());
         set_app_locale(locale);
         self.sync_tray_voice_state();
+        self.persist_settings();
         cx.refresh_windows();
         cx.notify();
     }
@@ -342,6 +347,7 @@ impl AppStore {
             }
             CloseWindowBehavior::Ask => {}
         }
+        self.persist_settings();
         cx.notify();
     }
 
@@ -366,6 +372,7 @@ impl AppStore {
             .close_window_behavior
             .apply_dialog_choice(action, remember);
         self.close_dialog_open = false;
+        self.persist_settings();
         cx.notify();
     }
 

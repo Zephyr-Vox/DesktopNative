@@ -6,6 +6,7 @@
 
 pub mod activity_fsm;
 pub mod audio_engine;
+mod avatar_cache;
 pub mod convert;
 mod credentials;
 mod persistence;
@@ -15,7 +16,8 @@ mod server_actor;
 
 pub use audio_engine::{AudioEngine, StubAudioEngine};
 
-use crate::persistence::load_registry;
+use crate::avatar_cache::AvatarCache;
+use crate::persistence::{SettingsStore, load_registry};
 use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
 };
@@ -109,12 +111,11 @@ impl SdkRuntime {
         let (event_tx, event_rx) = event_channel::<RuntimeEvent>();
         let (telemetry_tx, telemetry_rx) = watch_channel(VoiceTelemetry::default());
 
-        let registry_path = config
-            .platform
-            .storage
-            .directories()
-            .ok()
-            .map(|dirs| dirs.servers_file());
+        let app_dirs = config.platform.storage.directories().ok();
+        let registry_path = app_dirs.as_ref().map(|dirs| dirs.servers_file());
+        let settings_path = app_dirs.as_ref().map(|dirs| dirs.settings_file());
+        let avatars_dir = app_dirs.as_ref().map(|dirs| dirs.avatars_dir());
+
         let persisted = registry_path
             .as_deref()
             .map(load_registry)
@@ -123,6 +124,9 @@ impl SdkRuntime {
                 device_id: persistence::generate_device_id(),
                 servers: Vec::new(),
             });
+        let settings = SettingsStore::load(settings_path);
+        settings.spawn_writer(&tokio_handle);
+        let avatar_cache = AvatarCache::new(avatars_dir);
 
         let shared = Arc::new(RuntimeShared {
             tokio: tokio_handle,
@@ -130,6 +134,8 @@ impl SdkRuntime {
             audio: config.audio_engine,
             device_id: persisted.device_id,
             registry_path,
+            settings,
+            avatar_cache,
             http_transport: config.http_transport,
             ws_connector: config.ws_connector,
             event_tx,
@@ -229,6 +235,9 @@ impl SdkRuntime {
 
 impl Drop for SdkRuntime {
     fn drop(&mut self) {
+        // Flush any dirty client-local settings synchronously before shutting down workers.
+        self.shared.settings.flush();
+
         // Tear down runtime-owned platform listeners, audio engine, and active SDK clients
         // without disturbing desktop-shell services (like `SystemTray`) managed by the host.
         self.shared.platform.shutdown_runtime_listeners();

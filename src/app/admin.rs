@@ -51,7 +51,10 @@ impl AppStore {
                     return;
                 }
                 this.admin_cache.users = match res {
-                    Ok(list) => AsyncResource::Ready(list),
+                    Ok(list) => {
+                        this.prefetch_user_details_avatars(&list, cx);
+                        AsyncResource::Ready(list)
+                    }
                     Err(err) => AsyncResource::Error(err),
                 };
                 cx.notify();
@@ -653,7 +656,10 @@ impl AppStore {
                     return;
                 }
                 this.admin_cache.users = match res {
-                    Ok(list) => AsyncResource::Ready(list),
+                    Ok(list) => {
+                        this.prefetch_user_details_avatars(&list, cx);
+                        AsyncResource::Ready(list)
+                    }
                     Err(err) => AsyncResource::Error(err),
                 };
                 cx.notify();

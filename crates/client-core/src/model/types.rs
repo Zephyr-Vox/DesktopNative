@@ -33,11 +33,13 @@ pub struct VoiceEndpoint {
     pub port: u16,
 }
 
-/// Public server capability metadata returned by `GET /api/v0/metadata`.
+/// Public server capability metadata returned by `GET /api/v1/metadata`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerMetadata {
     /// Unified HTTP/WS/UDP protocol version (expected to be `1`).
     pub protocol_version: u32,
+    /// Public URL base path serving user avatar objects (e.g. `"/api/v1/avatars"`).
+    pub avatar_base_path: String,
     /// UDP voice endpoint address.
     pub voice_endpoint: VoiceEndpoint,
     /// Enabled feature names (e.g. `voice`, `temporary_channels`).
@@ -1076,12 +1078,14 @@ impl DesktopAudioSourceEntry {
 
 /// Client-local audio preferences (never sent to the server).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LocalAudioSettings {
     /// Selected microphone device ID (`"default"` or OS hardware ID).
     pub input_device: String,
     /// Selected output device ID (`"default"` or OS hardware ID).
     pub output_device: String,
     /// Currently shared desktop audio capture source ID (`None` when not sharing).
+    #[serde(skip)]
     pub desktop_source: Option<String>,
     /// Local microphone capture gain in percent (`0.0..=200.0`).
     pub input_volume: f32,
@@ -1114,6 +1118,7 @@ pub struct LocalAudioSettings {
     /// Coupled microphone/speaker mute state machine.
     pub mute_state: LocalVoiceMuteState,
     /// Whether local desktop audio capture (stream type 2) is active.
+    #[serde(skip)]
     pub local_desktop_audio_sharing: bool,
 }
 
@@ -1156,7 +1161,8 @@ impl Default for LocalAudioSettings {
 }
 
 /// Client-local per-user mix controls for voice participants.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LocalUserAudio {
     /// Local gain for stream type `1` (`mic`) in percent (`0.0..=200.0`).
     pub mic_volume: f32,
@@ -1279,17 +1285,6 @@ pub struct CreateMuteInput {
     pub duration_minutes: Option<u64>,
     /// Optional reason text (`<= 256` chars).
     pub reason: String,
-}
-
-/// Multipart upload payload for replacing the current user's profile avatar.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AvatarUploadInput {
-    /// Original or normalized file name (e.g. `avatar.png`).
-    pub filename: String,
-    /// Validated image MIME type (`image/jpeg`, `image/png`, or `image/webp`).
-    pub content_type: String,
-    /// Raw encoded image bytes.
-    pub data: Vec<u8>,
 }
 
 /// Typed application errors surfaced by client runtimes.

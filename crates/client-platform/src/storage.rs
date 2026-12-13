@@ -32,9 +32,19 @@ impl AppDirectories {
         self.config_dir.join("servers.json")
     }
 
+    /// Returns the canonical path to persisted client-local application settings.
+    pub fn settings_file(&self) -> PathBuf {
+        self.config_dir.join("settings.json")
+    }
+
     /// Returns the canonical path to the file-backed credential store.
     pub fn credentials_file(&self) -> PathBuf {
         self.data_dir.join("credentials.json")
+    }
+
+    /// Returns the canonical cache directory for downloaded avatar images.
+    pub fn avatars_dir(&self) -> PathBuf {
+        self.cache_dir.join("avatars")
     }
 }
 
