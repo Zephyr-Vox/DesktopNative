@@ -2,17 +2,19 @@
 //! (in-process HTTP, WebSocket, and loopback encrypted ZVX1 UDP voice peers).
 
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthRevokedReason, AvatarAsset, AvatarUploadInput, ClientSettings,
-    CloseWindowAction, CloseWindowBehavior, DesktopAudioSourceEntry, DesktopAudioSourceKind,
-    DesktopQuickSource, LocalInputMode, LocalUserAudio, LocalVoiceMuteState, PresenceStatus,
-    RegistrationMode, ServerCard, ServerConnectionState, SnowflakeId, ThemePreference,
+    ActivityPrivacy, AppError, AudioDeviceEntry, AudioDeviceKind, AuthRevokedReason, AvatarAsset,
+    AvatarUploadInput, ClientSettings, CloseWindowAction, CloseWindowBehavior,
+    DesktopAudioSourceEntry, DesktopAudioSourceKind, DesktopQuickSource, LocalInputMode,
+    LocalUserAudio, LocalVoiceMuteState, PresenceStatus, RegistrationMode,
+    SYSTEM_DEFAULT_DEVICE_ID, ServerCard, ServerConnectionState, SnowflakeId, ThemePreference,
     UpdateGroupInput, Visibility,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry};
 use client_platform::{
-    ActivityDetector, ActivitySignal, ActivitySnapshot, DesktopCaptureCapabilities,
-    DesktopCaptureEnumerator, MediaListeningObservation, MediaPlaybackState, PlatformBundle,
-    PlatformError, PowerNetworkEvent, PowerNetworkMonitor,
+    ActivityDetector, ActivitySignal, ActivitySnapshot, AudioDeviceEnumerator,
+    AudioDeviceInventory, DesktopCaptureCapabilities, DesktopCaptureEnumerator,
+    MediaListeningObservation, MediaPlaybackState, PlatformBundle, PlatformError,
+    PowerNetworkEvent, PowerNetworkMonitor,
 };
 use client_runtime::{SdkRuntime, SdkRuntimeConfig};
 use serde_json::json;
@@ -1045,5 +1047,128 @@ async fn desktop_capture_watcher_and_audio_settings_persist_across_restarts() {
     );
 
     drop(runtime2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+struct FakeAudioDeviceEnumerator {
+    inventory: Mutex<AudioDeviceInventory>,
+    tx: Mutex<Option<EventSender<AudioDeviceInventory>>>,
+}
+
+impl FakeAudioDeviceEnumerator {
+    fn new(inventory: AudioDeviceInventory) -> Self {
+        Self {
+            inventory: Mutex::new(inventory),
+            tx: Mutex::new(None),
+        }
+    }
+
+    fn emit(&self, next: AudioDeviceInventory) {
+        *self.inventory.lock().expect("fake audio inv") = next.clone();
+        if let Some(tx) = self.tx.lock().expect("fake audio tx").as_ref() {
+            tx.send(next);
+        }
+    }
+}
+
+impl AudioDeviceEnumerator for FakeAudioDeviceEnumerator {
+    fn is_supported(&self) -> bool {
+        true
+    }
+
+    fn list_devices(&self) -> Result<AudioDeviceInventory, PlatformError> {
+        Ok(self.inventory.lock().expect("fake audio inv").clone())
+    }
+
+    fn start_watcher(
+        &self,
+        changes_tx: EventSender<AudioDeviceInventory>,
+    ) -> Result<(), PlatformError> {
+        *self.tx.lock().expect("fake audio tx") = Some(changes_tx);
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        *self.tx.lock().expect("fake audio tx") = None;
+    }
+}
+
+#[tokio::test]
+async fn audio_device_inventory_initial_and_hotplug_diff_events() {
+    let dir = unique_test_dir("audio-devices-hotplug");
+    let default_in = AudioDeviceEntry {
+        id: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
+        kind: AudioDeviceKind::SystemDefaultInput,
+        raw_name: String::new(),
+    };
+    let default_out = AudioDeviceEntry {
+        id: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
+        kind: AudioDeviceKind::SystemDefaultOutput,
+        raw_name: String::new(),
+    };
+    let usb_mic = AudioDeviceEntry {
+        id: "wasapi:{0.0.1.00000000}.{mic-1}".to_string(),
+        kind: AudioDeviceKind::Hardware,
+        raw_name: "USB Studio Mic".to_string(),
+    };
+    let headphones = AudioDeviceEntry {
+        id: "wasapi:{0.0.0.00000000}.{spk-1}".to_string(),
+        kind: AudioDeviceKind::Hardware,
+        raw_name: "Headphones".to_string(),
+    };
+
+    let initial = AudioDeviceInventory {
+        inputs: vec![default_in.clone(), usb_mic.clone()],
+        outputs: vec![default_out.clone()],
+    };
+    let fake_devices = Arc::new(FakeAudioDeviceEnumerator::new(initial.clone()));
+    let mut platform = PlatformBundle::for_testing(&dir);
+    platform.audio_devices = Arc::clone(&fake_devices) as _;
+
+    let cfg = SdkRuntimeConfig::new(platform).with_worker_threads(1);
+    let (runtime, mut channels) = SdkRuntime::spawn_with_config(cfg);
+
+    assert_eq!(runtime.initial_input_devices(), initial.inputs);
+    assert_eq!(runtime.initial_output_devices(), initial.outputs);
+
+    // Emit duplicate inventory -> neither InputDevicesChanged nor OutputDevicesChanged fires.
+    fake_devices.emit(initial.clone());
+
+    // Add output headphones while keeping inputs unchanged -> only OutputDevicesChanged fires.
+    let updated = AudioDeviceInventory {
+        inputs: vec![default_in.clone(), usb_mic.clone()],
+        outputs: vec![default_out.clone(), headphones.clone()],
+    };
+    fake_devices.emit(updated.clone());
+
+    let ev1 = tokio::time::timeout(Duration::from_secs(2), channels.events.recv())
+        .await
+        .expect("output event timeout")
+        .expect("event channel open");
+    match ev1 {
+        RuntimeEvent::OutputDevicesChanged(devs) => assert_eq!(devs, updated.outputs),
+        other => panic!("expected OutputDevicesChanged, got {other:?}"),
+    }
+
+    // Remove USB mic while keeping outputs unchanged -> only InputDevicesChanged fires and
+    // initial_input_devices() reflects the updated snapshot.
+    let unplugged = AudioDeviceInventory {
+        inputs: vec![default_in.clone()],
+        outputs: vec![default_out.clone(), headphones.clone()],
+    };
+    fake_devices.emit(unplugged.clone());
+
+    let ev2 = tokio::time::timeout(Duration::from_secs(2), channels.events.recv())
+        .await
+        .expect("input event timeout")
+        .expect("event channel open");
+    match ev2 {
+        RuntimeEvent::InputDevicesChanged(devs) => assert_eq!(devs, unplugged.inputs),
+        other => panic!("expected InputDevicesChanged, got {other:?}"),
+    }
+    assert_eq!(runtime.initial_input_devices(), unplugged.inputs);
+    assert_eq!(runtime.initial_output_devices(), unplugged.outputs);
+
+    drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }

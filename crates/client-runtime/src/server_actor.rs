@@ -16,7 +16,7 @@ use client_core::model::{
     ServerProfile, ServerSnapshot, SnowflakeId, UserPresence, VoiceEndpoint, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
-use client_platform::PlatformBundle;
+use client_platform::{AudioDeviceInventory, PlatformBundle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
@@ -55,6 +55,8 @@ pub struct RuntimeShared {
     pub registry: RwLock<ServerRegistryState>,
     /// Serializes atomic `servers.json` writes across background tasks.
     pub persist_lock: StdMutex<()>,
+    /// Latest snapshot of OS audio input and output endpoints (hydrated on boot and hot-plug).
+    pub audio_devices: RwLock<AudioDeviceInventory>,
     /// Global throttled activity output from the cross-platform `ActivityFsm`.
     pub published_activity: RwLock<Option<PublishedActivity>>,
     /// Coordinator command channel used to forward power/wake transitions to `ActivityFsm`.

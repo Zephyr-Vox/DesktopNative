@@ -26,7 +26,7 @@ use client_core::model::{ServerConnectionState, VoiceStats};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
 };
-use client_platform::{PlatformBundle, PowerNetworkEvent};
+use client_platform::{AudioDeviceInventory, PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
@@ -142,6 +142,7 @@ impl SdkRuntime {
             telemetry_tx,
             registry: RwLock::new(ServerRegistryState::default()),
             persist_lock: StdMutex::new(()),
+            audio_devices: RwLock::new(AudioDeviceInventory::default_only()),
             published_activity: RwLock::new(None),
             activity_cmd_tx: StdMutex::new(None),
             running_audio_windows: RwLock::new(Vec::new()),
@@ -334,6 +335,76 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                         shared
                             .event_tx
                             .send(RuntimeEvent::RunningAudioWindowsChanged(windows));
+                    }
+                }
+            });
+        }
+    }
+
+    // 2. Audio input/output endpoint enumeration and hot-plug monitor -> GPUI shell.
+    {
+        // Register the OS hot-plug watcher before capturing the initial inventory so plug/unplug
+        // transitions during startup are never lost between listing and subscribing.
+        let (tx, mut rx) = event_channel();
+        let watcher_active = match shared.platform.audio_devices.start_watcher(tx) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::debug!(
+                    target: "client_runtime::platform",
+                    %err,
+                    "audio device hot-plug watcher inactive"
+                );
+                false
+            }
+        };
+
+        let initial = match shared.platform.audio_devices.list_devices() {
+            Ok(inv) => inv,
+            Err(err) => {
+                tracing::warn!(
+                    target: "client_runtime::platform",
+                    %err,
+                    "failed to enumerate initial audio devices; falling back to defaults"
+                );
+                AudioDeviceInventory::default_only()
+            }
+        };
+        *shared
+            .audio_devices
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = initial;
+
+        if watcher_active {
+            let weak_shared = Arc::downgrade(shared);
+            shared.tokio.spawn(async move {
+                while let Some(next) = rx.recv().await {
+                    let Some(shared) = weak_shared.upgrade() else {
+                        break;
+                    };
+                    let (inputs_changed, outputs_changed) = {
+                        let mut guard = shared
+                            .audio_devices
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let inputs_changed = (guard.inputs != next.inputs).then(|| {
+                            guard.inputs = next.inputs.clone();
+                            next.inputs
+                        });
+                        let outputs_changed = (guard.outputs != next.outputs).then(|| {
+                            guard.outputs = next.outputs.clone();
+                            next.outputs
+                        });
+                        (inputs_changed, outputs_changed)
+                    };
+                    if let Some(inputs) = inputs_changed {
+                        shared
+                            .event_tx
+                            .send(RuntimeEvent::InputDevicesChanged(inputs));
+                    }
+                    if let Some(outputs) = outputs_changed {
+                        shared
+                            .event_tx
+                            .send(RuntimeEvent::OutputDevicesChanged(outputs));
                     }
                 }
             });

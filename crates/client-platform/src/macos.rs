@@ -10,11 +10,13 @@
 //! - [`crate::AutostartManager`] — `SMAppService::mainAppService` (macOS 13+)
 //! - [`crate::SecretStore`] — optional macOS Keychain (`SecItemAdd`/`SecItemCopyMatching`) replacing `FileSecretStore`
 
-use crate::{PlatformBundle, StoragePaths};
+use crate::{CpalAudioDeviceEnumerator, PlatformBundle, StoragePaths};
 use std::sync::Arc;
 
 /// Builds the macOS [`PlatformBundle`] using currently implemented native backends and safe
 /// fallbacks for unimplemented slots.
 pub(crate) fn build_bundle(storage: Arc<dyn StoragePaths>) -> PlatformBundle {
-    PlatformBundle::with_defaults(storage)
+    let mut bundle = PlatformBundle::with_defaults(storage);
+    bundle.audio_devices = Arc::new(CpalAudioDeviceEnumerator);
+    bundle
 }

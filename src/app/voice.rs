@@ -16,6 +16,9 @@ impl AppStore {
     /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
     /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
     pub fn set_input_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        if self.input_devices == devices {
+            return;
+        }
         self.input_devices = devices;
         if !self
             .input_devices
@@ -35,6 +38,9 @@ impl AppStore {
     /// Replaces the enumerated output device list (for AudioKit hot-plug updates) and falls back
     /// to [`SYSTEM_DEFAULT_DEVICE_ID`] if the previously selected hardware device vanished.
     pub fn set_output_devices(&mut self, devices: Vec<AudioDeviceEntry>, cx: &mut Context<Self>) {
+        if self.output_devices == devices {
+            return;
+        }
         self.output_devices = devices;
         if !self
             .output_devices

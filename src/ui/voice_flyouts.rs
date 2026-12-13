@@ -291,6 +291,8 @@ pub fn render_mic_flyout(
         ))
         .child(
             v_flex()
+                .max_h(px(208.))
+                .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(input_devices.into_iter().enumerate().map(|(idx, dev)| {
                     let selected = audio.input_device == dev.id;
@@ -416,6 +418,8 @@ pub fn render_speaker_flyout(
         ))
         .child(
             v_flex()
+                .max_h(px(208.))
+                .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(output_devices.into_iter().enumerate().map(|(idx, dev)| {
                     let selected = audio.output_device == dev.id;
