@@ -1,12 +1,55 @@
 //! Animated loading skeletons mirroring administrative lists and the full 3-column workspace.
 
+use crate::app::error_message;
+use crate::ui::components::labeled_button;
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card,
 };
-use gpui_kit::component::{ActiveTheme as _, h_flex, skeleton::Skeleton, v_flex};
-use gpui_kit::{
-    App, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
+use client_core::model::AppError;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{
+    ActiveTheme as _, Size, alert::Alert, h_flex, skeleton::Skeleton, v_flex,
 };
+use gpui_kit::{
+    AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use rust_i18n::t;
+
+/// Renders a non-looping inline error alert with an explicit manual Retry button when an
+/// asynchronous administrative resource fails to load.
+pub fn render_resource_error(
+    id: impl Into<SharedString>,
+    err: &AppError,
+    on_retry: impl Fn(&mut Window, &mut App) + 'static,
+    _cx: &App,
+) -> AnyElement {
+    let id = id.into();
+    let retry_id: SharedString = format!("{id}-retry").into();
+    h_flex()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Alert::error(id, error_message(err))),
+        )
+        .child(
+            labeled_button(
+                retry_id,
+                IconName::RefreshCw,
+                t!("app.common.retry"),
+                Size::Small,
+            )
+            .outline()
+            .flex_shrink_0()
+            .on_click(move |_, window, cx| on_retry(window, cx)),
+        )
+        .into_any_element()
+}
 
 /// Renders `rows` animated skeleton placeholders matching standard administrative list tables
 /// (optional circular avatar, primary + secondary text lines, badge pill, and trailing action).

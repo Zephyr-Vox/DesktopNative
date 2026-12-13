@@ -77,6 +77,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                     let badge_color = match srv.connection {
                         ServerConnectionState::FingerprintMismatch { .. }
                         | ServerConnectionState::ProtocolMismatch { .. }
+                        | ServerConnectionState::Offline { .. }
                         | ServerConnectionState::Revoked(_) => Some(cx.theme().danger),
                         ServerConnectionState::Syncing
                         | ServerConnectionState::Reconnecting

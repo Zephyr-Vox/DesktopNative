@@ -20,6 +20,8 @@ pub enum PendingOp {
     UpdateServer(String),
     /// Removing a locally saved server entry and clearing its local session.
     RemoveServer(String),
+    /// Re-probing and reconnecting an offline saved server entry.
+    ReconnectServer(String),
     /// Accepting a rotated TLS SPKI fingerprint and re-probing.
     AcceptFingerprint,
     /// Activating the first server owner (`POST /auth/activate`).

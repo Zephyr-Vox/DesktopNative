@@ -18,12 +18,8 @@ impl AppStore {
             window,
             cx,
             async move { runtime.add_server(card).await },
-            |this, profile, _window, _cx| {
-                this.active_server_id = profile.id;
-                this.active_overlay = ActiveOverlay::None;
-                this.admin_cache.clear();
-                this.persist_settings();
-                this.sync_tray_voice_state();
+            |this, profile, _window, cx| {
+                this.focus_server(profile.id, cx);
             },
         );
     }
@@ -94,37 +90,40 @@ impl AppStore {
                 if removed_active {
                     let remaining = this.runtime.initial_servers();
                     this.servers = remaining;
-                    this.active_server_id = this
+                    let next_id = this
                         .servers
                         .first()
                         .map(|srv| srv.id.clone())
                         .unwrap_or_default();
-                    this.snapshot = this.runtime.initial_snapshot(&this.active_server_id);
-                    this.active_overlay = ActiveOverlay::None;
-                    this.member_menu = None;
-                    this.member_menu_detail = None;
-                    this.clear_capsule_flyout_state();
-                    this.selected_channel_id = this
-                        .snapshot
-                        .as_ref()
-                        .and_then(|snap| snap.local_voice_channel_id());
-                    this.local_voice_validating = false;
-                    this.pending_join_cue_channel = None;
                     this.local_audio.local_desktop_audio_sharing = false;
                     this.local_audio.desktop_source = None;
                     this.runtime
                         .send_audio_command(LocalAudioCommand::StopDesktopAudio);
-                    this.precondition_conflict = false;
-                    this.created_invite_reveal = None;
-                    this.admin_cache.clear();
-                    this.prefetch_snapshot_avatars(cx);
-                    this.sync_tray_voice_state();
+                    this.focus_server(next_id, cx);
+                } else {
+                    this.persist_settings();
                 }
-                this.persist_settings();
                 if close_dialog {
                     window.close_dialog(cx);
                 }
             },
+        );
+    }
+
+    /// Re-probes and attempts to reconnect the currently focused offline server.
+    pub fn reconnect_active_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_server_id.is_empty() {
+            return;
+        }
+        let server_id = self.active_server_id.clone();
+        let op = PendingOp::ReconnectServer(server_id.clone());
+        let runtime = self.runtime.clone();
+        self.run_rpc_op(
+            op,
+            window,
+            cx,
+            async move { runtime.reconnect(server_id).await },
+            |_this, _unit, _window, _cx| {},
         );
     }
 

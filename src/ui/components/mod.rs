@@ -33,4 +33,4 @@ pub use labels::{
     desktop_source_label, format_activity_text, localized_activity_name, localized_activity_type,
     localized_feature_name,
 };
-pub use skeletons::{render_list_skeleton, render_workspace_skeleton};
+pub use skeletons::{render_list_skeleton, render_resource_error, render_workspace_skeleton};

@@ -9,8 +9,8 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    labeled_button, labeled_button_loading, localized_feature_name, secondary_tag, success_tag,
-    warning_tag,
+    labeled_button, labeled_button_loading, localized_feature_name, render_resource_error,
+    secondary_tag, success_tag, warning_tag,
 };
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
@@ -401,15 +401,39 @@ impl ServerSettingsView {
     }
 
     // Builds the Server Runtime Metrics `SettingPage` (`server.metrics`).
-    fn build_metrics_page(&self) -> SettingPage {
+    fn build_metrics_page(&self, cx: &App) -> SettingPage {
         let store = self.store.clone();
         let header_style = StyleRefinement::default().h(px(56.)).justify_center();
 
-        SettingPage::new(t!("app.server_settings.tab_metrics").to_string())
+        let page = SettingPage::new(t!("app.server_settings.tab_metrics").to_string())
             .icon(IconName::Activity)
             .default_open(true)
             .resettable(false)
-            .header_style(&header_style)
+            .header_style(&header_style);
+
+        let metrics_res = store.read(cx).metrics_resource();
+        if let Some(err) = metrics_res.error().cloned()
+            && metrics_res.data().is_none()
+        {
+            return page.group(
+                SettingGroup::new().item(
+                    SettingItem::render(move |_, _, cx| {
+                        let retry_store = store.clone();
+                        render_resource_error(
+                            "metrics-load-error",
+                            &err,
+                            move |_, cx| {
+                                with_store(&retry_store, cx, |s, cx| s.retry_metrics(cx));
+                            },
+                            cx,
+                        )
+                    })
+                    .id("metrics-load-error-item"),
+                ),
+            );
+        }
+
+        page
             .group(
                 SettingGroup::new()
                     .title(t!("app.server_settings.group_connections").to_string())
@@ -823,7 +847,7 @@ impl Render for ServerSettingsView {
         if show_metrics {
             settings = settings.section(
                 SettingSection::new(t!("app.server_settings.section_diagnostics").to_string())
-                    .page(self.build_metrics_page()),
+                    .page(self.build_metrics_page(cx)),
             );
         }
 

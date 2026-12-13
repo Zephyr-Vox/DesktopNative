@@ -3,7 +3,7 @@
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
     accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
-    secondary_tag, setting_divided_row, setting_select_row, user_avatar,
+    render_resource_error, secondary_tag, setting_divided_row, setting_select_row, user_avatar,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
 use crate::ui::select_items::{RoleOption, build_role_options};
@@ -160,7 +160,23 @@ impl ServerSettingsView {
     ) -> impl IntoElement {
         let store = self.store.clone();
         store.update(cx, |s, cx| s.ensure_users(cx));
-        let Some(users) = store.read(cx).users_resource().data().cloned() else {
+        let users_res = store.read(cx).users_resource().clone();
+        if let Some(err) = users_res.error() {
+            let retry_store = store.clone();
+            return GroupBox::new()
+                .id("members-list-box")
+                .outline()
+                .child(render_resource_error(
+                    "members-load-error",
+                    err,
+                    move |_, cx| {
+                        with_store(&retry_store, cx, |s, cx| s.retry_users(cx));
+                    },
+                    cx,
+                ))
+                .into_any_element();
+        }
+        let Some(users) = users_res.data().cloned() else {
             return GroupBox::new()
                 .id("members-list-box")
                 .outline()
@@ -445,7 +461,9 @@ impl ServerSettingsView {
         let store = self.store.clone();
         self.members.sync_invite_roles(snap, window, cx);
         store.update(cx, |s, cx| s.ensure_invites(cx));
-        let invites = store.read(cx).invites_resource().data().cloned();
+        let invites_res = store.read(cx).invites_resource().clone();
+        let invites = invites_res.data().cloned();
+        let invites_err = invites_res.error().cloned();
         let creating_invite = store.read(cx).is_pending(&PendingOp::CreateInvite);
         let reveal = store.read(cx).created_invite_reveal().cloned();
 
@@ -618,12 +636,22 @@ impl ServerSettingsView {
                 ),
             )
             .child(
-                GroupBox::new()
-                    .id("invites-list-box")
-                    .outline()
-                    .child(match invites {
-                        None => render_list_skeleton(3, false, cx).into_any_element(),
-                        Some(invites) => v_flex()
+                GroupBox::new().id("invites-list-box").outline().child(
+                    match (invites, invites_err) {
+                        (None, Some(err)) => {
+                            let retry_store = store.clone();
+                            render_resource_error(
+                                "invites-load-error",
+                                &err,
+                                move |_, cx| {
+                                    with_store(&retry_store, cx, |s, cx| s.retry_invites(cx));
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                        (None, None) => render_list_skeleton(3, false, cx).into_any_element(),
+                        (Some(invites), _) => v_flex()
                             .w_full()
                             .children(invites.into_iter().enumerate().map(|(idx, inv)| {
                                 let inv_id = inv.id;
@@ -691,7 +719,8 @@ impl ServerSettingsView {
                                     )
                             }))
                             .into_any_element(),
-                    }),
+                    },
+                ),
             )
     }
 }

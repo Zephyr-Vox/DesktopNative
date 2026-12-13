@@ -342,14 +342,16 @@ impl AppStore {
         match event {
             RuntimeEvent::ServersChanged(servers) => {
                 self.servers = servers;
-                if !self.active_server_id.is_empty()
-                    && !self.servers.iter().any(|s| s.id == self.active_server_id)
-                {
-                    self.active_server_id = self
+                let missing_active = !self.active_server_id.is_empty()
+                    && !self.servers.iter().any(|s| s.id == self.active_server_id);
+                if missing_active {
+                    let next_id = self
                         .servers
                         .first()
                         .map(|s| s.id.clone())
                         .unwrap_or_default();
+                    self.focus_server(next_id, cx);
+                    return;
                 }
                 self.prefetch_snapshot_avatars(cx);
                 if self
@@ -553,6 +555,11 @@ impl AppStore {
     /// Synchronously flushes any pending client-local settings write before process exit.
     pub fn flush_settings(&self) {
         self.runtime.flush_settings();
+    }
+
+    /// Returns a cloned handle to the active runtime for asynchronous app-quit teardown.
+    pub fn runtime_handle(&self) -> RuntimeHandle {
+        self.runtime.clone()
     }
 
     /// Returns the cached GPUI [`ImageSource`] for an avatar filename on the active server,

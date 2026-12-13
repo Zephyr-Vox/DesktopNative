@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    labeled_button_loading, render_list_skeleton, searchable_select, secondary_tag,
-    setting_divided_row, setting_field_row, visibility_toggle_group, warning_tag,
+    labeled_button_loading, render_list_skeleton, render_resource_error, searchable_select,
+    secondary_tag, setting_divided_row, setting_field_row, visibility_toggle_group, warning_tag,
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
@@ -291,15 +291,14 @@ impl ServerSettingsView {
             ManagedTarget::Group(gid) => s.ensure_group_access(gid, cx),
             ManagedTarget::Channel(cid) => s.ensure_channel_access(cid, cx),
         });
-        let (entries, etag, has_private_parent, acl_busy) = match target {
+        let (entries, acl_err, etag, has_private_parent, acl_busy) = match target {
             ManagedTarget::Group(gid) => {
                 let etag = snap.group_by_id(gid).map(|g| g.etag()).unwrap_or_default();
-                let entries = store
-                    .read(cx)
-                    .group_access_resource(gid)
-                    .and_then(|res| res.data().cloned());
+                let res = store.read(cx).group_access_resource(gid).cloned();
+                let entries = res.as_ref().and_then(|r| r.data().cloned());
+                let err = res.as_ref().and_then(|r| r.error().cloned());
                 let busy = store.read(cx).is_pending(&PendingOp::GroupAclMutate(gid));
-                (entries, etag, false, busy)
+                (entries, err, etag, false, busy)
             }
             ManagedTarget::Channel(cid) => {
                 let ch = snap.channel_by_id(cid);
@@ -308,12 +307,11 @@ impl ServerSettingsView {
                     .and_then(|c| c.group_id)
                     .and_then(|gid| snap.group_by_id(gid))
                     .is_some_and(|g| g.visibility == Visibility::Private);
-                let entries = store
-                    .read(cx)
-                    .channel_access_resource(cid)
-                    .and_then(|res| res.data().cloned());
+                let res = store.read(cx).channel_access_resource(cid).cloned();
+                let entries = res.as_ref().and_then(|r| r.data().cloned());
+                let err = res.as_ref().and_then(|r| r.error().cloned());
                 let busy = store.read(cx).is_pending(&PendingOp::ChannelAclMutate(cid));
-                (entries, etag, priv_parent, busy)
+                (entries, err, etag, priv_parent, busy)
             }
         };
         let grant_parent = self.channels.grant_parent;
@@ -455,9 +453,26 @@ impl ServerSettingsView {
                     .pt_4()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(match entries {
-                        None => render_list_skeleton(3, false, cx).into_any_element(),
-                        Some(entries) => v_flex()
+                    .child(match (entries, acl_err) {
+                        (None, Some(err)) => {
+                            let retry_store = store.clone();
+                            render_resource_error(
+                                "acl-load-error",
+                                &err,
+                                move |_, cx| {
+                                    with_store(&retry_store, cx, |s, cx| match target {
+                                        ManagedTarget::Group(gid) => s.retry_group_access(gid, cx),
+                                        ManagedTarget::Channel(cid) => {
+                                            s.retry_channel_access(cid, cx)
+                                        }
+                                    });
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                        (None, None) => render_list_skeleton(3, false, cx).into_any_element(),
+                        (Some(entries), _) => v_flex()
                             .w_full()
                             .when(entries.is_empty(), |box_el| {
                                 box_el.child(

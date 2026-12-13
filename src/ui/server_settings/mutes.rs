@@ -4,8 +4,8 @@
 
 use crate::app::{PendingOp, with_store};
 use crate::ui::components::{
-    labeled_button_loading, render_list_skeleton, secondary_tag, setting_divided_row,
-    setting_select_row, warning_tag,
+    labeled_button_loading, render_list_skeleton, render_resource_error, secondary_tag,
+    setting_divided_row, setting_select_row, warning_tag,
 };
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
@@ -109,10 +109,9 @@ impl ServerSettingsView {
         let scope = self.mutes.scope;
         let filter = self.mutes.kind_filter;
         store.update(cx, |s, cx| s.ensure_mutes(scope, filter, cx));
-        let mutes = store
-            .read(cx)
-            .mutes_resource(scope, filter)
-            .and_then(|res| res.data().cloned());
+        let mutes_res = store.read(cx).mutes_resource(scope, filter).cloned();
+        let mutes = mutes_res.as_ref().and_then(|res| res.data().cloned());
+        let mutes_err = mutes_res.as_ref().and_then(|res| res.error().cloned());
         let has_timed = mutes
             .as_ref()
             .is_some_and(|list| list.iter().any(|m| m.expires_at.is_some()));
@@ -168,9 +167,23 @@ impl ServerSettingsView {
                 GroupBox::new()
                     .id("mutes-list-box")
                     .outline()
-                    .child(match mutes {
-                        None => render_list_skeleton(3, false, cx).into_any_element(),
-                        Some(mutes) => v_flex()
+                    .child(match (mutes, mutes_err) {
+                        (None, Some(err)) => {
+                            let retry_store = store.clone();
+                            render_resource_error(
+                                "mutes-load-error",
+                                &err,
+                                move |_, cx| {
+                                    with_store(&retry_store, cx, |s, cx| {
+                                        s.retry_mutes(scope, filter, cx);
+                                    });
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                        (None, None) => render_list_skeleton(3, false, cx).into_any_element(),
+                        (Some(mutes), _) => v_flex()
                             .w_full()
                             .when(mutes.is_empty(), |box_el| {
                                 box_el.child(

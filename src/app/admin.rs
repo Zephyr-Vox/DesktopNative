@@ -280,6 +280,71 @@ impl AppStore {
     }
 
     // -----------------------------------------------------------------------
+    // Explicit Manual Retry Helpers for Failed Admin Resources
+    // -----------------------------------------------------------------------
+
+    /// Retries loading the detailed member directory after a fetch error.
+    pub fn retry_users(&mut self, cx: &mut Context<Self>) {
+        self.admin_cache.users = AsyncResource::Idle;
+        self.ensure_users(cx);
+        cx.notify();
+    }
+
+    /// Retries loading active registration invites after a fetch error.
+    pub fn retry_invites(&mut self, cx: &mut Context<Self>) {
+        self.admin_cache.invites = AsyncResource::Idle;
+        self.ensure_invites(cx);
+        cx.notify();
+    }
+
+    /// Retries loading scoped RBAC role bindings after a fetch error.
+    pub fn retry_bindings(&mut self, cx: &mut Context<Self>) {
+        self.admin_cache.bindings = AsyncResource::Idle;
+        self.ensure_bindings(cx);
+        cx.notify();
+    }
+
+    /// Retries loading the permission configuration matrix for `scope` after a fetch error.
+    pub fn retry_permission_config(&mut self, scope: ScopeRef, cx: &mut Context<Self>) {
+        self.admin_cache.perm_configs.remove(&scope);
+        self.ensure_permission_config(scope, cx);
+        cx.notify();
+    }
+
+    /// Retries loading the moderation mute list for `(scope, kind_filter)` after a fetch error.
+    pub fn retry_mutes(
+        &mut self,
+        scope: ScopeRef,
+        kind_filter: Option<MuteKind>,
+        cx: &mut Context<Self>,
+    ) {
+        self.admin_cache.mutes.remove(&(scope, kind_filter));
+        self.ensure_mutes(scope, kind_filter, cx);
+        cx.notify();
+    }
+
+    /// Retries loading the ACL allowlist for `group_id` after a fetch error.
+    pub fn retry_group_access(&mut self, group_id: SnowflakeId, cx: &mut Context<Self>) {
+        self.admin_cache.group_access.remove(&group_id);
+        self.ensure_group_access(group_id, cx);
+        cx.notify();
+    }
+
+    /// Retries loading the ACL allowlist for `channel_id` after a fetch error.
+    pub fn retry_channel_access(&mut self, channel_id: SnowflakeId, cx: &mut Context<Self>) {
+        self.admin_cache.channel_access.remove(&channel_id);
+        self.ensure_channel_access(channel_id, cx);
+        cx.notify();
+    }
+
+    /// Retries loading server runtime metrics after a fetch error.
+    pub fn retry_metrics(&mut self, cx: &mut Context<Self>) {
+        self.admin_cache.metrics = AsyncResource::Idle;
+        self.ensure_metrics(cx);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
     // Channel Groups & Group ACLs
     // -----------------------------------------------------------------------
 

@@ -5,6 +5,7 @@ use crate::i18n::AppLocale;
 use crate::ui::components::{
     IconLabel, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
 };
+use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
 };
@@ -463,6 +464,127 @@ impl OnboardingView {
             ))
     }
 
+    // Renders the offline server recovery card with Retry, Edit Connection, and Remove Server actions.
+    fn render_offline(
+        &self,
+        profile: &ServerProfile,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let reconnecting = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::ReconnectServer(profile.id.clone()));
+        let removing = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::RemoveServer(profile.id.clone()));
+        let endpoint = format!("{}:{}", profile.card.host, profile.card.port);
+        let detail = if reason.trim().is_empty() {
+            t!("app.onboarding.offline_desc").to_string()
+        } else {
+            format!("{} ({})", t!("app.onboarding.offline_desc"), reason.trim())
+        };
+        let profile_for_edit = profile.clone();
+        let server_id_for_remove = profile.id.clone();
+        let display_name_for_remove = profile.display_name.clone();
+
+        modal_card(MODAL_WIDTH_SM, cx)
+            .border_color(cx.theme().warning)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        IconLabel::new(IconName::TriangleAlert, t!("app.onboarding.offline_title"))
+                            .large()
+                            .icon_color(cx.theme().warning)
+                            .font_semibold()
+                            .no_truncate(),
+                    )
+                    .child(secondary_tag(profile.display_name.clone()).flex_shrink_0()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(endpoint),
+            )
+            .child(Alert::error("offline-reason-alert", detail))
+            .child(
+                Button::new("offline-retry-btn")
+                    .primary()
+                    .w_full()
+                    .loading(reconnecting)
+                    .disabled(removing)
+                    .label(t!("app.onboarding.retry_connection"))
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, window, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.reconnect_active_server(window, cx);
+                            });
+                        }
+                    }),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("offline-edit-btn")
+                            .outline()
+                            .flex_1()
+                            .disabled(reconnecting || removing)
+                            .label(t!("app.server_menu.edit_connection"))
+                            .on_click({
+                                let store = self.store.clone();
+                                move |_, window, cx| {
+                                    open_edit_server_dialog(
+                                        store.clone(),
+                                        profile_for_edit.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                    )
+                    .child(
+                        Button::new("offline-remove-btn")
+                            .danger()
+                            .outline()
+                            .loading(removing)
+                            .disabled(reconnecting)
+                            .label(t!("app.server_menu.remove_server"))
+                            .on_click({
+                                let store = self.store.clone();
+                                move |_, window, cx| {
+                                    let sid = server_id_for_remove.clone();
+                                    let store_confirm = store.clone();
+                                    open_confirm_dialog(
+                                        store.clone(),
+                                        PendingOp::RemoveServer(sid.clone()),
+                                        "offline-remove-srv",
+                                        t!("app.confirm.remove_server_title"),
+                                        Some(display_name_for_remove.clone().into()),
+                                        t!("app.confirm.remove_server_desc"),
+                                        t!("app.server_menu.remove_server"),
+                                        move |window, cx| {
+                                            let sid = sid.clone();
+                                            with_store(&store_confirm, cx, |s, cx| {
+                                                s.remove_server(sid, true, window, cx);
+                                            });
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                    ),
+            )
+    }
+
     // Renders the first-owner activation form when `activation_required == true`.
     fn render_activation(
         &mut self,
@@ -640,6 +762,9 @@ impl Render for OnboardingView {
                 ServerConnectionState::ProtocolMismatch { server_version } => self
                     .render_protocol_mismatch(*server_version, cx)
                     .into_any_element(),
+                ServerConnectionState::Offline { reason } => {
+                    self.render_offline(&profile, reason, cx).into_any_element()
+                }
                 ServerConnectionState::ActivationRequired => {
                     self.render_activation(&profile, cx).into_any_element()
                 }

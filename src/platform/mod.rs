@@ -149,17 +149,25 @@ impl DesktopSession {
         });
 
         cx.on_app_quit(move |cx| {
-            if cx.has_global::<Self>() {
+            let shutdown_runtime = if cx.has_global::<Self>() {
                 let session = cx.remove_global::<Self>();
                 tracing::debug!(
                     target: "desktop_native::platform",
                     store = ?session.store.entity_id(),
                     "shutting down resident desktop session"
                 );
+                let runtime = session.store.read(cx).runtime_handle();
                 session.store.read(cx).flush_settings();
                 session.host.shutdown();
+                Some(runtime)
+            } else {
+                None
+            };
+            async move {
+                if let Some(runtime) = shutdown_runtime {
+                    runtime.shutdown().await;
+                }
             }
-            async {}
         })
         .detach();
 

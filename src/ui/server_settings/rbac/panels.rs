@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    accent_tag, labeled_button_loading, render_list_skeleton, secondary_tag, setting_select_row,
-    warning_tag,
+    accent_tag, labeled_button_loading, render_list_skeleton, render_resource_error, secondary_tag,
+    setting_select_row, warning_tag,
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::server_settings::ServerSettingsView;
@@ -39,7 +39,9 @@ impl ServerSettingsView {
         self.rbac
             .sync_binding_dropdowns(snap, locale_tag, window, cx);
         store.update(cx, |s, cx| s.ensure_bindings(cx));
-        let bindings = store.read(cx).bindings_resource().data().cloned();
+        let bindings_res = store.read(cx).bindings_resource().clone();
+        let bindings = bindings_res.data().cloned();
+        let bindings_err = bindings_res.error().cloned();
         let creating_binding = store.read(cx).is_pending(&PendingOp::CreateBinding);
         let users_by_id = snap.user_index();
 
@@ -111,12 +113,22 @@ impl ServerSettingsView {
                 ),
             )
             .child(
-                GroupBox::new()
-                    .id("rbac-bindings-list")
-                    .outline()
-                    .child(match bindings {
-                        None => render_list_skeleton(4, false, cx).into_any_element(),
-                        Some(bindings) => v_flex()
+                GroupBox::new().id("rbac-bindings-list").outline().child(
+                    match (bindings, bindings_err) {
+                        (None, Some(err)) => {
+                            let retry_store = store.clone();
+                            render_resource_error(
+                                "bindings-load-error",
+                                &err,
+                                move |_, cx| {
+                                    with_store(&retry_store, cx, |s, cx| s.retry_bindings(cx));
+                                },
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                        (None, None) => render_list_skeleton(4, false, cx).into_any_element(),
+                        (Some(bindings), _) => v_flex()
                             .w_full()
                             .children(bindings.into_iter().enumerate().map(|(idx, binding)| {
                                 let bid = binding.id;
@@ -184,7 +196,8 @@ impl ServerSettingsView {
                                     )
                             }))
                             .into_any_element(),
-                    }),
+                    },
+                ),
             )
     }
 
@@ -202,13 +215,44 @@ impl ServerSettingsView {
 
         let scope = self.rbac.config_scope;
         store.update(cx, |s, cx| s.ensure_permission_config(scope, cx));
-        let cfg_view = store
-            .read(cx)
-            .permission_config_resource(scope)
-            .and_then(|res| res.data().cloned());
+        let cfg_res = store.read(cx).permission_config_resource(scope).cloned();
+        let cfg_view = cfg_res.as_ref().and_then(|res| res.data().cloned());
+        let cfg_err = cfg_res.as_ref().and_then(|res| res.error().cloned());
         let saving_cfg = store
             .read(cx)
             .is_pending(&PendingOp::PermissionConfigMutate(scope));
+
+        if let Some(err) = cfg_err
+            && cfg_view.is_none()
+        {
+            let retry_store = store.clone();
+            return v_flex()
+                .w_full()
+                .gap_4()
+                .child(GroupBox::new().id("rbac-cfg-scope-box").outline().child(
+                    setting_select_row(
+                        t!("app.server_settings.rbac.scope_type"),
+                        &self.rbac.config_scope_select,
+                        false,
+                        t!("app.common.search_scope"),
+                        false,
+                        cx,
+                    ),
+                ))
+                .child(GroupBox::new().id("rbac-cfg-error-box").outline().child(
+                    render_resource_error(
+                        "rbac-cfg-load-error",
+                        &err,
+                        move |_, cx| {
+                            with_store(&retry_store, cx, |s, cx| {
+                                s.retry_permission_config(scope, cx);
+                            });
+                        },
+                        cx,
+                    ),
+                ))
+                .into_any_element();
+        }
 
         let Some(cfg_view) = cfg_view else {
             return v_flex()

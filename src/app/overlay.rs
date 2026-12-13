@@ -20,6 +20,13 @@ impl AppStore {
             }
             return;
         }
+        self.focus_server(server_id, cx);
+    }
+
+    /// Centralizes every active-server transition (`select_server`, `add_server`, `remove_server`,
+    /// and `ServersChanged` fallback) so snapshot, channel selection, admin caches, and runtime
+    /// active-server routing never drift out of sync.
+    pub(super) fn focus_server(&mut self, server_id: String, cx: &mut Context<Self>) {
         self.active_server_id = server_id.clone();
         self.active_overlay = ActiveOverlay::None;
         self.member_menu = None;
@@ -30,8 +37,28 @@ impl AppStore {
         self.created_invite_reveal = None;
         self.reset_async_state();
 
-        self.runtime.set_active_server(&server_id);
-        self.debug_state = self.runtime.debug().and_then(|d| d.debug_state(&server_id));
+        self.snapshot = (!server_id.is_empty())
+            .then(|| self.runtime.initial_snapshot(&server_id))
+            .flatten();
+        self.selected_channel_id = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id());
+
+        if !server_id.is_empty() {
+            self.runtime.set_active_server(&server_id);
+        }
+        self.debug_state = (!server_id.is_empty())
+            .then(|| self.runtime.debug().and_then(|d| d.debug_state(&server_id)))
+            .flatten();
+        self.prefetch_snapshot_avatars(cx);
+        if self
+            .snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.has_server_perm(Permission::UserRead))
+        {
+            self.ensure_users(cx);
+        }
         self.persist_settings();
         self.sync_tray_voice_state();
         cx.notify();
