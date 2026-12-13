@@ -11,7 +11,9 @@ use crate::convert::{
     sdk_user_detail_to_core,
 };
 use crate::persistence::generate_server_id;
-use crate::server_actor::{ProbeOutcome, RuntimeShared, ServerSlot, ServerSlotState};
+use crate::server_actor::{
+    ProbeOutcome, RuntimeShared, ServerSlot, ServerSlotState, VOICE_LEAVE_TIMEOUT,
+};
 use bytes::Bytes;
 use client_core::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AvatarAsset,
@@ -130,8 +132,23 @@ async fn connect_after_auth(
     shared.emit_servers_changed();
 
     if let Err(err) = client.connect().await {
+        let app_err = sdk_error_to_app_error(&err);
         shared.set_initial_syncing(slot, false);
-        return Err(sdk_error_to_app_error(&err));
+        {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.profile.connection == ServerConnectionState::Syncing {
+                st.profile.connection =
+                    if matches!(app_err, AppError::InvalidCredentials | AppError::Banned) {
+                        ServerConnectionState::Unauthenticated
+                    } else {
+                        ServerConnectionState::Offline {
+                            reason: app_err.to_string(),
+                        }
+                    };
+            }
+        }
+        shared.emit_servers_changed();
+        return Err(app_err);
     }
 
     // Wait briefly so the first snapshot arrives before the login modal dismisses.
@@ -142,8 +159,18 @@ async fn connect_after_auth(
             Ok(())
         }
         Ok(Err(err)) => {
+            let app_err = sdk_error_to_app_error(&err);
             shared.set_initial_syncing(slot, false);
-            Err(sdk_error_to_app_error(&err))
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.profile.connection == ServerConnectionState::Syncing {
+                    st.profile.connection = ServerConnectionState::Offline {
+                        reason: app_err.to_string(),
+                    };
+                }
+            }
+            shared.emit_servers_changed();
+            Err(app_err)
         }
         Err(_) => {
             // Timed out waiting for initial live; keep background sync running with skeleton UI.
@@ -315,6 +342,18 @@ impl ClientRuntime for SdkRuntime {
         self.shared.settings.flush();
     }
 
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        let shared = Arc::clone(&self.shared);
+        let handle = shared.tokio.clone();
+        Box::pin(async move {
+            let _ = handle
+                .spawn(async move {
+                    shared.shutdown_async().await;
+                })
+                .await;
+        })
+    }
+
     fn set_active_server(&self, server_id: &str) {
         let slot = {
             let mut reg = self
@@ -326,7 +365,7 @@ impl ClientRuntime for SdkRuntime {
             reg.slots.get(server_id).cloned()
         };
         if let Some(slot) = slot {
-            self.shared.emit_telemetry_if_active(&slot);
+            self.shared.emit_active_server_state(&slot);
         } else {
             self.shared.emit_empty_telemetry();
         }
@@ -365,6 +404,7 @@ impl ClientRuntime for SdkRuntime {
                     desired_status: None,
                     status_ack_waiters: Vec::new(),
                     last_synced_projection: None,
+                    cold_start_orphan_checked: false,
                 }),
                 presence_notify: Notify::new(),
             });
@@ -386,9 +426,11 @@ impl ClientRuntime for SdkRuntime {
                 let mut reg = shared.registry.write().unwrap_or_else(|e| e.into_inner());
                 reg.order.push(server_id.clone());
                 reg.slots.insert(server_id.clone(), Arc::clone(&slot));
+                reg.active_server_id = Some(server_id);
             }
             shared.persist_registry();
             shared.emit_servers_changed();
+            shared.emit_active_server_state(&slot);
 
             let result = slot
                 .state
@@ -408,32 +450,44 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let slot = shared.slot(&server_id)?;
-            shared.rebuild_slot_client(&slot, card)?;
-            shared.persist_registry();
+            let (endpoint_changed, pin_changed) = {
+                let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let old = &st.profile.card;
+                let ep = old.tls != card.tls || old.host != card.host || old.port != card.port;
+                let pin = old.fingerprint != card.fingerprint;
+                (ep, pin)
+            };
 
-            match shared.probe_slot(&slot).await {
-                ProbeOutcome::Ok(meta) => {
-                    if !meta.auth.activation_required {
-                        let client = slot
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .client
-                            .clone();
-                        if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
-                            let _ = connect_after_auth(&shared, &slot, &client).await;
-                        }
-                    }
-                }
-                ProbeOutcome::ProtocolMismatch | ProbeOutcome::FingerprintMismatch => {}
-                ProbeOutcome::Failed(err) => {
-                    shared.emit_servers_changed();
-                    return Err(err);
+            if !endpoint_changed && !pin_changed {
+                let profile = {
+                    let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.profile.card.invite = card.invite;
+                    st.profile.clone()
+                };
+                shared.persist_registry();
+                shared.emit_servers_changed();
+                return Ok(profile);
+            }
+
+            // Probe the candidate card BEFORE modifying the live slot, stored credentials, or disk
+            // so unreachable edits leave the existing working connection completely intact.
+            let probed = shared.probe_candidate_card(&server_id, card).await?;
+            let should_resume_auth = shared
+                .replace_slot_with_probed(&slot, probed, endpoint_changed)
+                .await;
+
+            if should_resume_auth {
+                let client = slot
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .client
+                    .clone();
+                if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
+                    let _ = connect_after_auth(&shared, &slot, &client).await;
                 }
             }
 
-            shared.persist_registry();
-            shared.emit_servers_changed();
             let profile = slot
                 .state
                 .lock()
@@ -447,25 +501,33 @@ impl ClientRuntime for SdkRuntime {
     fn remove_server(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (removed_slot, was_active) = {
+            let (removed_slot, next_active_slot, was_active) = {
                 let mut reg = shared.registry.write().unwrap_or_else(|e| e.into_inner());
                 reg.order.retain(|id| id != &server_id);
                 let removed = reg.slots.remove(&server_id);
                 let was_active = reg.active_server_id.as_deref() == Some(server_id.as_str());
-                if was_active {
-                    reg.active_server_id = reg.order.first().cloned();
-                }
-                (removed, was_active)
+                let next_slot = if was_active {
+                    let next_id = reg.order.first().cloned();
+                    reg.active_server_id = next_id.clone();
+                    next_id.and_then(|id| reg.slots.get(&id).cloned())
+                } else {
+                    None
+                };
+                (removed, next_slot, was_active)
             };
             let Some(slot) = removed_slot else {
                 return Err(AppError::NotFound);
             };
-            let client = {
+            let (client, had_voice) = {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.abort_tasks();
-                st.client.clone()
+                let had_voice = st.client.voice_session().is_some();
+                (st.client.clone(), had_voice)
             };
-            shared.audio.attach_voice_session(None);
+            shared.detach_voice_session_for(&server_id);
+            if had_voice {
+                let _ = tokio::time::timeout(VOICE_LEAVE_TIMEOUT, client.leave_voice()).await;
+            }
             let _ = client.shutdown().await;
             let _ = shared.platform.secrets.clear_tokens(&server_id);
             let cache = Arc::clone(&shared.avatar_cache);
@@ -475,9 +537,21 @@ impl ClientRuntime for SdkRuntime {
             shared.persist_registry();
             shared.emit_servers_changed();
             if was_active {
-                shared.emit_empty_telemetry();
+                if let Some(next_slot) = next_active_slot {
+                    shared.emit_active_server_state(&next_slot);
+                } else {
+                    shared.emit_empty_telemetry();
+                }
             }
             Ok(())
+        })
+    }
+
+    fn reconnect(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let slot = shared.slot(&server_id)?;
+            shared.bootstrap_persisted_slot(slot).await
         })
     }
 
@@ -506,32 +580,23 @@ impl ClientRuntime for SdkRuntime {
                 card
             };
 
-            shared.rebuild_slot_client(&slot, updated_card)?;
-            shared.persist_registry();
+            let probed = shared
+                .probe_candidate_card(&server_id, updated_card)
+                .await?;
+            let should_resume_auth = shared.replace_slot_with_probed(&slot, probed, false).await;
 
-            match shared.probe_slot(&slot).await {
-                ProbeOutcome::Ok(meta) => {
-                    if !meta.auth.activation_required {
-                        let client = slot
-                            .state
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .client
-                            .clone();
-                        if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
-                            let _ = connect_after_auth(&shared, &slot, &client).await;
-                        }
-                    }
-                }
-                ProbeOutcome::ProtocolMismatch | ProbeOutcome::FingerprintMismatch => {}
-                ProbeOutcome::Failed(err) => {
-                    shared.emit_servers_changed();
-                    return Err(err);
+            if should_resume_auth {
+                let client = slot
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .client
+                    .clone();
+                if matches!(client.api().current_token_pair().await, Ok(Some(_))) {
+                    let _ = connect_after_auth(&shared, &slot, &client).await;
                 }
             }
 
-            shared.persist_registry();
-            shared.emit_servers_changed();
             let profile = slot
                 .state
                 .lock()
@@ -615,7 +680,7 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            shared.audio.attach_voice_session(None);
+            shared.detach_voice_session_for(&server_id);
             let res = client.logout().await;
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -699,13 +764,22 @@ impl ClientRuntime for SdkRuntime {
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
-            let should_force = slot
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .snapshot
-                .as_ref()
-                .is_some_and(|snap| snap.other_device_owns_voice());
+
+            // Leave any active voice call on a different server before claiming the local AudioEngine.
+            if let Some(prev_server_id) = shared.voice_owner_server_id()
+                && prev_server_id != server_id
+                && let Ok(prev_slot) = shared.slot(&prev_server_id)
+            {
+                let _ = shared.leave_slot_voice(&prev_slot).await;
+            }
+
+            let should_force = {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.cold_start_orphan_checked = true;
+                st.snapshot
+                    .as_ref()
+                    .is_some_and(|snap| snap.other_device_owns_voice())
+            };
 
             let session = match client
                 .join_voice(
@@ -730,8 +804,13 @@ impl ClientRuntime for SdkRuntime {
                 Err(err) => return Err(sdk_error_to_app_error(&err)),
             };
 
-            let validating = !matches!(session.status(), sdk::VoiceStatus::Active);
-            shared.audio.attach_voice_session(Some(session));
+            let validating = matches!(
+                session.status(),
+                sdk::VoiceStatus::Connecting
+                    | sdk::VoiceStatus::ValidatingPath
+                    | sdk::VoiceStatus::Migrating
+            );
+            shared.attach_voice_session_for(&server_id, session);
             shared.set_voice_path_validating(&slot, validating);
             shared.refresh_slot_snapshot(&slot, false);
             shared.emit_telemetry_if_active(&slot);
@@ -742,20 +821,8 @@ impl ClientRuntime for SdkRuntime {
     fn leave_voice_channel(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (slot, client) = client_for(&shared, &server_id)?;
-            shared.audio.attach_voice_session(None);
-            let res = client
-                .leave_voice()
-                .await
-                .map_err(|err| sdk_error_to_app_error(&err));
-            {
-                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.last_voice_stats = VoiceStats::default();
-            }
-            shared.set_voice_path_validating(&slot, false);
-            shared.refresh_slot_snapshot(&slot, false);
-            shared.emit_telemetry_if_active(&slot);
-            res
+            let slot = shared.slot(&server_id)?;
+            shared.leave_slot_voice(&slot).await
         })
     }
 
@@ -896,7 +963,7 @@ impl ClientRuntime for SdkRuntime {
                 .await
                 .map_err(|err| sdk_error_to_app_error(&err))?;
 
-            shared.audio.attach_voice_session(None);
+            shared.detach_voice_session_for(&server_id);
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.snapshot = None;

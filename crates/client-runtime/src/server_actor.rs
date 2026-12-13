@@ -19,7 +19,9 @@ use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSende
 use client_platform::{AudioDeviceInventory, PlatformBundle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::Duration;
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
@@ -65,6 +67,10 @@ pub struct RuntimeShared {
     >,
     /// Latest enumerated running desktop windows eligible for process loopback capture.
     pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
+    /// Server ID currently owning [`Self::audio`]'s attached `VoiceSession`, if any.
+    pub voice_owner_server_id: StdMutex<Option<String>>,
+    /// Guard ensuring [`Self::shutdown_async`] executes at most once.
+    pub shutdown_started: AtomicBool,
 }
 
 /// In-memory ordered map of live [`ServerSlot`] entries.
@@ -120,6 +126,9 @@ pub struct ServerSlotState {
     pub status_ack_waiters: Vec<oneshot::Sender<Result<(), AppError>>>,
     /// Last presence payload confirmed by `command.ok` (or matched to initial snapshot) on this WS session.
     pub last_synced_projection: Option<UserPresence>,
+    /// Whether the initial snapshot has been inspected for orphaned detached voice authority
+    /// left behind by a previous crashed process on this same `device_id`.
+    pub cold_start_orphan_checked: bool,
 }
 
 impl ServerSlotState {
@@ -161,6 +170,39 @@ pub enum ProbeOutcome {
     /// Generic transport, DNS, or HTTP error.
     Failed(AppError),
 }
+
+/// Non-destructive probe result for a candidate [`ServerCard`] before replacing a live slot.
+pub enum CandidateProbeOutcome {
+    /// Metadata matched Protocol v1.
+    Ok(Arc<sdk::Metadata>),
+    /// Server reported an incompatible protocol version.
+    ProtocolMismatch(Arc<sdk::Metadata>),
+    /// TLS SPKI pin verification failed.
+    FingerprintMismatch {
+        /// Pinned 64-char hex SPKI fingerprint stored on the candidate card.
+        expected: String,
+        /// Presented 64-char hex SPKI fingerprint from the server.
+        received: String,
+    },
+}
+
+/// Verified candidate client and event stream ready to atomically replace an existing slot.
+pub struct ProbedCandidate {
+    /// Candidate connection card.
+    pub card: ServerCard,
+    /// Newly constructed SDK client that successfully completed probing (or pin/protocol check).
+    pub client: sdk::Client,
+    /// Event stream paired with `client`.
+    pub events: sdk::EventStream,
+    /// Structured probe outcome.
+    pub outcome: CandidateProbeOutcome,
+}
+
+/// Timeout bounding graceful `voice.leave` during shutdown or cross-server switches.
+pub(crate) const VOICE_LEAVE_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Timeout bounding `sdk::Client::shutdown` during runtime teardown.
+const CLIENT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 impl RuntimeShared {
     /// Builds a default placeholder [`ServerProfile`] before metadata has been fetched.
@@ -322,6 +364,190 @@ impl RuntimeShared {
     /// Emits an empty [`VoiceTelemetry`] frame when no server is active or the active server was removed.
     pub fn emit_empty_telemetry(&self) {
         self.telemetry_tx.send_replace(VoiceTelemetry::default());
+    }
+
+    /// Emits complete synchronization, voice-validation, snapshot, and telemetry state for `slot`
+    /// so the UI shell converges immediately upon switching or adding servers.
+    pub fn emit_active_server_state(&self, slot: &ServerSlot) {
+        let (syncing, validating, snapshot) = {
+            let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                st.initial_syncing,
+                st.voice_path_validating,
+                st.snapshot.clone(),
+            )
+        };
+        self.event_tx.send(RuntimeEvent::InitialSyncChanged {
+            server_id: slot.id.clone(),
+            syncing,
+        });
+        self.event_tx
+            .send(RuntimeEvent::VoicePathValidatingChanged {
+                server_id: slot.id.clone(),
+                validating,
+            });
+        self.event_tx.send(RuntimeEvent::SnapshotUpdated {
+            server_id: slot.id.clone(),
+            snapshot,
+        });
+        self.emit_telemetry_if_active(slot);
+    }
+
+    /// Returns whether graceful runtime shutdown has already begun.
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown_started.load(Ordering::Acquire)
+    }
+
+    /// Returns the server ID that currently owns [`Self::audio`]'s attached voice session.
+    pub fn voice_owner_server_id(&self) -> Option<String> {
+        self.voice_owner_server_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Claims ownership of [`Self::audio`] for `server_id` and attaches `session`.
+    pub fn attach_voice_session_for(&self, server_id: &str, session: sdk::VoiceSession) {
+        *self
+            .voice_owner_server_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(server_id.to_owned());
+        self.audio.attach_voice_session(Some(session));
+    }
+
+    /// Detaches [`Self::audio`]'s active voice session ONLY if `server_id` currently owns it.
+    pub fn detach_voice_session_for(&self, server_id: &str) {
+        let was_owner = {
+            let mut guard = self
+                .voice_owner_server_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.as_deref() == Some(server_id) {
+                *guard = None;
+                true
+            } else {
+                false
+            }
+        };
+        if was_owner {
+            self.audio.attach_voice_session(None);
+        }
+    }
+
+    /// Gracefully leaves any active voice session on `slot` (bounded by [`VOICE_LEAVE_TIMEOUT`]),
+    /// detaches audio if owned by `slot`, and refreshes `slot`'s projected UI state.
+    pub async fn leave_slot_voice(&self, slot: &Arc<ServerSlot>) -> Result<(), AppError> {
+        let client = {
+            let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.client.clone()
+        };
+        self.detach_voice_session_for(&slot.id);
+        let res = match tokio::time::timeout(VOICE_LEAVE_TIMEOUT, client.leave_voice()).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(err)) => Err(sdk_error_to_app_error(&err)),
+            Err(_) => Err(AppError::Network("voice leave timed out".into())),
+        };
+        {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_voice_stats = VoiceStats::default();
+        }
+        self.set_voice_path_validating(slot, false);
+        self.refresh_slot_snapshot(slot, false);
+        self.emit_telemetry_if_active(slot);
+        res
+    }
+
+    /// Gracefully leaves any active voice sessions across all live servers, shuts down every
+    /// `sdk::Client`, stops platform listeners and the audio engine, and flushes pending settings.
+    pub async fn shutdown_async(self: &Arc<Self>) {
+        if self.shutdown_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.settings.flush();
+
+        if let Some(cmd_tx) = self
+            .activity_cmd_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = cmd_tx.send(crate::presence_sync::ActivityCoordinatorCmd::Shutdown);
+        }
+
+        let slots = {
+            let mut reg = self.registry.write().unwrap_or_else(|e| e.into_inner());
+            let ids = std::mem::take(&mut reg.order);
+            let ordered: Vec<Arc<ServerSlot>> = ids
+                .into_iter()
+                .filter_map(|id| reg.slots.remove(&id))
+                .collect();
+            reg.slots.clear();
+            reg.active_server_id = None;
+            ordered
+        };
+
+        let mut leave_tasks = Vec::new();
+        let mut clients_to_shutdown = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let (client, has_voice) = {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.abort_tasks();
+                let has_local_voice = st.client.voice_session().is_some()
+                    || st.snapshot.as_ref().is_some_and(|snap| {
+                        snap.self_state
+                            .voice_authority
+                            .as_ref()
+                            .is_some_and(|auth| auth.device_id == self.device_id)
+                    });
+                (st.client.clone(), has_local_voice)
+            };
+            if has_voice {
+                let leave_client = client.clone();
+                let sid = slot.id.clone();
+                leave_tasks.push(self.tokio.spawn(async move {
+                    if let Err(err) =
+                        tokio::time::timeout(VOICE_LEAVE_TIMEOUT, leave_client.leave_voice()).await
+                    {
+                        tracing::debug!(
+                            target: "client_runtime::shutdown",
+                            server_id = %sid,
+                            %err,
+                            "voice.leave timed out during graceful shutdown"
+                        );
+                    }
+                }));
+            }
+            clients_to_shutdown.push(client);
+        }
+
+        for task in leave_tasks {
+            let _ = task.await;
+        }
+
+        {
+            let mut owner = self
+                .voice_owner_server_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *owner = None;
+        }
+        self.audio.attach_voice_session(None);
+
+        let shutdown_tasks: Vec<_> = clients_to_shutdown
+            .into_iter()
+            .map(|client| {
+                self.tokio.spawn(async move {
+                    let _ = tokio::time::timeout(CLIENT_SHUTDOWN_TIMEOUT, client.shutdown()).await;
+                })
+            })
+            .collect();
+        for task in shutdown_tasks {
+            let _ = task.await;
+        }
+
+        self.platform.shutdown_runtime_listeners();
+        self.audio.shutdown();
+        self.settings.flush();
     }
 
     /// Re-projects `client.snapshot()` into `slot.state.snapshot`, updates `profile.display_name`
@@ -549,6 +775,7 @@ impl RuntimeShared {
                             ServerConnectionState::ActivationRequired
                                 | ServerConnectionState::FingerprintMismatch { .. }
                                 | ServerConnectionState::ProtocolMismatch { .. }
+                                | ServerConnectionState::Offline { .. }
                         ) {
                             st.profile.connection = ServerConnectionState::Unauthenticated;
                         }
@@ -581,14 +808,17 @@ impl RuntimeShared {
         }
     }
 
-    /// Runs cold-start probe + automatic session resumption for a persisted server slot.
-    pub async fn bootstrap_persisted_slot(self: Arc<Self>, slot: Arc<ServerSlot>) {
+    /// Runs cold-start probe + automatic session resumption for a persisted or offline server slot.
+    pub async fn bootstrap_persisted_slot(
+        self: Arc<Self>,
+        slot: Arc<ServerSlot>,
+    ) -> Result<(), AppError> {
         match self.probe_slot(&slot).await {
             ProbeOutcome::Ok(meta) => {
                 if meta.auth.activation_required {
                     self.set_initial_syncing(&slot, false);
                     self.emit_servers_changed();
-                    return;
+                    return Ok(());
                 }
                 let client = {
                     let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -609,12 +839,26 @@ impl RuntimeShared {
                                 %err,
                                 "failed to resume persisted session"
                             );
+                            let app_err = sdk_error_to_app_error(&err);
                             self.set_initial_syncing(&slot, false);
-                            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                            st.profile.connection = ServerConnectionState::Unauthenticated;
-                            drop(st);
+                            let next_conn = if matches!(
+                                app_err,
+                                AppError::InvalidCredentials | AppError::Banned
+                            ) {
+                                ServerConnectionState::Unauthenticated
+                            } else {
+                                ServerConnectionState::Offline {
+                                    reason: app_err.to_string(),
+                                }
+                            };
+                            {
+                                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                                st.profile.connection = next_conn;
+                            }
                             self.emit_servers_changed();
+                            return Err(app_err);
                         }
+                        Ok(())
                     }
                     Ok(None) | Err(_) => {
                         self.set_initial_syncing(&slot, false);
@@ -623,12 +867,14 @@ impl RuntimeShared {
                             st.profile.connection = ServerConnectionState::Unauthenticated;
                         }
                         self.emit_servers_changed();
+                        Ok(())
                     }
                 }
             }
             ProbeOutcome::ProtocolMismatch | ProbeOutcome::FingerprintMismatch => {
                 self.set_initial_syncing(&slot, false);
                 self.emit_servers_changed();
+                Ok(())
             }
             ProbeOutcome::Failed(err) => {
                 tracing::warn!(
@@ -638,60 +884,154 @@ impl RuntimeShared {
                     "initial metadata probe failed; server remains offline"
                 );
                 self.set_initial_syncing(&slot, false);
-                let has_tokens = self
-                    .platform
-                    .secrets
-                    .load_tokens(&slot.id)
-                    .ok()
-                    .flatten()
-                    .is_some();
                 {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.profile.connection = if has_tokens {
-                        ServerConnectionState::Reconnecting
-                    } else {
-                        ServerConnectionState::Unauthenticated
+                    st.profile.connection = ServerConnectionState::Offline {
+                        reason: err.to_string(),
                     };
                 }
                 self.emit_servers_changed();
+                Err(err)
             }
         }
     }
 
-    /// Replaces `slot`'s underlying `zephyrvox_sdk::Client` with a newly configured card, tearing
-    /// down the prior pump and client safely.
-    pub fn rebuild_slot_client(
+    /// Probes a candidate [`ServerCard`] on an isolated client WITHOUT mutating any existing slot
+    /// or persisted registry so unreachable edits leave working sessions untouched.
+    pub async fn probe_candidate_card(
+        &self,
+        server_id: &str,
+        card: ServerCard,
+    ) -> Result<ProbedCandidate, AppError> {
+        let (client, events) = self.build_sdk_client(server_id, &card)?;
+        match client.probe().await {
+            Ok(meta) => {
+                let outcome = if meta.protocol_version != sdk::PROTOCOL_VERSION {
+                    CandidateProbeOutcome::ProtocolMismatch(meta)
+                } else {
+                    CandidateProbeOutcome::Ok(meta)
+                };
+                Ok(ProbedCandidate {
+                    card,
+                    client,
+                    events,
+                    outcome,
+                })
+            }
+            Err(err) => {
+                if let Some((expected, actual)) = err.tls_pin_mismatch() {
+                    Ok(ProbedCandidate {
+                        card,
+                        client,
+                        events,
+                        outcome: CandidateProbeOutcome::FingerprintMismatch {
+                            expected: expected.to_hex(),
+                            received: actual.to_hex(),
+                        },
+                    })
+                } else {
+                    let _ = client.shutdown().await;
+                    Err(sdk_error_to_app_error(&err))
+                }
+            }
+        }
+    }
+
+    /// Atomically installs a verified [`ProbedCandidate`] onto `slot`, clearing stored tokens when
+    /// `clear_tokens` is `true` (e.g. when host, port, or TLS mode changed), gracefully leaving
+    /// voice and shutting down the old client, and starting the new generation's event pump.
+    ///
+    /// Returns `true` when the newly installed client is eligible for automatic session resumption.
+    pub async fn replace_slot_with_probed(
         self: &Arc<Self>,
         slot: &Arc<ServerSlot>,
-        new_card: ServerCard,
-    ) -> Result<(), AppError> {
-        let (new_client, new_events) = self.build_sdk_client(&slot.id, &new_card)?;
-        let (old_client, new_gen) = {
+        probed: ProbedCandidate,
+        clear_tokens: bool,
+    ) -> bool {
+        if clear_tokens {
+            let _ = self.platform.secrets.clear_tokens(&slot.id);
+        }
+
+        let ProbedCandidate {
+            card: new_card,
+            client: new_client,
+            events: new_events,
+            outcome,
+        } = probed;
+
+        let (old_client, old_had_voice, new_gen, should_resume_auth) = {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             st.client_gen = st.client_gen.wrapping_add(1).max(1);
             let next_gen = st.client_gen;
             st.abort_tasks();
+            let had_voice = st.client.voice_session().is_some();
             let old_client = std::mem::replace(&mut st.client, new_client.clone());
             st.profile.card = new_card;
-            st.profile.connection = ServerConnectionState::Unauthenticated;
-            st.presented_fingerprint = None;
             st.snapshot = None;
             st.known_channel_ids.clear();
             st.last_voice_stats = VoiceStats::default();
             st.initial_syncing = false;
             st.voice_path_validating = false;
             st.last_synced_projection = None;
-            (old_client, next_gen)
+            st.cold_start_orphan_checked = false;
+
+            let resume = match &outcome {
+                CandidateProbeOutcome::Ok(meta) => {
+                    let (auth_status, server_meta) = sdk_metadata_to_core(meta);
+                    if !meta.server.name.trim().is_empty() {
+                        st.profile.display_name = meta.server.name.clone();
+                    }
+                    st.profile.auth_status = auth_status.clone();
+                    st.profile.metadata = server_meta;
+                    st.presented_fingerprint = None;
+                    st.profile.connection = if auth_status.activation_required {
+                        ServerConnectionState::ActivationRequired
+                    } else {
+                        ServerConnectionState::Unauthenticated
+                    };
+                    !clear_tokens && !auth_status.activation_required
+                }
+                CandidateProbeOutcome::ProtocolMismatch(meta) => {
+                    let (auth_status, server_meta) = sdk_metadata_to_core(meta);
+                    if !meta.server.name.trim().is_empty() {
+                        st.profile.display_name = meta.server.name.clone();
+                    }
+                    st.profile.auth_status = auth_status;
+                    st.profile.metadata = server_meta;
+                    st.presented_fingerprint = None;
+                    st.profile.connection = ServerConnectionState::ProtocolMismatch {
+                        server_version: u32::from(meta.protocol_version),
+                    };
+                    false
+                }
+                CandidateProbeOutcome::FingerprintMismatch { expected, received } => {
+                    st.presented_fingerprint = Some(received.clone());
+                    st.profile.connection = ServerConnectionState::FingerprintMismatch {
+                        expected: expected.clone(),
+                        received: received.clone(),
+                    };
+                    false
+                }
+            };
+
+            (old_client, had_voice, next_gen, resume)
         };
-        self.audio.attach_voice_session(None);
-        drop(old_client);
+
+        self.detach_voice_session_for(&slot.id);
+        if old_had_voice {
+            let _ = tokio::time::timeout(VOICE_LEAVE_TIMEOUT, old_client.leave_voice()).await;
+        }
+        let _ = tokio::time::timeout(CLIENT_SHUTDOWN_TIMEOUT, old_client.shutdown()).await;
 
         self.spawn_server_pump(Arc::clone(slot), new_gen, new_client, new_events);
+        self.persist_registry();
         self.event_tx.send(RuntimeEvent::SnapshotUpdated {
             server_id: slot.id.clone(),
             snapshot: None,
         });
-        Ok(())
+        self.emit_servers_changed();
+        self.emit_telemetry_if_active(slot);
+        should_resume_auth
     }
 }
 
@@ -769,7 +1109,8 @@ fn handle_client_event(
                         ServerConnectionState::Revoked(_)
                         | ServerConnectionState::ActivationRequired
                         | ServerConnectionState::FingerprintMismatch { .. }
-                        | ServerConnectionState::ProtocolMismatch { .. } => None,
+                        | ServerConnectionState::ProtocolMismatch { .. }
+                        | ServerConnectionState::Offline { .. } => None,
                         _ => Some(ServerConnectionState::Unauthenticated),
                     },
                     sdk::ConnectionStatus::Closed => None,
@@ -794,6 +1135,7 @@ fn handle_client_event(
             }
             if status == sdk::ConnectionStatus::Live {
                 slot.presence_notify.notify_one();
+                maybe_clear_orphaned_voice(shared, slot, my_gen);
             }
         }
         sdk::ClientEvent::Ready { .. } => {
@@ -805,6 +1147,7 @@ fn handle_client_event(
             shared.refresh_slot_snapshot(slot, true);
             shared.emit_telemetry_if_active(slot);
             slot.presence_notify.notify_one();
+            maybe_clear_orphaned_voice(shared, slot, my_gen);
         }
         sdk::ClientEvent::State(_) => {
             shared.refresh_slot_snapshot(slot, false);
@@ -819,13 +1162,13 @@ fn handle_client_event(
                         | sdk::VoiceStatus::ValidatingPath
                         | sdk::VoiceStatus::Migrating
                 );
-                shared.audio.attach_voice_session(Some(session));
+                shared.attach_voice_session_for(&slot.id, session);
                 shared.set_voice_path_validating(slot, validating);
                 shared.refresh_slot_snapshot(slot, false);
                 shared.emit_telemetry_if_active(slot);
             }
             sdk::VoiceEvent::Left { .. } | sdk::VoiceEvent::Revoked { .. } => {
-                shared.audio.attach_voice_session(None);
+                shared.detach_voice_session_for(&slot.id);
                 {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.last_voice_stats = VoiceStats::default();
@@ -879,7 +1222,7 @@ fn handle_client_event(
             }
         }
         sdk::ClientEvent::AuthRevoked(reason) => {
-            shared.audio.attach_voice_session(None);
+            shared.detach_voice_session_for(&slot.id);
             let mapped = sdk_auth_revoked_reason(&reason);
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -934,7 +1277,24 @@ fn handle_client_event(
                         Some(ServerConnectionState::Unauthenticated)
                     }
                     sdk::CloseReason::ClientDisconnected | sdk::CloseReason::Shutdown => None,
-                    _ => Some(ServerConnectionState::Reconnecting),
+                    sdk::CloseReason::ServerClosed(reason) => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: reason.clone(),
+                        })
+                    }
+                    sdk::CloseReason::Replaced => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: "connection replaced".to_owned(),
+                        })
+                    }
+                    other => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: format!("{other:?}"),
+                        })
+                    }
                 };
                 if let Some(next) = next_conn
                     && st.profile.connection != next
@@ -950,7 +1310,7 @@ fn handle_client_event(
             }
             shared.set_initial_syncing(slot, false);
             if clear_snapshot {
-                shared.audio.attach_voice_session(None);
+                shared.detach_voice_session_for(&slot.id);
                 shared.set_voice_path_validating(slot, false);
                 shared.event_tx.send(RuntimeEvent::SnapshotUpdated {
                     server_id: slot.id.clone(),
@@ -970,5 +1330,42 @@ fn handle_client_event(
                 "background SDK error"
             );
         }
+    }
+}
+
+/// Cold-start crash recovery: once a fresh slot reaches `Live` with its initial snapshot,
+/// if the server still reports a detached `VoiceAuthority` owned by this exact `device_id`
+/// while this process has no active local `VoiceSession`, explicitly issues `voice.leave`
+/// so the user starts out of voice cleanly without disturbing other devices.
+fn maybe_clear_orphaned_voice(shared: &Arc<RuntimeShared>, slot: &Arc<ServerSlot>, my_gen: u64) {
+    let orphan_client = {
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.client_gen != my_gen
+            || st.cold_start_orphan_checked
+            || st.client.connection_status() != sdk::ConnectionStatus::Live
+            || st.snapshot.is_none()
+        {
+            return;
+        }
+        st.cold_start_orphan_checked = true;
+        let is_local_orphan = st.client.voice_session().is_none()
+            && st.snapshot.as_ref().is_some_and(|snap| {
+                snap.self_state
+                    .voice_authority
+                    .as_ref()
+                    .is_some_and(|auth| auth.detached && auth.device_id == shared.device_id)
+            });
+        is_local_orphan.then(|| st.client.clone())
+    };
+    if let Some(client) = orphan_client {
+        let sid = slot.id.clone();
+        shared.tokio.spawn(async move {
+            tracing::info!(
+                target: "client_runtime::voice",
+                server_id = %sid,
+                "clearing orphaned detached voice authority left by a previous process"
+            );
+            let _ = client.leave_voice().await;
+        });
     }
 }

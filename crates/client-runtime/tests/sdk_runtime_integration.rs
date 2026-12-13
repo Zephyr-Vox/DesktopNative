@@ -1172,3 +1172,798 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ===========================================================================
+// P0 Bug Reproduction & Regression Tests
+// ===========================================================================
+
+/// Spy [`client_runtime::AudioEngine`] recording every `attach_voice_session` call
+/// and tracking the currently attached voice session ID.
+#[derive(Default)]
+struct SpyAudioEngine {
+    attached: Mutex<Option<sdk::VoiceSessionId>>,
+    history: Mutex<Vec<Option<sdk::VoiceSessionId>>>,
+}
+
+impl SpyAudioEngine {
+    fn current_session_id(&self) -> Option<sdk::VoiceSessionId> {
+        *self.attached.lock().expect("spy attached mutex")
+    }
+
+    fn history(&self) -> Vec<Option<sdk::VoiceSessionId>> {
+        self.history.lock().expect("spy history mutex").clone()
+    }
+}
+
+impl client_runtime::AudioEngine for SpyAudioEngine {
+    fn apply_settings(&self, _settings: client_core::model::LocalAudioSettings) {}
+    fn update_peer_mix(&self, _user_id: SnowflakeId, _audio: LocalUserAudio) {}
+    fn attach_voice_session(&self, session: Option<sdk::VoiceSession>) {
+        let sid = session.as_ref().map(sdk::VoiceSession::session_id);
+        *self.attached.lock().expect("spy attached mutex") = sid;
+        self.history.lock().expect("spy history mutex").push(sid);
+    }
+    fn start_desktop_capture(&self, _source_id: String) {}
+    fn stop_desktop_capture(&self) {}
+    fn shutdown(&self) {}
+}
+
+/// Helper: adds a server, logs in, completes WS handshake, and returns `(ServerProfile, MockWsHandle)`.
+#[allow(clippy::too_many_arguments)]
+async fn add_and_login_server(
+    runtime: &client_core::runtime::RuntimeHandle,
+    http: &MockHttpTransport,
+    ws: &MockWsConnector,
+    card_url: &str,
+    udp_port: u16,
+    user_id: u64,
+    username: &str,
+    channel_id: u64,
+    control_hex: &str,
+) -> (
+    client_core::model::ServerProfile,
+    zephyrvox_testkit::MockWsHandle,
+) {
+    let uid = sdk::Snowflake::new(user_id).expect("uid");
+    let cid = sdk::Snowflake::new(channel_id).expect("cid");
+    let control_id = sdk::ControlConnectionId::parse_hex(control_hex).expect("ctrl id");
+
+    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
+    let card = ServerCard::parse(card_url).expect("parse card");
+    let profile = runtime.add_server(card).await.expect("add server");
+
+    let snapshot = fixtures::sample_snapshot(uid, cid);
+    http.enqueue_ok(200, &login_response_json(user_id, username, username));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_handle = ws.enqueue_session();
+
+    let snap_for_ws = snapshot.clone();
+    let ws_task = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle, control_id, &snap_for_ws).await;
+        ws_handle
+    });
+    runtime
+        .login(profile.id.clone(), username.into(), "secret123".into())
+        .await
+        .expect("login");
+    let ws_handle = ws_task.await.expect("ws ready");
+    (profile, ws_handle)
+}
+
+/// Helper: responds to one `voice.join` command on `ws_handle` and returns the handle.
+fn spawn_voice_join_responder(
+    mut ws_handle: zephyrvox_testkit::MockWsHandle,
+    channel_id: u64,
+    voice_sid: sdk::VoiceSessionId,
+) -> tokio::task::JoinHandle<zephyrvox_testkit::MockWsHandle> {
+    let key_b64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    tokio::spawn(async move {
+        loop {
+            let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+                .await
+                .expect("timed out waiting for voice.join")
+                .expect("ws closed before voice.join")
+                .expect("valid json");
+            let req_id = cmd["request_id"].as_str().unwrap_or("1").to_owned();
+            if cmd["type"] == "presence.set" {
+                ws_handle.send_json(&json!({
+                    "type": "command.ok",
+                    "request_id": req_id,
+                    "data": { "command_type": "presence.set", "command_id": "1" }
+                }));
+                continue;
+            }
+            assert_eq!(cmd["type"], "voice.join");
+            ws_handle.send_json(&json!({
+                "type": "command.ok",
+                "request_id": req_id,
+                "data": {
+                    "command_type": "voice.join",
+                    "action": "created",
+                    "channel_id": channel_id.to_string(),
+                    "voice_session_id": voice_sid.to_hex(),
+                    "encrypted": true,
+                    "key": key_b64,
+                    "max_payload": 1158,
+                    "expires_at": 9_999_999
+                }
+            }));
+            return ws_handle;
+        }
+    })
+}
+
+/// Helper: waits for a `voice.leave` command on `ws_handle` and acknowledges it.
+async fn expect_voice_leave(
+    ws_handle: &mut zephyrvox_testkit::MockWsHandle,
+    timeout: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match tokio::time::timeout(remaining, ws_handle.recv_json()).await {
+            Ok(Some(Ok(cmd))) => {
+                let req_id = cmd["request_id"].as_str().unwrap_or("1").to_owned();
+                if cmd["type"] == "voice.leave" {
+                    ws_handle.send_json(&json!({
+                        "type": "command.ok",
+                        "request_id": req_id,
+                        "data": { "command_type": "voice.leave" }
+                    }));
+                    return true;
+                }
+                if cmd["type"] == "presence.set" {
+                    ws_handle.send_json(&json!({
+                        "type": "command.ok",
+                        "request_id": req_id,
+                        "data": { "command_type": "presence.set", "command_id": "1" }
+                    }));
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn p0_shutdown_leaves_active_voice_before_closing() {
+    let (dir, runtime, _channels, http, ws) = spawn_test_runtime("p0-shutdown-voice");
+    let voice_sid =
+        sdk::VoiceSessionId::parse_hex("aaaa1111aaaa1111aaaa1111aaaa1111").expect("voice sid");
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0_u8; 32]);
+    let mut udp_peer = MockUdpVoicePeer::bind(voice_sid, Some(&session_key))
+        .await
+        .expect("bind udp");
+    let udp_port = udp_peer.local_addr().port();
+
+    let (profile, ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        udp_port,
+        1001,
+        "alice",
+        2001,
+        "10101010101010101010101010101010",
+    )
+    .await;
+
+    let ws_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid);
+    let udp_task = tokio::spawn(async move {
+        let _ = udp_peer.complete_handshake().await;
+        udp_peer
+    });
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let mut ws_handle = ws_responder.await.expect("ws join ack");
+    let _udp_peer = udp_task.await.expect("udp handshake");
+
+    // Shutting down the runtime while in voice MUST send `voice.leave` over WS
+    // before closing the connection so the server does not hold a 15s detached grace session.
+    let leave_watcher =
+        tokio::spawn(
+            async move { expect_voice_leave(&mut ws_handle, Duration::from_secs(3)).await },
+        );
+
+    runtime.shutdown().await;
+    let saw_leave = leave_watcher.await.expect("leave watcher");
+    assert!(
+        saw_leave,
+        "expected runtime.shutdown() to send voice.leave before closing WS"
+    );
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn p0_cold_start_clears_orphaned_detached_voice_for_same_device_only() {
+    let device_id = "dev-local-crash-test-001";
+    let stored_tokens = client_platform::StoredTokenPair {
+        access_token: "access-tok-1".into(),
+        refresh_token: "refresh-tok-1".into(),
+        access_expires_in_ms: 900_000,
+        access_expires_at: 9_999_999_999_000,
+        server_time: 1_000_000,
+    };
+
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let sid_same =
+        sdk::VoiceSessionId::parse_hex("11112222333344445555666677778888").expect("sid 1");
+    let sid_other =
+        sdk::VoiceSessionId::parse_hex("88887777666655554444333322221111").expect("sid 2");
+
+    let mut snap_same = fixtures::sample_snapshot(uid, cid);
+    snap_same.state.self_state.voice_authority = Some(sdk::VoiceAuthority {
+        channel_id: cid,
+        voice_session_id: sid_same,
+        voice_authority_generation: 1.into(),
+        device_id: device_id.to_owned(),
+        state: sdk::VoiceAuthorityState::Detached {
+            detach_expires_at: 9_999_999,
+        },
+    });
+
+    let mut snap_other = fixtures::sample_snapshot(uid, cid);
+    snap_other.state.self_state.voice_authority = Some(sdk::VoiceAuthority {
+        channel_id: cid,
+        voice_session_id: sid_other,
+        voice_authority_generation: 1.into(),
+        device_id: "dev-another-phone-999".to_owned(),
+        state: sdk::VoiceAuthorityState::Detached {
+            detach_expires_at: 9_999_999,
+        },
+    });
+
+    // Case 1: Same device detached orphan -> cold-start MUST issue `voice.leave`.
+    let dir1 = unique_test_dir("p0-orphan-same");
+    std::fs::create_dir_all(dir1.join("config")).expect("dir1");
+    std::fs::write(
+        dir1.join("config").join("servers.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "device_id": device_id,
+            "servers": [{
+                "id": "srv-same-dev",
+                "display_name": "Same Device Guild",
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "fingerprint": null, "invite": null },
+                "activity_privacy": "Public"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plat1 = PlatformBundle::for_testing(&dir1);
+    plat1
+        .secrets
+        .save_tokens("srv-same-dev", &stored_tokens)
+        .unwrap();
+    let http1 = Arc::new(MockHttpTransport::new());
+    let ws1 = Arc::new(MockWsConnector::new());
+    http1.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    http1.enqueue_ok(200, &snap_same);
+    let mut ws_handle1 = ws1.enqueue_session();
+    let ctrl1 =
+        sdk::ControlConnectionId::parse_hex("aaaa0000aaaa0000aaaa0000aaaa0000").expect("ctrl1");
+    let snap1_clone = snap_same.clone();
+    let hs1 = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle1, ctrl1, &snap1_clone).await;
+        expect_voice_leave(&mut ws_handle1, Duration::from_secs(2)).await
+    });
+
+    let cfg1 = SdkRuntimeConfig::new(plat1)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http1) as _)
+        .with_ws_connector(Arc::clone(&ws1) as _);
+    let (rt1, _ch1) = SdkRuntime::spawn_with_config(cfg1);
+    let saw_same_leave = hs1.await.expect("hs1");
+    assert!(
+        saw_same_leave,
+        "expected cold-start runtime to clear orphaned detached voice belonging to the SAME device_id"
+    );
+    drop(rt1);
+    let _ = std::fs::remove_dir_all(&dir1);
+
+    // Case 2: Different device detached voice -> MUST NOT issue `voice.leave`.
+    let dir2 = unique_test_dir("p0-orphan-other");
+    std::fs::create_dir_all(dir2.join("config")).expect("dir2");
+    std::fs::write(
+        dir2.join("config").join("servers.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "device_id": device_id,
+            "servers": [{
+                "id": "srv-other-dev",
+                "display_name": "Other Device Guild",
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8746, "fingerprint": null, "invite": null },
+                "activity_privacy": "Public"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let plat2 = PlatformBundle::for_testing(&dir2);
+    plat2
+        .secrets
+        .save_tokens("srv-other-dev", &stored_tokens)
+        .unwrap();
+    let http2 = Arc::new(MockHttpTransport::new());
+    let ws2 = Arc::new(MockWsConnector::new());
+    http2.enqueue_ok(200, &fixtures::sample_metadata(9001));
+    http2.enqueue_ok(200, &snap_other);
+    let mut ws_handle2 = ws2.enqueue_session();
+    let ctrl2 =
+        sdk::ControlConnectionId::parse_hex("bbbb0000bbbb0000bbbb0000bbbb0000").expect("ctrl2");
+    let snap2_clone = snap_other.clone();
+    let hs2 = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle2, ctrl2, &snap2_clone).await;
+        expect_voice_leave(&mut ws_handle2, Duration::from_millis(400)).await
+    });
+
+    let cfg2 = SdkRuntimeConfig::new(plat2)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http2) as _)
+        .with_ws_connector(Arc::clone(&ws2) as _);
+    let (rt2, _ch2) = SdkRuntime::spawn_with_config(cfg2);
+    let saw_other_leave = hs2.await.expect("hs2");
+    assert!(
+        !saw_other_leave,
+        "must NOT clear detached voice owned by a DIFFERENT device_id"
+    );
+    drop(rt2);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[tokio::test]
+async fn p0_set_active_server_and_add_server_sync_snapshot_and_sync_state() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("p0-multi-switch");
+
+    let (srv_a, _ws_a) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        9000,
+        1001,
+        "alice",
+        2001,
+        "11111111111111111111111111111111",
+    )
+    .await;
+    let (srv_b, _ws_b) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8746?v=1",
+        9001,
+        1002,
+        "bob",
+        2002,
+        "22222222222222222222222222222222",
+    )
+    .await;
+
+    // Drain prior events.
+    while channels.events.try_recv().is_some() {}
+
+    // Switching active server to Server A MUST emit SnapshotUpdated for Server A with Alice's snapshot.
+    runtime.set_active_server(&srv_a.id);
+    let mut saw_snap_a = false;
+    let mut saw_sync_a = false;
+    while let Some(ev) = channels.events.try_recv() {
+        match ev {
+            RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: Some(snap),
+            } if server_id == srv_a.id && snap.self_state.id == SnowflakeId::new(1001) => {
+                saw_snap_a = true;
+            }
+            RuntimeEvent::InitialSyncChanged {
+                server_id,
+                syncing: false,
+            } if server_id == srv_a.id => {
+                saw_sync_a = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_snap_a,
+        "set_active_server must emit SnapshotUpdated for the target server"
+    );
+    assert!(
+        saw_sync_a,
+        "set_active_server must emit InitialSyncChanged for the target server"
+    );
+
+    // Adding a fresh unauthenticated Server C must focus it and emit SnapshotUpdated(None) for C.
+    let mut meta_c = fixtures::sample_metadata(9002);
+    meta_c.server.name = "Guild C".to_owned();
+    http.enqueue_ok(200, &meta_c);
+    let card_c = ServerCard::parse("zephyrvox://127.0.0.1:8747?v=1").expect("card c");
+    let srv_c = runtime.add_server(card_c).await.expect("add srv c");
+
+    let mut saw_snap_c_none = false;
+    while let Some(ev) = channels.events.try_recv() {
+        if let RuntimeEvent::SnapshotUpdated {
+            server_id,
+            snapshot: None,
+        } = ev
+            && server_id == srv_c.id
+        {
+            saw_snap_c_none = true;
+        }
+    }
+    assert!(
+        saw_snap_c_none,
+        "add_server must emit SnapshotUpdated(None) for the newly added server"
+    );
+
+    // Switching back to Server B emits Bob's snapshot.
+    runtime.set_active_server(&srv_b.id);
+    let mut saw_snap_b = false;
+    while let Some(ev) = channels.events.try_recv() {
+        if let RuntimeEvent::SnapshotUpdated {
+            server_id,
+            snapshot: Some(snap),
+        } = ev
+            && server_id == srv_b.id
+            && snap.self_state.id == SnowflakeId::new(1002)
+        {
+            saw_snap_b = true;
+        }
+    }
+    assert!(
+        saw_snap_b,
+        "switching back to Server B must emit Bob's snapshot"
+    );
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn p0_update_server_card_preserves_slot_on_probe_failure_and_clears_tokens_on_endpoint_change()
+ {
+    let dir = unique_test_dir("p0-update-card");
+    let platform = PlatformBundle::for_testing(&dir);
+    let secrets = Arc::clone(&platform.secrets);
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
+    let (runtime, _channels) = SdkRuntime::spawn_with_config(cfg);
+
+    let (srv, _ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        9000,
+        1001,
+        "alice",
+        2001,
+        "33333333333333333333333333333333",
+    )
+    .await;
+    assert!(runtime.initial_snapshot(&srv.id).is_some());
+    assert!(secrets.load_tokens(&srv.id).unwrap().is_some());
+
+    // 1. Editing to an unreachable endpoint must FAIL without overwriting the live slot, snapshot, or servers.json.
+    http.enqueue(Err(sdk::HttpError::Transport("connection refused".into())));
+    let bad_card = ServerCard::parse("zephyrvox://10.255.255.1:9999?v=1").expect("bad card");
+    let err = runtime
+        .update_server_card(srv.id.clone(), bad_card)
+        .await
+        .expect_err("probe failure should return Err");
+    assert!(matches!(err, AppError::Network(_)));
+
+    let intact_profile = runtime
+        .initial_servers()
+        .into_iter()
+        .find(|s| s.id == srv.id)
+        .expect("server still present");
+    assert_eq!(
+        intact_profile.card.host, "127.0.0.1",
+        "failed update_server_card must NOT overwrite the existing card host"
+    );
+    assert_eq!(intact_profile.card.port, 8745);
+    assert!(
+        runtime.initial_snapshot(&srv.id).is_some(),
+        "failed update_server_card must NOT wipe the live snapshot"
+    );
+    let persisted_raw = std::fs::read_to_string(dir.join("config").join("servers.json"))
+        .expect("read servers.json");
+    assert!(
+        !persisted_raw.contains("10.255.255.1"),
+        "failed update_server_card must NOT persist the unreachable host to servers.json"
+    );
+
+    // 2. Editing to a DIFFERENT reachable host MUST clear stored tokens so old credentials are never sent to the new host.
+    let mut new_host_meta = fixtures::sample_metadata(9010);
+    new_host_meta.server.name = "Different Host Guild".to_owned();
+    http.enqueue_ok(200, &new_host_meta);
+    let new_card = ServerCard::parse("zephyrvox://127.0.0.1:9998?v=1").expect("new card");
+    let updated = runtime
+        .update_server_card(srv.id.clone(), new_card)
+        .await
+        .expect("update to reachable new endpoint");
+    assert_eq!(updated.card.port, 9998);
+    assert_eq!(updated.connection, ServerConnectionState::Unauthenticated);
+    assert!(
+        secrets.load_tokens(&srv.id).unwrap().is_none(),
+        "changing server endpoint MUST clear stored tokens so old credentials cannot leak to a new host"
+    );
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn p0_cold_start_offline_and_terminal_close_do_not_hang_in_reconnecting() {
+    // Part A: Persisted server with stored tokens whose initial probe fails must NOT hang in `Reconnecting`.
+    let dir = unique_test_dir("p0-cold-offline");
+    std::fs::create_dir_all(dir.join("config")).expect("config dir");
+    std::fs::write(
+        dir.join("config").join("servers.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "device_id": "dev-offline-test",
+            "servers": [{
+                "id": "srv-offline",
+                "display_name": "Offline Guild",
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "fingerprint": null, "invite": null },
+                "activity_privacy": "Public"
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let platform = PlatformBundle::for_testing(&dir);
+    let stored_tokens = client_platform::StoredTokenPair {
+        access_token: "access-tok-1".into(),
+        refresh_token: "refresh-tok-1".into(),
+        access_expires_in_ms: 900_000,
+        access_expires_at: 9_999_999_999_000,
+        server_time: 1_000_000,
+    };
+    platform
+        .secrets
+        .save_tokens("srv-offline", &stored_tokens)
+        .unwrap();
+
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    http.enqueue(Err(sdk::HttpError::Transport("network unreachable".into())));
+
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
+    let (runtime, mut channels) = SdkRuntime::spawn_with_config(cfg);
+
+    // Wait for bootstrap probe to settle.
+    let settled_conn = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::ServersChanged(servers) = ev
+                && let Some(srv) = servers.into_iter().find(|s| s.id == "srv-offline")
+                && srv.connection != ServerConnectionState::Syncing
+            {
+                return srv.connection;
+            }
+        }
+        panic!("event channel closed before cold-start probe settled");
+    })
+    .await
+    .expect("timed out waiting for cold-start probe failure");
+
+    assert!(
+        matches!(settled_conn, ServerConnectionState::Offline { .. }),
+        "failed cold-start probe must transition to Offline, got {settled_conn:?}"
+    );
+
+    // Calling `runtime.reconnect` once the server becomes reachable MUST recover to `Ready`.
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let snap_re = fixtures::sample_snapshot(uid, cid);
+    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    http.enqueue_ok(200, &snap_re);
+    let mut ws_re = ws.enqueue_session();
+    let ctrl_re =
+        sdk::ControlConnectionId::parse_hex("99999999999999999999999999999999").expect("ctrl re");
+    let snap_re_clone = snap_re.clone();
+    let hs_re = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_re, ctrl_re, &snap_re_clone).await;
+        ws_re
+    });
+    runtime
+        .reconnect("srv-offline".to_owned())
+        .await
+        .expect("reconnect succeeds once server is reachable");
+    let _ws_re = hs_re.await.expect("reconnected ws");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::ServersChanged(servers) = ev
+                && servers
+                    .iter()
+                    .any(|s| s.id == "srv-offline" && s.connection == ServerConnectionState::Ready)
+            {
+                return;
+            }
+        }
+        panic!("event channel closed before reconnect reached Ready");
+    })
+    .await
+    .expect("timed out waiting for Ready after reconnect");
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Part B: Terminal WS close (`1000 Normal`) must transition to `Offline` (NOT `Reconnecting`).
+    let (dir2, rt2, mut ch2, http2, ws2) = spawn_test_runtime("p0-terminal-close");
+    let (srv, ws_handle) = add_and_login_server(
+        &rt2,
+        &http2,
+        &ws2,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        9000,
+        1001,
+        "alice",
+        2001,
+        "44444444444444444444444444444444",
+    )
+    .await;
+    while ch2.events.try_recv().is_some() {}
+
+    ws_handle.send(sdk::transport::realtime::WebSocketMessage::Close(Some((
+        1000,
+        "server shutting down".to_owned(),
+    ))));
+
+    let closed_conn = tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = ch2.events.recv().await {
+            if let RuntimeEvent::ServersChanged(servers) = ev
+                && let Some(s) = servers.into_iter().find(|s| s.id == srv.id)
+                && s.connection != ServerConnectionState::Ready
+            {
+                return s.connection;
+            }
+        }
+        panic!("event channel closed before terminal WS close settled");
+    })
+    .await
+    .expect("timed out waiting for terminal WS close transition");
+
+    assert!(
+        matches!(closed_conn, ServerConnectionState::Offline { .. }),
+        "terminal ClientEvent::Closed must transition to Offline, got {closed_conn:?}"
+    );
+
+    drop(rt2);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[tokio::test]
+async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_switch() {
+    let dir = unique_test_dir("p0-voice-ownership");
+    let spy_audio = Arc::new(SpyAudioEngine::default());
+    let platform = PlatformBundle::for_testing(&dir);
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_worker_threads(2)
+        .with_audio_engine(Arc::clone(&spy_audio) as _)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
+    let (runtime, _channels) = SdkRuntime::spawn_with_config(cfg);
+
+    let sid_a = sdk::VoiceSessionId::parse_hex("aaaa0000000000000000000000000001").expect("sid a");
+    let sid_b = sdk::VoiceSessionId::parse_hex("bbbb0000000000000000000000000002").expect("sid b");
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0_u8; 32]);
+    let mut udp_a = MockUdpVoicePeer::bind(sid_a, Some(&session_key))
+        .await
+        .expect("bind udp a");
+    let mut udp_b = MockUdpVoicePeer::bind(sid_b, Some(&session_key))
+        .await
+        .expect("bind udp b");
+
+    let (srv_a, ws_a) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        udp_a.local_addr().port(),
+        1001,
+        "alice",
+        2001,
+        "55555555555555555555555555555555",
+    )
+    .await;
+    let (srv_b, ws_b) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8746?v=1",
+        udp_b.local_addr().port(),
+        1002,
+        "bob",
+        2002,
+        "66666666666666666666666666666666",
+    )
+    .await;
+    let (srv_c, _ws_c) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8747?v=1",
+        9009,
+        1003,
+        "carol",
+        2003,
+        "77777777777777777777777777777777",
+    )
+    .await;
+
+    // 1. Join voice on Server A.
+    let join_a = spawn_voice_join_responder(ws_a, 2001, sid_a);
+    let udp_a_task = tokio::spawn(async move {
+        let _ = udp_a.complete_handshake().await;
+        udp_a
+    });
+    runtime
+        .join_voice_channel(srv_a.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice a");
+    let mut ws_a = join_a.await.expect("ws a join ack");
+    let _udp_a = udp_a_task.await.expect("udp a");
+    assert_eq!(spy_audio.current_session_id(), Some(sid_a));
+
+    // 2. Logging out Server C (non-owner) MUST NOT detach Server A's active voice session.
+    http.enqueue(Ok(sdk::transport::http::HttpResponse {
+        status: 204,
+        headers: Vec::new(),
+        body: bytes::Bytes::new(),
+    }));
+    runtime.logout(srv_c.id.clone()).await.expect("logout c");
+    assert_eq!(
+        spy_audio.current_session_id(),
+        Some(sid_a),
+        "logging out a non-owning server MUST NOT detach the active voice server's AudioEngine session"
+    );
+
+    // 3. Joining voice on Server B MUST leave Server A's voice first and then attach Server B.
+    let leave_a =
+        tokio::spawn(async move { expect_voice_leave(&mut ws_a, Duration::from_secs(3)).await });
+    let join_b = spawn_voice_join_responder(ws_b, 2002, sid_b);
+    let udp_b_task = tokio::spawn(async move {
+        let _ = udp_b.complete_handshake().await;
+        udp_b
+    });
+    runtime
+        .join_voice_channel(srv_b.id.clone(), SnowflakeId::new(2002))
+        .await
+        .expect("join voice b");
+    let _ws_b = join_b.await.expect("ws b join ack");
+    let _udp_b = udp_b_task.await.expect("udp b");
+
+    let left_a = leave_a.await.expect("leave a task");
+    assert!(
+        left_a,
+        "joining voice on Server B MUST leave Server A's active voice first"
+    );
+    assert_eq!(spy_audio.current_session_id(), Some(sid_b));
+    let _ = spy_audio.history();
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}

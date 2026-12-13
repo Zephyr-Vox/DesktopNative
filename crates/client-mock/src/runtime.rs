@@ -390,6 +390,10 @@ impl ClientRuntime for MockRuntime {
 
     fn flush_settings(&self) {}
 
+    fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+
     fn set_active_server(&self, server_id: &str) {
         let server_id = server_id.to_string();
         *self
@@ -536,6 +540,23 @@ impl ClientRuntime for MockRuntime {
                 active.clone()
             };
             inner.emit_full_state(&next_active);
+            Ok(())
+        })
+    }
+
+    fn reconnect(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let exists = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .list_servers()
+                .iter()
+                .any(|s| s.id == server_id);
+            if !exists {
+                return Err(AppError::NotFound);
+            }
+            inner.emit_full_state(&server_id);
             Ok(())
         })
     }

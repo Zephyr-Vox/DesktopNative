@@ -28,7 +28,9 @@ use client_core::runtime::{
 };
 use client_platform::{AudioDeviceInventory, PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex as StdMutex, RwLock};
+use std::time::Duration;
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
 use tokio::sync::Notify;
 use zephyrvox_sdk::transport::http::HttpTransport;
@@ -146,6 +148,8 @@ impl SdkRuntime {
             published_activity: RwLock::new(None),
             activity_cmd_tx: StdMutex::new(None),
             running_audio_windows: RwLock::new(Vec::new()),
+            voice_owner_server_id: StdMutex::new(None),
+            shutdown_started: AtomicBool::new(false),
         });
 
         // Hydrate persisted servers synchronously so `initial_servers()` has zero cold-start delay,
@@ -202,6 +206,7 @@ impl SdkRuntime {
                         desired_status: None,
                         status_ack_waiters: Vec::new(),
                         last_synced_projection: None,
+                        cold_start_orphan_checked: false,
                     }),
                     presence_notify: Notify::new(),
                 });
@@ -215,9 +220,9 @@ impl SdkRuntime {
 
         for slot in bootstrap_slots {
             let shared_clone = Arc::clone(&shared);
-            shared
-                .tokio
-                .spawn(shared_clone.bootstrap_persisted_slot(slot));
+            shared.tokio.spawn(async move {
+                let _ = shared_clone.bootstrap_persisted_slot(slot).await;
+            });
         }
 
         // Start OS platform capability listeners.
@@ -237,45 +242,28 @@ impl SdkRuntime {
 
 impl Drop for SdkRuntime {
     fn drop(&mut self) {
-        // Flush any dirty client-local settings synchronously before shutting down workers.
-        self.shared.settings.flush();
-
-        // Tear down runtime-owned platform listeners, audio engine, and active SDK clients
-        // without disturbing desktop-shell services (like `SystemTray`) managed by the host.
-        self.shared.platform.shutdown_runtime_listeners();
-        self.shared.audio.shutdown();
-
-        if let Some(cmd_tx) = self
-            .shared
-            .activity_cmd_tx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            let _ = cmd_tx.send(ActivityCoordinatorCmd::Shutdown);
-        }
-        let slots = self.shared.all_slots();
-        for slot in slots {
-            slot.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .abort_tasks();
-        }
-        {
-            let mut reg = self
-                .shared
-                .registry
-                .write()
-                .unwrap_or_else(|e| e.into_inner());
-            reg.slots.clear();
-            reg.order.clear();
-        }
         if let Some(rt) = self
             .tokio_runtime
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
         {
+            if !self.shared.is_shutdown() {
+                let shared = Arc::clone(&self.shared);
+                let done = Arc::new((StdMutex::new(false), Condvar::new()));
+                let done_clone = Arc::clone(&done);
+                rt.handle().spawn(async move {
+                    shared.shutdown_async().await;
+                    let (lock, cvar) = &*done_clone;
+                    *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                    cvar.notify_all();
+                });
+                let (lock, cvar) = &*done;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                if !*guard {
+                    let _ = cvar.wait_timeout(guard, Duration::from_secs(2));
+                }
+            }
             rt.shutdown_background();
         }
     }
@@ -455,15 +443,31 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                             PowerNetworkEvent::SystemDidWake => {
                                 if let Some(shared) = weak_shared.upgrade() {
                                     for slot in shared.all_slots() {
-                                        let client = slot
-                                            .state
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .client
-                                            .clone();
-                                        client.reconnect_now();
-                                        if let Some(session) = client.voice_session() {
-                                            session.trigger_migration();
+                                        let (client, is_offline) = {
+                                            let st = slot
+                                                .state
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            (
+                                                st.client.clone(),
+                                                matches!(
+                                                    st.profile.connection,
+                                                    ServerConnectionState::Offline { .. }
+                                                ),
+                                            )
+                                        };
+                                        if is_offline {
+                                            let shared_retry = Arc::clone(&shared);
+                                            shared.tokio.spawn(async move {
+                                                let _ = shared_retry
+                                                    .bootstrap_persisted_slot(slot)
+                                                    .await;
+                                            });
+                                        } else {
+                                            client.reconnect_now();
+                                            if let Some(session) = client.voice_session() {
+                                                session.trigger_migration();
+                                            }
                                         }
                                     }
                                     let _ = activity_cmd_tx.send(ActivityCoordinatorCmd::Power(
@@ -474,15 +478,31 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                             PowerNetworkEvent::NetworkChanged => {
                                 if let Some(shared) = weak_shared.upgrade() {
                                     for slot in shared.all_slots() {
-                                        let client = slot
-                                            .state
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner())
-                                            .client
-                                            .clone();
-                                        client.reconnect_now();
-                                        if let Some(session) = client.voice_session() {
-                                            session.trigger_migration();
+                                        let (client, is_offline) = {
+                                            let st = slot
+                                                .state
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner());
+                                            (
+                                                st.client.clone(),
+                                                matches!(
+                                                    st.profile.connection,
+                                                    ServerConnectionState::Offline { .. }
+                                                ),
+                                            )
+                                        };
+                                        if is_offline {
+                                            let shared_retry = Arc::clone(&shared);
+                                            shared.tokio.spawn(async move {
+                                                let _ = shared_retry
+                                                    .bootstrap_persisted_slot(slot)
+                                                    .await;
+                                            });
+                                        } else {
+                                            client.reconnect_now();
+                                            if let Some(session) = client.voice_session() {
+                                                session.trigger_migration();
+                                            }
                                         }
                                     }
                                 }

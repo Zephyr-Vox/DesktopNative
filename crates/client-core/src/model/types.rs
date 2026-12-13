@@ -55,6 +55,11 @@ pub enum ServerConnectionState {
     Syncing,
     /// WebSocket disconnected and attempting reconnect.
     Reconnecting,
+    /// Server could not be reached or closed permanently; awaits manual retry or network recovery.
+    Offline {
+        /// Diagnostic detail from the last failed probe or terminal close.
+        reason: String,
+    },
     /// TLS SPKI fingerprint mismatch detected; connection blocked.
     FingerprintMismatch {
         /// Pinned 64-char hex SPKI fingerprint stored locally.
@@ -1611,9 +1616,20 @@ impl<T> AsyncResource<T> {
         matches!(self, Self::Loading | Self::Refreshing(_))
     }
 
-    /// Returns `true` when no load has succeeded or started yet.
+    /// Returns the last fetch error when in [`Self::Error`].
+    pub fn error(&self) -> Option<&AppError> {
+        match self {
+            Self::Error(err) => Some(err),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when no load has started yet (`Idle` only).
+    ///
+    /// [`Self::Error`] returns `false` so UI render passes do not enter tight automatic retry
+    /// loops on persistent 403/500/network errors; callers trigger retries explicitly.
     pub const fn needs_fetch(&self) -> bool {
-        matches!(self, Self::Idle | Self::Error(_))
+        matches!(self, Self::Idle)
     }
 }
 
@@ -1650,7 +1666,7 @@ mod tests {
         assert_eq!(refreshing.data(), Some(&vec![1, 2, 3]));
 
         let failed: AsyncResource<Vec<u32>> = AsyncResource::Error(AppError::Forbidden);
-        assert!(failed.needs_fetch());
+        assert!(!failed.needs_fetch());
         assert!(!failed.is_busy());
         assert!(failed.data().is_none());
     }

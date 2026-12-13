@@ -75,6 +75,10 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Synchronously flushes any pending client-local settings write before process shutdown.
     fn flush_settings(&self);
 
+    /// Gracefully shuts down active voice sessions, transport connections, and background workers
+    /// before process termination.
+    fn shutdown(&self) -> BoxFuture<'_, ()>;
+
     /// Informs the runtime which saved server is currently focused in the UI.
     ///
     /// Allows the runtime to prioritize cold-start synchronization and emit telemetry for the
@@ -97,6 +101,9 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Removes a locally saved server profile and tears down its local session.
     fn remove_server(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Re-probes and reconnects an offline or disconnected saved server profile.
+    fn reconnect(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
 
     /// Accepts the presented TLS SPKI fingerprint for a mismatched server and reconnects.
     fn accept_presented_fingerprint(
