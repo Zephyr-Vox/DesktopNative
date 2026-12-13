@@ -11,12 +11,23 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[target.'cfg(all(not(target_os = "windows"), not(target_os = "linux")))'.dependencies]
+cpal.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { workspace = true, features = ["pulseaudio"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+cpal.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
     "Media",
     "Media_Control",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -38,5 +49,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }

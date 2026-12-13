@@ -10,11 +10,13 @@
 //! - [`crate::AutostartManager`] — `$XDG_CONFIG_HOME/autostart/zephyrvox.desktop`
 //! - [`crate::SecretStore`] — optional `org.freedesktop.secrets` (`oo7`) replacing `FileSecretStore`
 
-use crate::{PlatformBundle, StoragePaths};
+use crate::{CpalAudioDeviceEnumerator, PlatformBundle, StoragePaths};
 use std::sync::Arc;
 
 /// Builds the Linux [`PlatformBundle`] using currently implemented native backends and safe
 /// fallbacks for unimplemented slots.
 pub(crate) fn build_bundle(storage: Arc<dyn StoragePaths>) -> PlatformBundle {
-    PlatformBundle::with_defaults(storage)
+    let mut bundle = PlatformBundle::with_defaults(storage);
+    bundle.audio_devices = Arc::new(CpalAudioDeviceEnumerator);
+    bundle
 }

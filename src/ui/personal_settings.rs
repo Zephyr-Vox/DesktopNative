@@ -308,7 +308,7 @@ impl AppSettingsView {
                     .item(
                         SettingItem::new(
                             t!("app.personal_settings.input_device").to_string(),
-                            SettingField::dropdown(
+                            SettingField::scrollable_dropdown(
                                 input_devices,
                                 {
                                     let store = store.clone();
@@ -335,7 +335,7 @@ impl AppSettingsView {
                     .item(
                         SettingItem::new(
                             t!("app.personal_settings.output_device").to_string(),
-                            SettingField::dropdown(
+                            SettingField::scrollable_dropdown(
                                 output_devices,
                                 {
                                     let store = store.clone();

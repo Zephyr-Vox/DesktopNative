@@ -4,10 +4,7 @@
 //! zero-mock-hardware fallback that reports only the OS default endpoints and accepts voice
 //! session handles safely without dropping control-plane or UDP path validation functionality.
 
-use client_core::model::{
-    AudioDeviceEntry, AudioDeviceKind, LocalAudioSettings, LocalUserAudio,
-    SYSTEM_DEFAULT_DEVICE_ID, SnowflakeId,
-};
+use client_core::model::{LocalAudioSettings, LocalUserAudio, SnowflakeId};
 use zephyrvox_sdk::VoiceSession;
 
 /// Abstract audio pipeline contract consumed by [`crate::SdkRuntime`].
@@ -15,13 +12,9 @@ use zephyrvox_sdk::VoiceSession;
 /// Once the refactored `AudioKit` crate lands, a real implementation will bind microphone
 /// capture, DSP/VAD/PTT, Opus encode/decode, per-user mixing, and desktop loopback capture
 /// directly to the active [`VoiceSession`] without modifying `client-runtime` or the UI shell.
+/// OS endpoint enumeration and hot-plug discovery stay isolated in
+/// [`client_platform::AudioDeviceEnumerator`].
 pub trait AudioEngine: Send + Sync + 'static {
-    /// Returns the initial enumerated microphone input devices.
-    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry>;
-
-    /// Returns the initial enumerated speaker/headphone output devices.
-    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry>;
-
     /// Applies updated client-local audio settings (devices, volumes, VAD/PTT, DSP, mute state).
     fn apply_settings(&self, settings: LocalAudioSettings);
 
@@ -46,22 +39,6 @@ pub trait AudioEngine: Send + Sync + 'static {
 pub struct StubAudioEngine;
 
 impl AudioEngine for StubAudioEngine {
-    fn initial_input_devices(&self) -> Vec<AudioDeviceEntry> {
-        vec![AudioDeviceEntry {
-            id: SYSTEM_DEFAULT_DEVICE_ID.to_owned(),
-            kind: AudioDeviceKind::SystemDefaultInput,
-            raw_name: String::new(),
-        }]
-    }
-
-    fn initial_output_devices(&self) -> Vec<AudioDeviceEntry> {
-        vec![AudioDeviceEntry {
-            id: SYSTEM_DEFAULT_DEVICE_ID.to_owned(),
-            kind: AudioDeviceKind::SystemDefaultOutput,
-            raw_name: String::new(),
-        }]
-    }
-
     fn apply_settings(&self, settings: LocalAudioSettings) {
         tracing::trace!(
             target: "client_runtime::audio",

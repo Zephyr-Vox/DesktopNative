@@ -1,15 +1,16 @@
 //! OS-agnostic desktop platform capability framework for ZephyrVox DesktopNative.
 //!
 //! Isolates all non-GUI operating system capabilities (storage paths, credential storage,
-//! system tray, global hotkeys, desktop audio window enumeration, activity detection,
-//! sleep/wake & network monitoring, desktop notifications, and login autostart) behind
-//! object-safe traits with safe cross-platform defaults.
+//! system tray, global hotkeys, audio input/output endpoint enumeration, desktop audio window
+//! enumeration, activity detection, sleep/wake & network monitoring, desktop notifications, and
+//! login autostart) behind object-safe traits with safe cross-platform defaults.
 //!
 //! This crate intentionally has **zero dependency on `gpui-kit`, `tokio`, or `zephyrvox-sdk`**,
 //! enabling platform-specific agents (`windows`, `macos`, `linux`) to fill in native OS
 //! implementations independently without modifying `client-core`, `client-runtime`, or the UI shell.
 
 pub mod activity;
+pub mod audio_devices;
 pub mod autostart;
 pub mod desktop_capture;
 pub mod hotkeys;
@@ -30,6 +31,9 @@ pub use activity::{
     ActivityDetector, ActivitySignal, ActivitySnapshot, ForegroundGameObservation,
     MediaListeningObservation, MediaPlaybackState, NoopActivityDetector,
 };
+#[cfg(not(target_os = "windows"))]
+pub use audio_devices::CpalAudioDeviceEnumerator;
+pub use audio_devices::{AudioDeviceEnumerator, AudioDeviceInventory, StubAudioDeviceEnumerator};
 pub use autostart::{AutostartManager, NoopAutostartManager};
 pub use desktop_capture::{
     DesktopCaptureCapabilities, DesktopCaptureEnumerator, StubDesktopCaptureEnumerator,
@@ -80,6 +84,8 @@ pub struct PlatformBundle {
     pub tray: Arc<dyn SystemTray>,
     /// Global OS keyboard shortcut backend (`NoopHotkeyService` until implemented).
     pub hotkeys: Arc<dyn GlobalHotkeyService>,
+    /// OS microphone/speaker hardware endpoint enumerator and hot-plug watcher (`StubAudioDeviceEnumerator` by default).
+    pub audio_devices: Arc<dyn AudioDeviceEnumerator>,
     /// Running audio window / desktop loopback enumerator (`StubDesktopCaptureEnumerator` by default).
     pub desktop_capture: Arc<dyn DesktopCaptureEnumerator>,
     /// Foreground game/application activity detector (`NoopActivityDetector` until implemented).
@@ -134,6 +140,7 @@ impl PlatformBundle {
             secrets,
             tray: Arc::new(NoopSystemTray),
             hotkeys: Arc::new(NoopHotkeyService),
+            audio_devices: Arc::new(StubAudioDeviceEnumerator),
             desktop_capture: Arc::new(StubDesktopCaptureEnumerator),
             activity: Arc::new(NoopActivityDetector),
             power: Arc::new(NoopPowerNetworkMonitor),
@@ -150,6 +157,7 @@ impl PlatformBundle {
             secrets: Arc::new(MemorySecretStore::new()),
             tray: Arc::new(NoopSystemTray),
             hotkeys: Arc::new(NoopHotkeyService),
+            audio_devices: Arc::new(StubAudioDeviceEnumerator),
             desktop_capture: Arc::new(StubDesktopCaptureEnumerator),
             activity: Arc::new(NoopActivityDetector),
             power: Arc::new(NoopPowerNetworkMonitor),
@@ -167,6 +175,7 @@ impl PlatformBundle {
     /// Shuts down backend runtime listeners owned by [`ClientRuntime`] implementations,
     /// leaving desktop-shell services (`SystemTray` and `GlobalHotkeyService`) to the window host.
     pub fn shutdown_runtime_listeners(&self) {
+        self.audio_devices.shutdown();
         self.desktop_capture.shutdown();
         self.activity.shutdown();
         self.power.shutdown();
@@ -224,6 +233,7 @@ mod tests {
         assert!(dirs.config_dir.starts_with(&root));
         assert!(!bundle.tray.is_supported());
         assert!(!bundle.hotkeys.is_supported());
+        assert!(!bundle.audio_devices.is_supported());
         assert!(!bundle.activity.is_supported());
         assert!(!bundle.power.is_supported());
         assert!(!bundle.notifications.is_supported());

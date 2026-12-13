@@ -237,11 +237,21 @@ impl ClientRuntime for SdkRuntime {
     }
 
     fn initial_input_devices(&self) -> Vec<AudioDeviceEntry> {
-        self.shared.audio.initial_input_devices()
+        self.shared
+            .audio_devices
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .inputs
+            .clone()
     }
 
     fn initial_output_devices(&self) -> Vec<AudioDeviceEntry> {
-        self.shared.audio.initial_output_devices()
+        self.shared
+            .audio_devices
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .outputs
+            .clone()
     }
 
     fn initial_desktop_sources(&self) -> Vec<DesktopAudioSourceEntry> {
