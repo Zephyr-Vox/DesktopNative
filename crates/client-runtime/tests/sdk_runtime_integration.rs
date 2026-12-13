@@ -1967,3 +1967,191 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn p1_realtime_state_events_emit_targeted_admin_cache_invalidations() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("p1-admin-invalidation");
+    let (srv, ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8745?v=1",
+        9000,
+        1001,
+        "alice",
+        2001,
+        "88888888888888888888888888888888",
+    )
+    .await;
+    while channels.events.try_recv().is_some() {}
+
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    ws_handle.send_state_event(&sdk::StateEvent {
+        geid: sdk::Geid::new(10),
+        cursor: None,
+        scope: sdk::Scope::Channel { id: cid },
+        causation_id: None,
+        server_time: 2_000_000,
+        kind: sdk::StateEventKind::ChannelAccessUpdated {
+            channel_id: cid,
+            version: sdk::EntityVersion::new(2),
+        },
+    });
+    ws_handle.send_state_event(&sdk::StateEvent {
+        geid: sdk::Geid::new(11),
+        cursor: None,
+        scope: sdk::Scope::Server,
+        causation_id: None,
+        server_time: 2_000_100,
+        kind: sdk::StateEventKind::ModerationMuteUpdated {
+            scope: sdk::Scope::Server,
+            moderation_epoch: sdk::ModerationEpoch::new(2),
+        },
+    });
+
+    let mut saw_acl = false;
+    let mut saw_mutes = false;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !(saw_acl && saw_mutes) {
+            let Some(ev) = channels.events.recv().await else {
+                panic!("event channel closed before admin invalidations arrived");
+            };
+            if let RuntimeEvent::AdminCacheInvalidated { server_id, targets } = ev
+                && server_id == srv.id
+            {
+                if targets.contains(
+                    &client_core::runtime::AdminCacheInvalidation::ChannelAccess(SnowflakeId::new(
+                        2001,
+                    )),
+                ) {
+                    saw_acl = true;
+                }
+                if targets.contains(&client_core::runtime::AdminCacheInvalidation::Mutes) {
+                    saw_mutes = true;
+                }
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for AdminCacheInvalidated events");
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("p1-clock-and-logout");
+    let (srv, ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8746?v=1",
+        9000,
+        1001,
+        "alice",
+        2001,
+        "99999999999999999999999999999999",
+    )
+    .await;
+    while channels.events.try_recv().is_some() {}
+
+    // Inject a state event whose server_time is far ahead of the local wall clock.
+    let skewed_server_time = 9_000_000_000_000_i64;
+    ws_handle.send_state_event(&sdk::StateEvent {
+        geid: sdk::Geid::new(20),
+        cursor: None,
+        scope: sdk::Scope::Server,
+        causation_id: None,
+        server_time: skewed_server_time,
+        kind: sdk::StateEventKind::ModerationMuteUpdated {
+            scope: sdk::Scope::Server,
+            moderation_epoch: sdk::ModerationEpoch::new(3),
+        },
+    });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let Some(ev) = channels.events.recv().await else {
+                panic!("event channel closed waiting for state event");
+            };
+            if matches!(ev, RuntimeEvent::AdminCacheInvalidated { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("state event processed");
+
+    // Enqueue create_invite response and verify the outgoing request's `expires_at`
+    // is anchored to `skewed_server_time + 1 hour` rather than unsynchronized local time.
+    let expected_exp = skewed_server_time + 3_600_000;
+    http.enqueue_ok(
+        201,
+        &json!({
+            "code": "INVITE-CAL",
+            "invite": {
+                "id": "555",
+                "role_key": "member",
+                "uses_left": 5,
+                "expires_at": expected_exp,
+                "created_at": skewed_server_time
+            }
+        }),
+    );
+    let created = runtime
+        .create_invite(
+            srv.id.clone(),
+            client_core::model::CreateInviteInput {
+                role_key: "member".into(),
+                uses: 5,
+                expires_in_hours: Some(1),
+            },
+        )
+        .await
+        .expect("create invite");
+    assert_eq!(created.code, "INVITE-CAL");
+
+    let recorded = http.recorded_requests();
+    let invite_req = recorded
+        .iter()
+        .rev()
+        .find(|r| r.url.path().contains("/invites"))
+        .expect("recorded create_invite HTTP request");
+    let body_json: serde_json::Value =
+        serde_json::from_slice(invite_req.body.as_deref().unwrap_or_default())
+            .expect("invite body json");
+    let sent_expires_at = body_json["expires_at"].as_i64().expect("expires_at int");
+    assert!(
+        (sent_expires_at - expected_exp).abs() < 30_000,
+        "expected expires_at near skewed server clock ({expected_exp}), got {sent_expires_at}"
+    );
+
+    // Even when the remote `/auth/logout` HTTP request fails (e.g. server unreachable),
+    // `runtime.logout` MUST still complete local cleanup and transition to `Unauthenticated`.
+    http.enqueue_error(
+        503,
+        sdk::ErrorCode::ServerUnavailable,
+        "server offline",
+        true,
+    );
+    runtime
+        .logout(srv.id.clone())
+        .await
+        .expect("resilient local logout should succeed even if remote revoke fails");
+    assert!(
+        runtime.initial_snapshot(&srv.id).is_none(),
+        "snapshot must be cleared after logout"
+    );
+    let updated_profile = runtime
+        .initial_servers()
+        .into_iter()
+        .find(|p| p.id == srv.id)
+        .expect("server profile remains registered");
+    assert_eq!(
+        updated_profile.connection,
+        ServerConnectionState::Unauthenticated
+    );
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}

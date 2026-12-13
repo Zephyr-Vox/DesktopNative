@@ -1315,6 +1315,7 @@ impl ClientRuntime for MockRuntime {
         &self,
         server_id: String,
         key: String,
+        if_match: String,
         display_name: String,
         rank: Option<i64>,
     ) -> BoxFuture<'_, Result<Role, AppError>> {
@@ -1323,19 +1324,24 @@ impl ClientRuntime for MockRuntime {
                 .backend
                 .lock()
                 .expect("mock backend mutex poisoned")
-                .update_role(&server_id, &key, &display_name, rank)?;
+                .update_role(&server_id, &key, &if_match, &display_name, rank)?;
             inner.emit_full_state(&server_id);
             Ok(role)
         })
     }
 
-    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>> {
+    fn delete_role(
+        &self,
+        server_id: String,
+        key: String,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
         self.inner.run_rpc(move |inner| {
             inner
                 .backend
                 .lock()
                 .expect("mock backend mutex poisoned")
-                .delete_role(&server_id, &key)?;
+                .delete_role(&server_id, &key, &if_match)?;
             inner.emit_full_state(&server_id);
             Ok(())
         })

@@ -207,6 +207,7 @@ impl SdkRuntime {
                         status_ack_waiters: Vec::new(),
                         last_synced_projection: None,
                         cold_start_orphan_checked: false,
+                        server_clock_offset_ms: 0,
                     }),
                     presence_notify: Notify::new(),
                 });

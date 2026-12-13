@@ -30,6 +30,11 @@ pub trait AudioEngine: Send + Sync + 'static {
     /// Stops active desktop/process loopback audio capture.
     fn stop_desktop_capture(&self);
 
+    /// Updates active Push-to-Talk key state (`true` while held, `false` on release).
+    fn set_ptt_active(&self, active: bool) {
+        let _ = active;
+    }
+
     /// Releases hardware audio streams cleanly during application shutdown.
     fn shutdown(&self);
 }
@@ -90,6 +95,14 @@ impl AudioEngine for StubAudioEngine {
         tracing::debug!(
             target: "client_runtime::audio",
             "desktop audio capture stopped (AudioKit stub)"
+        );
+    }
+
+    fn set_ptt_active(&self, active: bool) {
+        tracing::trace!(
+            target: "client_runtime::audio",
+            active,
+            "push-to-talk state updated (AudioKit stub)"
         );
     }
 

@@ -1,6 +1,7 @@
 //! Lossless conversions between `zephyrvox-sdk` wire/domain types and `client-core` UI models.
 
 use client_core::model as core;
+use client_core::runtime::AdminCacheInvalidation;
 use std::collections::{BTreeMap, BTreeSet};
 use zephyrvox_sdk as sdk;
 
@@ -538,6 +539,14 @@ pub fn sdk_state_to_snapshot(
         }
     });
 
+    let scoped_permissions = parse_scoped_permissions(&state.self_state.scoped_permissions);
+    let active_mutes = state
+        .self_state
+        .active_mutes
+        .iter()
+        .map(sdk_active_mute_to_core)
+        .collect();
+
     let self_state = core::SelfState {
         id: sdk_snowflake_to_core(state.self_state.user_id),
         username: state.self_state.username.clone(),
@@ -555,6 +564,8 @@ pub fn sdk_state_to_snapshot(
             .iter()
             .filter_map(sdk_permission_to_core)
             .collect(),
+        scoped_permissions,
+        active_mutes,
         presence: self_presence,
         voice_authority,
     };
@@ -667,6 +678,131 @@ pub fn admin_metrics_to_server_metrics(metrics: &sdk::AdminMetrics) -> core::Ser
     }
 }
 
+/// Parses sparse `SelfState.scoped_permissions` keys (`"group:<id>"` or `"channel:<id>"`)
+/// into typed [`core::ScopeRef`] entries.
+pub fn parse_scoped_permissions(
+    raw: &BTreeMap<String, Vec<sdk::Permission>>,
+) -> BTreeMap<core::ScopeRef, BTreeSet<core::Permission>> {
+    let mut out = BTreeMap::new();
+    for (key, perms) in raw {
+        let scope = if key == "server" {
+            Some(core::ScopeRef::server())
+        } else if let Some(rest) = key.strip_prefix("group:") {
+            rest.parse::<i64>()
+                .ok()
+                .filter(|&id| id > 0)
+                .map(|id| core::ScopeRef::group(core::SnowflakeId::new(id)))
+        } else if let Some(rest) = key.strip_prefix("channel:") {
+            rest.parse::<i64>()
+                .ok()
+                .filter(|&id| id > 0)
+                .map(|id| core::ScopeRef::channel(core::SnowflakeId::new(id)))
+        } else {
+            None
+        };
+        if let Some(scope) = scope {
+            let mapped: BTreeSet<core::Permission> =
+                perms.iter().filter_map(sdk_permission_to_core).collect();
+            out.insert(scope, mapped);
+        }
+    }
+    out
+}
+
+/// Converts an SDK [`sdk::ActiveMute`] inside `SelfState` into a `client_core` [`core::ActiveMute`].
+pub fn sdk_active_mute_to_core(mute: &sdk::ActiveMute) -> core::ActiveMute {
+    core::ActiveMute {
+        id: sdk_snowflake_to_core(mute.id),
+        scope: sdk_scope_to_core(mute.scope),
+        kind: sdk_mute_kind_to_core(&mute.kind),
+        reason: mute.reason.clone(),
+        expires_at: mute.expires_at,
+    }
+}
+
+/// Maps a realtime [`sdk::StateEventKind`] to the targeted administrative cache domains that
+/// must be revalidated if already loaded in the UI shell.
+pub fn state_event_invalidations(kind: &sdk::StateEventKind) -> Vec<AdminCacheInvalidation> {
+    match kind {
+        sdk::StateEventKind::GroupAccessUpdated { group_id, .. } => {
+            vec![AdminCacheInvalidation::GroupAccess(sdk_snowflake_to_core(
+                *group_id,
+            ))]
+        }
+        sdk::StateEventKind::ChannelAccessUpdated { channel_id, .. } => {
+            vec![AdminCacheInvalidation::ChannelAccess(
+                sdk_snowflake_to_core(*channel_id),
+            )]
+        }
+        sdk::StateEventKind::GroupDeleted { id, .. } => vec![
+            AdminCacheInvalidation::GroupAccess(sdk_snowflake_to_core(*id)),
+            AdminCacheInvalidation::PermissionConfig(Some(core::ScopeRef::group(
+                sdk_snowflake_to_core(*id),
+            ))),
+            AdminCacheInvalidation::Mutes,
+        ],
+        sdk::StateEventKind::ChannelDeleted { id, .. } => vec![
+            AdminCacheInvalidation::ChannelAccess(sdk_snowflake_to_core(*id)),
+            AdminCacheInvalidation::PermissionConfig(Some(core::ScopeRef::channel(
+                sdk_snowflake_to_core(*id),
+            ))),
+            AdminCacheInvalidation::Mutes,
+        ],
+        sdk::StateEventKind::RoleCreated(_)
+        | sdk::StateEventKind::RoleUpdated(_)
+        | sdk::StateEventKind::RoleDeleted { .. } => vec![
+            AdminCacheInvalidation::Bindings,
+            AdminCacheInvalidation::PermissionConfig(None),
+            AdminCacheInvalidation::Users,
+            AdminCacheInvalidation::Invites,
+        ],
+        sdk::StateEventKind::RbacBindingUpdated { .. } => vec![
+            AdminCacheInvalidation::Bindings,
+            AdminCacheInvalidation::Users,
+        ],
+        sdk::StateEventKind::RbacConfigUpdated { scope, .. } => {
+            vec![AdminCacheInvalidation::PermissionConfig(Some(
+                sdk_scope_to_core(*scope),
+            ))]
+        }
+        sdk::StateEventKind::OwnerTransferred { .. } => vec![AdminCacheInvalidation::All],
+        sdk::StateEventKind::UserCreated(_)
+        | sdk::StateEventKind::UserUpdated(_)
+        | sdk::StateEventKind::UserDeleted { .. } => vec![AdminCacheInvalidation::Users],
+        sdk::StateEventKind::ModerationMuteUpdated { .. }
+        | sdk::StateEventKind::ModerationMuteRemoved { .. } => {
+            vec![AdminCacheInvalidation::Mutes]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Maps a structured Protocol v1 [`sdk::ProtocolError`] into [`core::AppError`], preserving
+/// field-level validation details and distinguishing generic `413` from avatar-size limits.
+pub fn protocol_error_to_app_error(err: &sdk::ProtocolError) -> core::AppError {
+    if matches!(
+        err.code,
+        sdk::ErrorCode::RequestInvalidParameters
+            | sdk::ErrorCode::RequestMalformed
+            | sdk::ErrorCode::AuthInvalidPassword
+            | sdk::ErrorCode::ChannelNotVoice
+    ) {
+        if !err.fields.is_empty() {
+            let detail = err
+                .fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return core::AppError::Validation(detail);
+        }
+        if !err.message.trim().is_empty() {
+            return core::AppError::Validation(err.message.trim().to_owned());
+        }
+    }
+    error_code_to_app_error(&err.code, &err.message)
+}
+
 /// Maps a Protocol v1 [`sdk::ErrorCode`] to a typed `client_core` [`core::AppError`].
 pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> core::AppError {
     match code {
@@ -676,9 +812,8 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
         | sdk::ErrorCode::RequestUnsupportedMediaType
         | sdk::ErrorCode::AuthInvalidPassword
         | sdk::ErrorCode::ChannelNotVoice => core::AppError::InvalidInput,
-        sdk::ErrorCode::RequestPayloadTooLarge | sdk::ErrorCode::UserAvatarTooLarge => {
-            core::AppError::AvatarTooLarge
-        }
+        sdk::ErrorCode::RequestPayloadTooLarge => core::AppError::PayloadTooLarge,
+        sdk::ErrorCode::UserAvatarTooLarge => core::AppError::AvatarTooLarge,
         sdk::ErrorCode::RequestPreconditionRequired | sdk::ErrorCode::RequestPreconditionFailed => {
             core::AppError::PreconditionFailed
         }
@@ -739,7 +874,7 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
 /// Maps an [`sdk::HttpError`] to a typed `client_core` [`core::AppError`].
 pub fn http_error_to_app_error(err: &sdk::HttpError) -> core::AppError {
     match err {
-        sdk::HttpError::Api { error, .. } => error_code_to_app_error(&error.code, &error.message),
+        sdk::HttpError::Api { error, .. } => protocol_error_to_app_error(error),
         sdk::HttpError::AuthRequired => core::AppError::InvalidCredentials,
         sdk::HttpError::AuthExpired(Some(code)) => error_code_to_app_error(code, &err.to_string()),
         sdk::HttpError::AuthExpired(None) => core::AppError::InvalidCredentials,
@@ -878,6 +1013,24 @@ mod tests {
             core::AppError::AvatarTooLarge
         );
         assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::RequestPayloadTooLarge, ""),
+            core::AppError::PayloadTooLarge
+        );
+        let mut fields = BTreeMap::new();
+        fields.insert("password".to_owned(), "must contain a digit".to_owned());
+        let proto_err = sdk::ProtocolError {
+            code: sdk::ErrorCode::RequestInvalidParameters,
+            message: "validation failed".to_owned(),
+            retryable: false,
+            fields,
+            details: serde_json::Value::Null,
+            retry_after: None,
+        };
+        assert_eq!(
+            protocol_error_to_app_error(&proto_err),
+            core::AppError::Validation("password: must contain a digit".to_owned())
+        );
+        assert_eq!(
             error_code_to_app_error(&sdk::ErrorCode::ServerRateLimited, ""),
             core::AppError::RateLimited
         );
@@ -892,6 +1045,17 @@ mod tests {
         let uid = sdk::Snowflake::new(1001).expect("uid");
         let cid = sdk::Snowflake::new(2001).expect("cid");
         let mut raw = zephyrvox_testkit::fixtures::sample_snapshot(uid, cid);
+        raw.state.self_state.scoped_permissions.insert(
+            format!("channel:{cid}"),
+            vec![sdk::Permission::ChannelManage, sdk::Permission::MemberMute],
+        );
+        raw.state.self_state.active_mutes.push(sdk::ActiveMute {
+            id: sdk::Snowflake::new(900).expect("mute id"),
+            scope: sdk::Scope::Channel { id: cid },
+            kind: sdk::MuteKind::Voice,
+            reason: "mic spam".to_owned(),
+            expires_at: Some(4_000_000),
+        });
         raw.state.roles = vec![sdk::Role {
             key: sdk::RoleKey::new("owner").expect("owner key"),
             display_name: "Owner".into(),
@@ -922,5 +1086,11 @@ mod tests {
                 .iter()
                 .any(|r| r.key == "owner" && r.immutable)
         );
+        assert!(projected.has_channel_perm(
+            core::SnowflakeId::new(2001),
+            core::Permission::ChannelManage
+        ));
+        assert_eq!(projected.self_state.active_mutes.len(), 1);
+        assert_eq!(projected.self_state.active_mutes[0].reason, "mic spam");
     }
 }

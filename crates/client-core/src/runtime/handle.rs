@@ -384,17 +384,23 @@ pub trait ClientRuntime: Send + Sync + 'static {
         rank: i64,
     ) -> BoxFuture<'_, Result<Role, AppError>>;
 
-    /// Updates a role's display name and optional rank.
+    /// Updates a role's display name and optional rank (`If-Match` ETag protected).
     fn update_role(
         &self,
         server_id: String,
         key: String,
+        if_match: String,
         display_name: String,
         rank: Option<i64>,
     ) -> BoxFuture<'_, Result<Role, AppError>>;
 
-    /// Deletes an unreferenced custom role.
-    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>>;
+    /// Deletes an unreferenced custom role (`If-Match` ETag protected).
+    fn delete_role(
+        &self,
+        server_id: String,
+        key: String,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
 
     /// Lists visible RBAC role bindings.
     fn list_bindings(&self, server_id: String)

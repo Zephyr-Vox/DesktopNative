@@ -5,7 +5,7 @@ use crate::audio_engine::AudioEngine;
 use crate::avatar_cache::AvatarCache;
 use crate::convert::{
     card_to_sdk, sdk_auth_revoked_reason, sdk_error_to_app_error, sdk_metadata_to_core,
-    sdk_state_to_snapshot, sdk_voice_stats_to_core,
+    sdk_state_to_snapshot, sdk_voice_stats_to_core, state_event_invalidations,
 };
 use crate::credentials::PlatformCredentialStore;
 use crate::persistence::{PersistedRegistry, PersistedServerEntry, SettingsStore, save_registry};
@@ -129,9 +129,18 @@ pub struct ServerSlotState {
     /// Whether the initial snapshot has been inspected for orphaned detached voice authority
     /// left behind by a previous crashed process on this same `device_id`.
     pub cold_start_orphan_checked: bool,
+    /// Estimated `server_unix_ms - local_unix_ms` clock skew calibrated from server timestamps.
+    pub server_clock_offset_ms: i64,
 }
 
 impl ServerSlotState {
+    /// Records a fresh server Unix-millisecond timestamp to calibrate client clock skew.
+    pub fn observe_server_time(&mut self, server_time_ms: i64) {
+        if server_time_ms > 0 {
+            self.server_clock_offset_ms = server_time_ms.saturating_sub(crate::rpc::now_unix_ms());
+        }
+    }
+
     /// Resolves the desired [`PresenceStatus`] to project for this server.
     pub fn effective_status(&self) -> PresenceStatus {
         self.desired_status
@@ -973,7 +982,9 @@ impl RuntimeShared {
             st.initial_syncing = false;
             st.voice_path_validating = false;
             st.last_synced_projection = None;
+            st.desired_status = None;
             st.cold_start_orphan_checked = false;
+            st.server_clock_offset_ms = 0;
 
             let resume = match &outcome {
                 CandidateProbeOutcome::Ok(meta) => {
@@ -1149,8 +1160,21 @@ fn handle_client_event(
             slot.presence_notify.notify_one();
             maybe_clear_orphaned_voice(shared, slot, my_gen);
         }
-        sdk::ClientEvent::State(_) => {
+        sdk::ClientEvent::State(state_ev) => {
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.client_gen == my_gen {
+                    st.observe_server_time(state_ev.server_time);
+                }
+            }
             shared.refresh_slot_snapshot(slot, false);
+            let targets = state_event_invalidations(&state_ev.kind);
+            if !targets.is_empty() {
+                shared.event_tx.send(RuntimeEvent::AdminCacheInvalidated {
+                    server_id: slot.id.clone(),
+                    targets,
+                });
+            }
         }
         sdk::ClientEvent::Voice(voice_ev) => match voice_ev {
             sdk::VoiceEvent::Joined { session, .. }
@@ -1192,6 +1216,7 @@ fn handle_client_event(
         sdk::ClientEvent::VoiceStats(stats) => {
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.observe_server_time(stats.server_time);
                 let rtt_ms = st.client.voice_session().and_then(|s| s.metrics().rtt_ms);
                 st.last_voice_stats = sdk_voice_stats_to_core(&stats, rtt_ms);
             }
@@ -1234,6 +1259,8 @@ fn handle_client_event(
                 st.known_channel_ids.clear();
                 st.last_voice_stats = VoiceStats::default();
                 st.last_synced_projection = None;
+                st.desired_status = None;
+                st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(slot, false);
@@ -1268,12 +1295,16 @@ fn handle_client_event(
                     }
                     sdk::CloseReason::AuthRevoked(reason) => {
                         clear_snapshot = true;
+                        st.desired_status = None;
+                        st.server_clock_offset_ms = 0;
                         Some(ServerConnectionState::Revoked(sdk_auth_revoked_reason(
                             reason,
                         )))
                     }
                     sdk::CloseReason::AuthExpired(_) => {
                         clear_snapshot = true;
+                        st.desired_status = None;
+                        st.server_clock_offset_ms = 0;
                         Some(ServerConnectionState::Unauthenticated)
                     }
                     sdk::CloseReason::ClientDisconnected | sdk::CloseReason::Shutdown => None,
@@ -1329,6 +1360,10 @@ fn handle_client_event(
                 %err,
                 "background SDK error"
             );
+            shared.event_tx.send(RuntimeEvent::BackgroundError {
+                server_id: slot.id.clone(),
+                error: sdk_error_to_app_error(&err),
+            });
         }
     }
 }

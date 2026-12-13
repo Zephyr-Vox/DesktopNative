@@ -339,6 +339,19 @@ impl MockServer {
             .cloned()
             .collect();
 
+        let active_mutes: Vec<ActiveMute> = self
+            .mutes
+            .iter()
+            .filter(|m| m.user_id == actor_id)
+            .map(|m| ActiveMute {
+                id: m.id,
+                scope: m.scope,
+                kind: m.kind,
+                reason: m.reason.clone(),
+                expires_at: m.expires_at,
+            })
+            .collect();
+
         Some(ServerSnapshot {
             server_name: self.profile.display_name.clone(),
             server_version: self.server_version.clone(),
@@ -351,6 +364,8 @@ impl MockServer {
                 avatar: self_detail.avatar.clone(),
                 server_role_keys: self.user_server_roles(actor_id),
                 server_permissions: self.user_server_permissions(actor_id),
+                scoped_permissions: BTreeMap::new(),
+                active_mutes,
                 presence: self_presence,
                 voice_authority: self.voice_authority.clone(),
             },
@@ -1511,6 +1526,7 @@ impl ClientBackend for MockBackend {
         &mut self,
         server_id: &str,
         key: &str,
+        if_match: &str,
         display_name: &str,
         rank: Option<i64>,
     ) -> Result<Role, AppError> {
@@ -1519,6 +1535,7 @@ impl ClientBackend for MockBackend {
             return Err(AppError::InvalidInput);
         }
         let srv = self.server_mut(server_id)?;
+        srv.check_fault_412()?;
         if !srv.actor_has_perm(Permission::RoleManage) {
             return Err(AppError::Forbidden);
         }
@@ -1531,6 +1548,9 @@ impl ClientBackend for MockBackend {
             .iter_mut()
             .find(|r| r.key == key)
             .ok_or(AppError::NotFound)?;
+        if role.etag() != if_match {
+            return Err(AppError::PreconditionFailed);
+        }
         if role.key == "owner" {
             if !is_owner || rank.is_some() {
                 return Err(AppError::ProtectedTarget);
@@ -1551,8 +1571,9 @@ impl ClientBackend for MockBackend {
         Ok(role.clone())
     }
 
-    fn delete_role(&mut self, server_id: &str, key: &str) -> Result<(), AppError> {
+    fn delete_role(&mut self, server_id: &str, key: &str, if_match: &str) -> Result<(), AppError> {
         let srv = self.server_mut(server_id)?;
+        srv.check_fault_412()?;
         if !srv.actor_has_perm(Permission::RoleManage) {
             return Err(AppError::Forbidden);
         }
@@ -1564,6 +1585,9 @@ impl ClientBackend for MockBackend {
             .find(|r| r.key == key)
             .cloned()
             .ok_or(AppError::NotFound)?;
+        if role.etag() != if_match {
+            return Err(AppError::PreconditionFailed);
+        }
         if role.builtin || role.rank >= actor_rank {
             return Err(AppError::ProtectedTarget);
         }

@@ -38,6 +38,8 @@ pub struct ClientSettings {
     pub active_server_id: Option<String>,
     /// Whether the right-hand member directory sidebar is open.
     pub right_sidebar_open: bool,
+    /// Whether UI voice/mute/channel sound cues are enabled.
+    pub ui_sounds_enabled: bool,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
@@ -53,6 +55,7 @@ impl Default for ClientSettings {
             last_close_action: CloseWindowAction::default(),
             active_server_id: None,
             right_sidebar_open: true,
+            ui_sounds_enabled: true,
             audio: LocalAudioSettings::default(),
             user_audio: BTreeMap::new(),
         }

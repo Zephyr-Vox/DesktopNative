@@ -1,8 +1,8 @@
 //! Event, telemetry, and local control message contracts between Runtime and UI Shell.
 
 use crate::model::{
-    AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings,
-    LocalUserAudio, ServerProfile, ServerSnapshot, SnowflakeId, VoiceStats,
+    AppError, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings,
+    LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId, VoiceStats,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -21,6 +21,27 @@ pub struct VoiceTelemetry {
     pub desktop_audio_users: BTreeSet<SnowflakeId>,
     /// Latest `voice.stats` telemetry payload when local voice is active.
     pub stats: Option<VoiceStats>,
+}
+
+/// Targeted administrative cache domain invalidated by a realtime server state event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AdminCacheInvalidation {
+    /// Server member directory (`GET /users`).
+    Users,
+    /// Registration invite list (`GET /admin/invites`).
+    Invites,
+    /// Scoped RBAC role bindings (`GET /rbac/bindings`).
+    Bindings,
+    /// Scoped RBAC permission configuration for a specific scope (or all scopes when `None`).
+    PermissionConfig(Option<ScopeRef>),
+    /// Moderation mutes list (`GET /mutes`).
+    Mutes,
+    /// Private group ACL allowlist for `SnowflakeId`.
+    GroupAccess(SnowflakeId),
+    /// Private channel ACL allowlist for `SnowflakeId`.
+    ChannelAccess(SnowflakeId),
+    /// Broad invalidation (e.g. ownership transfer).
+    All,
 }
 
 /// Reliable, ordered control-plane and platform events pushed from Runtime to the UI Shell.
@@ -69,6 +90,20 @@ pub enum RuntimeEvent {
         /// Revoked channel Snowflake ID.
         channel_id: SnowflakeId,
     },
+    /// Realtime state events invalidated one or more cached administrative resources.
+    AdminCacheInvalidated {
+        /// Local server profile identifier.
+        server_id: String,
+        /// Affected administrative cache domains to revalidate if loaded.
+        targets: Vec<AdminCacheInvalidation>,
+    },
+    /// Background SDK or voice-recovery failure to surface via non-blocking toast notification.
+    BackgroundError {
+        /// Local server profile identifier.
+        server_id: String,
+        /// Mapped domain error.
+        error: AppError,
+    },
     /// Updated mock/debug simulation flags for the active server.
     DebugStateChanged {
         /// Local server profile identifier.
@@ -99,4 +134,6 @@ pub enum LocalAudioCommand {
     },
     /// Stops local desktop audio capture.
     StopDesktopAudio,
+    /// Updates live Push-to-Talk key press state (`true` while held, `false` when released).
+    SetPushToTalkActive(bool),
 }

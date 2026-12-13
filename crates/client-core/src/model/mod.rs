@@ -252,17 +252,18 @@ pub trait ClientBackend: Send {
         rank: i64,
     ) -> Result<Role, AppError>;
 
-    /// Updates an existing role's display name and/or rank.
+    /// Updates an existing role's display name and/or rank with `If-Match` protection.
     fn update_role(
         &mut self,
         server_id: &str,
         key: &str,
+        if_match: &str,
         display_name: &str,
         rank: Option<i64>,
     ) -> Result<Role, AppError>;
 
-    /// Deletes an unreferenced custom role.
-    fn delete_role(&mut self, server_id: &str, key: &str) -> Result<(), AppError>;
+    /// Deletes an unreferenced custom role with `If-Match` protection.
+    fn delete_role(&mut self, server_id: &str, key: &str, if_match: &str) -> Result<(), AppError>;
 
     /// Lists RBAC role bindings visible to the current administrator.
     fn list_bindings(&self, server_id: &str) -> Result<Vec<RoleBinding>, AppError>;

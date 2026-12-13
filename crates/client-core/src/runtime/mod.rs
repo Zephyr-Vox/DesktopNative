@@ -12,5 +12,5 @@ pub use channel::{
     BoxFuture, EventReceiver, EventSender, OneshotReceiver, OneshotSender, WatchReceiver,
     WatchSender, event_channel, oneshot, watch_channel,
 };
-pub use events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
+pub use events::{AdminCacheInvalidation, LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
 pub use handle::{ClientRuntime, DebugRuntime, RuntimeChannels, RuntimeHandle};

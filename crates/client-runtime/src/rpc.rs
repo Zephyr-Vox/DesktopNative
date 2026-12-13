@@ -41,25 +41,29 @@ const MAX_PAGES: usize = 100;
 const AUTH_LIVE_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Returns current Unix timestamp in milliseconds.
-fn now_unix_ms() -> i64 {
+pub(crate) fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 
-/// Converts a positive minute duration into a Unix-millisecond expiration timestamp.
-fn expires_after_minutes(minutes: Option<u64>) -> Option<i64> {
+/// Converts a positive minute duration into a server-clock-calibrated Unix-millisecond timestamp.
+fn expires_after_minutes(minutes: Option<u64>, server_clock_offset_ms: i64) -> Option<i64> {
     minutes.filter(|&m| m > 0).map(|m| {
-        now_unix_ms().saturating_add(i64::try_from(m).unwrap_or(i64::MAX).saturating_mul(60_000))
+        now_unix_ms()
+            .saturating_add(server_clock_offset_ms)
+            .saturating_add(i64::try_from(m).unwrap_or(i64::MAX).saturating_mul(60_000))
     })
 }
 
-/// Converts a positive hour duration into a Unix-millisecond expiration timestamp.
-fn expires_after_hours(hours: Option<u32>) -> Option<i64> {
-    hours
-        .filter(|&h| h > 0)
-        .map(|h| now_unix_ms().saturating_add(i64::from(h).saturating_mul(3_600_000)))
+/// Converts a positive hour duration into a server-clock-calibrated Unix-millisecond timestamp.
+fn expires_after_hours(hours: Option<u32>, server_clock_offset_ms: i64) -> Option<i64> {
+    hours.filter(|&h| h > 0).map(|h| {
+        now_unix_ms()
+            .saturating_add(server_clock_offset_ms)
+            .saturating_add(i64::from(h).saturating_mul(3_600_000))
+    })
 }
 
 /// Collects all pages from a paginated Protocol v1 HTTP endpoint into one contiguous `Vec`.
@@ -124,6 +128,10 @@ async fn connect_after_auth(
     slot: &Arc<ServerSlot>,
     client: &sdk::Client,
 ) -> Result<(), AppError> {
+    if let Ok(Some(tokens)) = client.api().current_token_pair().await {
+        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.observe_server_time(tokens.server_time());
+    }
     shared.set_initial_syncing(slot, true);
     {
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,28 +185,6 @@ async fn connect_after_auth(
             Ok(())
         }
     }
-}
-
-/// Resolves the current strong `Etag` for an RBAC role key from local snapshot or HTTP fallback.
-async fn resolve_role_etag(
-    client: &sdk::Client,
-    role_key: &sdk::RoleKey,
-) -> Result<sdk::Etag, AppError> {
-    if let Some(snap) = client.snapshot()
-        && let Some(role) = snap.roles.get(role_key)
-    {
-        return Ok(role.etag.clone());
-    }
-    let roles = collect_all_pages(|page| {
-        let api = client.api().clone();
-        async move { api.rbac().list_roles(page).await }
-    })
-    .await?;
-    roles
-        .into_iter()
-        .find(|r| &r.key == role_key)
-        .map(|r| r.etag)
-        .ok_or(AppError::NotFound)
 }
 
 /// Resolves the current parent group `Etag` for `channel_id` when `grant_parent == true`.
@@ -331,6 +317,9 @@ impl ClientRuntime for SdkRuntime {
             LocalAudioCommand::StopDesktopAudio => {
                 self.shared.audio.stop_desktop_capture();
             }
+            LocalAudioCommand::SetPushToTalkActive(active) => {
+                self.shared.audio.set_ptt_active(active);
+            }
         }
     }
 
@@ -405,6 +394,7 @@ impl ClientRuntime for SdkRuntime {
                     status_ack_waiters: Vec::new(),
                     last_synced_projection: None,
                     cold_start_orphan_checked: false,
+                    server_clock_offset_ms: 0,
                 }),
                 presence_notify: Notify::new(),
             });
@@ -681,14 +671,24 @@ impl ClientRuntime for SdkRuntime {
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
             shared.detach_voice_session_for(&server_id);
-            let res = client.logout().await;
+            if let Err(err) = client.logout().await {
+                tracing::warn!(
+                    target: "client_runtime::auth",
+                    server_id = %server_id,
+                    %err,
+                    "remote logout request failed; forcing local credential and session teardown"
+                );
+                let _ = shared.platform.secrets.clear_tokens(&server_id);
+            }
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.snapshot = None;
                 st.known_channel_ids.clear();
                 st.last_voice_stats = VoiceStats::default();
                 st.profile.connection = ServerConnectionState::Unauthenticated;
+                st.desired_status = None;
                 st.last_synced_projection = None;
+                st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(&slot, false);
@@ -699,7 +699,7 @@ impl ClientRuntime for SdkRuntime {
             });
             shared.emit_servers_changed();
             shared.emit_telemetry_if_active(&slot);
-            res.map_err(|err| sdk_error_to_app_error(&err))
+            Ok(())
         })
     }
 
@@ -1439,14 +1439,19 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<CreatedInvite, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let clock_offset_ms = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .server_clock_offset_ms;
             let role = if input.role_key.trim().is_empty() {
                 None
             } else {
                 Some(parse_role_key(&input.role_key)?)
             };
             let uses = (input.uses > 0).then(|| i64::from(input.uses));
-            let expires_at = expires_after_hours(input.expires_in_hours);
+            let expires_at = expires_after_hours(input.expires_in_hours, clock_offset_ms);
             let resp = client
                 .api()
                 .admin()
@@ -1513,6 +1518,7 @@ impl ClientRuntime for SdkRuntime {
         &self,
         server_id: String,
         key: String,
+        if_match: String,
         display_name: String,
         rank: Option<i64>,
     ) -> BoxFuture<'_, Result<Role, AppError>> {
@@ -1520,7 +1526,7 @@ impl ClientRuntime for SdkRuntime {
         on_tokio(&self.shared, async move {
             let (_, client) = client_for(&shared, &server_id)?;
             let role_key = parse_role_key(&key)?;
-            let etag = resolve_role_etag(&client, &role_key).await?;
+            let etag = parse_etag(&if_match)?;
             let resp = client
                 .api()
                 .rbac()
@@ -1538,12 +1544,17 @@ impl ClientRuntime for SdkRuntime {
         })
     }
 
-    fn delete_role(&self, server_id: String, key: String) -> BoxFuture<'_, Result<(), AppError>> {
+    fn delete_role(
+        &self,
+        server_id: String,
+        key: String,
+        if_match: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (_, client) = client_for(&shared, &server_id)?;
             let role_key = parse_role_key(&key)?;
-            let etag = resolve_role_etag(&client, &role_key).await?;
+            let etag = parse_etag(&if_match)?;
             client
                 .api()
                 .rbac()
@@ -1752,7 +1763,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Mute, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let clock_offset_ms = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .server_clock_offset_ms;
             let scope = core_scope_to_sdk(input.scope)?;
             let user_id = core_snowflake_to_sdk(input.user_id)?;
             let reason = (!input.reason.trim().is_empty()).then_some(input.reason);
@@ -1763,7 +1779,7 @@ impl ClientRuntime for SdkRuntime {
                     scope,
                     user_id,
                     kind: core_mute_kind_to_sdk(input.kind),
-                    expires_at: expires_after_minutes(input.duration_minutes),
+                    expires_at: expires_after_minutes(input.duration_minutes, clock_offset_ms),
                     reason,
                 })
                 .await
@@ -1782,7 +1798,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Mute, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let clock_offset_ms = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .server_clock_offset_ms;
             let mid = core_snowflake_to_sdk(mute_id)?;
             let etag = parse_etag(&if_match)?;
             let resp = client
@@ -1793,7 +1814,7 @@ impl ClientRuntime for SdkRuntime {
                     &etag,
                     sdk::UpdateMuteRequest {
                         reason: Some(reason),
-                        expires_at: Some(expires_after_minutes(duration_minutes)),
+                        expires_at: Some(expires_after_minutes(duration_minutes, clock_offset_ms)),
                     },
                 )
                 .await
@@ -1835,5 +1856,31 @@ impl ClientRuntime for SdkRuntime {
                 .map_err(|err| http_error_to_app_error(&err))?;
             Ok(admin_metrics_to_server_metrics(&resp.data))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_helpers_apply_server_clock_offset_and_skip_zero() {
+        assert_eq!(expires_after_minutes(None, 5_000), None);
+        assert_eq!(expires_after_minutes(Some(0), 5_000), None);
+        assert_eq!(expires_after_hours(None, -5_000), None);
+        assert_eq!(expires_after_hours(Some(0), -5_000), None);
+
+        let before = now_unix_ms();
+        let positive_skew = 120_000;
+        let mute_exp = expires_after_minutes(Some(10), positive_skew).expect("mute expiry");
+        let after = now_unix_ms();
+        assert!(mute_exp >= before + positive_skew + 600_000);
+        assert!(mute_exp <= after + positive_skew + 600_000);
+
+        let negative_skew = -300_000;
+        let inv_exp = expires_after_hours(Some(2), negative_skew).expect("invite expiry");
+        let after2 = now_unix_ms();
+        assert!(inv_exp >= before + negative_skew + 7_200_000);
+        assert!(inv_exp <= after2 + negative_skew + 7_200_000);
     }
 }

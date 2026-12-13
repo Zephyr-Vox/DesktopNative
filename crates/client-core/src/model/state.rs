@@ -1,8 +1,8 @@
 //! Pure state query and projection helpers derived from [`ServerSnapshot`].
 
 use crate::model::{
-    Channel, ChannelGroup, ChannelMode, Permission, PresenceStatus, Role, ServerSnapshot,
-    SnowflakeId, UserSummary, VoiceMembership,
+    ActiveMute, Channel, ChannelGroup, ChannelMode, Permission, PresenceStatus, Role, ScopeRef,
+    ScopeType, ServerSnapshot, SnowflakeId, UserSummary, VoiceMembership,
 };
 use std::collections::HashMap;
 
@@ -22,6 +22,70 @@ impl ServerSnapshot {
     /// Returns `true` if the current user holds `permission` at server scope.
     pub fn has_server_perm(&self, permission: Permission) -> bool {
         self.is_owner() || self.self_state.server_permissions.contains(&permission)
+    }
+
+    /// Returns `true` if the current user holds `permission` at `scope`, consulting sparse
+    /// `scoped_permissions` overrides before falling back to parent group or server scope.
+    pub fn has_scope_perm(&self, scope: ScopeRef, permission: Permission) -> bool {
+        if self.is_owner() {
+            return true;
+        }
+        match scope.scope_type {
+            ScopeType::Server => self.has_server_perm(permission),
+            ScopeType::Group => {
+                if let Some(perms) = self.self_state.scoped_permissions.get(&scope) {
+                    perms.contains(&Permission::Wildcard) || perms.contains(&permission)
+                } else {
+                    self.has_server_perm(permission)
+                }
+            }
+            ScopeType::Channel => {
+                if let Some(perms) = self.self_state.scoped_permissions.get(&scope) {
+                    return perms.contains(&Permission::Wildcard) || perms.contains(&permission);
+                }
+                if let Some(cid) = scope.id
+                    && let Some(gid) = self.channel_by_id(cid).and_then(|ch| ch.group_id)
+                {
+                    return self.has_scope_perm(ScopeRef::group(gid), permission);
+                }
+                self.has_server_perm(permission)
+            }
+        }
+    }
+
+    /// Returns `true` if the current user holds `permission` on `group_id`.
+    pub fn has_group_perm(&self, group_id: SnowflakeId, permission: Permission) -> bool {
+        self.has_scope_perm(ScopeRef::group(group_id), permission)
+    }
+
+    /// Returns `true` if the current user holds `permission` on `channel_id`.
+    pub fn has_channel_perm(&self, channel_id: SnowflakeId, permission: Permission) -> bool {
+        self.has_scope_perm(ScopeRef::channel(channel_id), permission)
+    }
+
+    /// Returns `true` if the current user holds `permission` at server scope OR in any scoped override.
+    pub fn has_perm_anywhere(&self, permission: Permission) -> bool {
+        self.has_server_perm(permission)
+            || self
+                .self_state
+                .scoped_permissions
+                .values()
+                .any(|perms| perms.contains(&Permission::Wildcard) || perms.contains(&permission))
+    }
+
+    /// Returns all active server-enforced mutes applying to the current user inside `channel_id`
+    /// (covering server-wide, parent-group, and channel-scoped mutes).
+    pub fn active_mutes_for_channel(&self, channel_id: SnowflakeId) -> Vec<&ActiveMute> {
+        let parent_group = self.channel_by_id(channel_id).and_then(|ch| ch.group_id);
+        self.self_state
+            .active_mutes
+            .iter()
+            .filter(|mute| match mute.scope.scope_type {
+                ScopeType::Server => true,
+                ScopeType::Group => parent_group.is_some() && mute.scope.id == parent_group,
+                ScopeType::Channel => mute.scope.id == Some(channel_id),
+            })
+            .collect()
     }
 
     /// Returns the maximum server-scope role rank held by the current user (`-1` if none).
@@ -52,7 +116,7 @@ impl ServerSnapshot {
                 Permission::ServerMetrics,
             ]
             .into_iter()
-            .any(|perm| self.has_server_perm(perm))
+            .any(|perm| self.has_perm_anywhere(perm))
     }
 
     /// Returns `true` if the user can manage groups or channels (including creating temporary rooms).
@@ -66,7 +130,7 @@ impl ServerSnapshot {
             Permission::ChannelInvite,
         ]
         .into_iter()
-        .any(|perm| self.has_server_perm(perm))
+        .any(|perm| self.has_perm_anywhere(perm))
     }
 
     /// Returns visible groups ordered by `(position ASC, id ASC)`.
@@ -269,8 +333,10 @@ impl ServerSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{SelfState, UserPresence, Visibility, VoiceConnectionStage, VoiceStats};
-    use std::collections::BTreeSet;
+    use crate::model::{
+        MuteKind, SelfState, UserPresence, Visibility, VoiceConnectionStage, VoiceStats,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn sample_snapshot() -> ServerSnapshot {
         let g1 = SnowflakeId::new(10);
@@ -292,6 +358,8 @@ mod tests {
                 avatar: None,
                 server_role_keys: vec!["owner".into()],
                 server_permissions: BTreeSet::new(),
+                scoped_permissions: BTreeMap::new(),
+                active_mutes: Vec::new(),
                 presence: UserPresence {
                     status: PresenceStatus::Online,
                     activity: None,
@@ -405,5 +473,65 @@ mod tests {
             .collect();
         assert_eq!(ordered, vec![SnowflakeId::new(1), SnowflakeId::new(2)]);
         assert!(!by_channel.contains_key(&SnowflakeId::new(200)));
+    }
+
+    #[test]
+    fn scoped_permissions_and_active_mutes_resolve_hierarchy() {
+        let mut snap = sample_snapshot();
+        snap.self_state.server_role_keys = vec!["member".into()];
+        snap.self_state.server_permissions.clear();
+        snap.self_state.scoped_permissions.insert(
+            ScopeRef::group(SnowflakeId::new(10)),
+            BTreeSet::from([Permission::ChannelManage, Permission::MemberMute]),
+        );
+        snap.self_state.scoped_permissions.insert(
+            ScopeRef::channel(SnowflakeId::new(200)),
+            BTreeSet::from([Permission::ChannelInvite]),
+        );
+        snap.self_state.active_mutes = vec![
+            ActiveMute {
+                id: SnowflakeId::new(1),
+                scope: ScopeRef::server(),
+                kind: MuteKind::DesktopAudio,
+                reason: "global".into(),
+                expires_at: None,
+            },
+            ActiveMute {
+                id: SnowflakeId::new(2),
+                scope: ScopeRef::group(SnowflakeId::new(10)),
+                kind: MuteKind::Voice,
+                reason: "group".into(),
+                expires_at: Some(9_999_999),
+            },
+            ActiveMute {
+                id: SnowflakeId::new(3),
+                scope: ScopeRef::channel(SnowflakeId::new(200)),
+                kind: MuteKind::Voice,
+                reason: "lounge".into(),
+                expires_at: None,
+            },
+        ];
+
+        assert!(!snap.has_server_perm(Permission::ChannelManage));
+        assert!(snap.has_group_perm(SnowflakeId::new(10), Permission::ChannelManage));
+        // Channel 100 belongs to group 10 and inherits its override.
+        assert!(snap.has_channel_perm(SnowflakeId::new(100), Permission::ChannelManage));
+        assert!(snap.has_channel_perm(SnowflakeId::new(100), Permission::MemberMute));
+        // Channel 200 is ungrouped and has its own explicit override.
+        assert!(!snap.has_channel_perm(SnowflakeId::new(200), Permission::ChannelManage));
+        assert!(snap.has_channel_perm(SnowflakeId::new(200), Permission::ChannelInvite));
+        assert!(snap.can_open_channel_management());
+        assert!(snap.has_any_management_permission());
+
+        let mutes_c100 = snap.active_mutes_for_channel(SnowflakeId::new(100));
+        assert_eq!(
+            mutes_c100.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![SnowflakeId::new(1), SnowflakeId::new(2)]
+        );
+        let mutes_c200 = snap.active_mutes_for_channel(SnowflakeId::new(200));
+        assert_eq!(
+            mutes_c200.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![SnowflakeId::new(1), SnowflakeId::new(3)]
+        );
     }
 }

@@ -755,6 +755,21 @@ pub struct ServerMetrics {
     pub load: LoadMetrics,
 }
 
+/// Active server-enforced moderation mute applying to the authenticated current user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveMute {
+    /// Mute Snowflake ID.
+    pub id: SnowflakeId,
+    /// Enforced scope (`server`, `group`, or `channel`).
+    pub scope: ScopeRef,
+    /// Muted media category (`voice`, `desktop_audio`, or `text`).
+    pub kind: MuteKind,
+    /// Optional moderator reason text.
+    pub reason: String,
+    /// Optional expiration timestamp in Unix milliseconds (`None` means permanent).
+    pub expires_at: Option<i64>,
+}
+
 /// Authenticated current-user slice inside [`ServerSnapshot`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelfState {
@@ -770,6 +785,10 @@ pub struct SelfState {
     pub server_role_keys: Vec<String>,
     /// Effective server-scope permissions held by the current user.
     pub server_permissions: BTreeSet<Permission>,
+    /// Sparse per-scope effective permission overrides (`group:<id>` / `channel:<id>`).
+    pub scoped_permissions: BTreeMap<ScopeRef, BTreeSet<Permission>>,
+    /// Active server-enforced moderation mutes applying to the current user.
+    pub active_mutes: Vec<ActiveMute>,
     /// Current user's own presence (includes `invisible` and `private` activity).
     pub presence: UserPresence,
     /// Active voice authority across all devices for this user, if any.
@@ -1517,6 +1536,9 @@ pub enum AppError {
     /// Client or server input validation failed.
     #[error("invalid input parameters")]
     InvalidInput,
+    /// Server rejected specific request parameters with structured validation detail.
+    #[error("validation error: {0}")]
+    Validation(String),
     /// Missing RBAC permission.
     #[error("permission denied")]
     Forbidden,
@@ -1562,6 +1584,9 @@ pub enum AppError {
     /// Uploaded avatar exceeds server size limits.
     #[error("avatar image exceeds maximum size")]
     AvatarTooLarge,
+    /// Generic HTTP request payload exceeded the server's maximum allowed size (`413`).
+    #[error("request payload exceeds maximum size")]
+    PayloadTooLarge,
     /// Server rate limit triggered (`429`).
     #[error("rate limited; try again shortly")]
     RateLimited,
