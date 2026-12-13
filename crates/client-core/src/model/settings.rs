@@ -1,7 +1,8 @@
 //! Persisted client-local application settings domain model.
 
 use crate::model::{
-    CloseWindowAction, CloseWindowBehavior, LocalAudioSettings, LocalUserAudio, SnowflakeId,
+    CloseWindowAction, CloseWindowBehavior, LocalAudioSettings, LocalUserAudio,
+    MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, SnowflakeId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -76,8 +77,8 @@ impl ClientSettings {
         user_id: SnowflakeId,
         mut audio: LocalUserAudio,
     ) -> LocalUserAudio {
-        audio.mic_volume = audio.mic_volume.clamp(0.0, 200.0);
-        audio.desktop_volume = audio.desktop_volume.clamp(0.0, 200.0);
+        audio.mic_volume = audio.mic_volume.clamp(0.0, MAX_AUDIO_VOLUME_PERCENT);
+        audio.desktop_volume = audio.desktop_volume.clamp(0.0, MAX_AUDIO_VOLUME_PERCENT);
         if audio == LocalUserAudio::default() {
             if let Some(server_map) = self.user_audio.get_mut(server_id) {
                 server_map.remove(&user_id);
@@ -106,9 +107,24 @@ impl ClientSettings {
     pub fn sanitize(&mut self) {
         self.audio.desktop_source = None;
         self.audio.local_desktop_audio_sharing = false;
-        self.audio.input_volume = clamp_finite(self.audio.input_volume, 0.0, 200.0, 100.0);
-        self.audio.output_volume = clamp_finite(self.audio.output_volume, 0.0, 200.0, 100.0);
-        self.audio.desktop_volume = clamp_finite(self.audio.desktop_volume, 0.0, 200.0, 100.0);
+        self.audio.input_volume = clamp_finite(
+            self.audio.input_volume,
+            0.0,
+            MAX_AUDIO_VOLUME_PERCENT,
+            100.0,
+        );
+        self.audio.output_volume = clamp_finite(
+            self.audio.output_volume,
+            0.0,
+            MAX_AUDIO_VOLUME_PERCENT,
+            100.0,
+        );
+        self.audio.desktop_volume = clamp_finite(
+            self.audio.desktop_volume,
+            0.0,
+            MAX_DESKTOP_AUDIO_VOLUME_PERCENT,
+            100.0,
+        );
         self.audio.vad_threshold = clamp_finite(self.audio.vad_threshold, 0.0, 100.0, 42.0);
         if !matches!(self.audio.opus_ptime_ms, 10 | 20 | 40 | 60) {
             self.audio.opus_ptime_ms = 20;
@@ -121,8 +137,9 @@ impl ClientSettings {
         }
         for server_map in self.user_audio.values_mut() {
             server_map.retain(|_, mix| {
-                mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, 200.0, 100.0);
-                mix.desktop_volume = clamp_finite(mix.desktop_volume, 0.0, 200.0, 100.0);
+                mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);
+                mix.desktop_volume =
+                    clamp_finite(mix.desktop_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);
                 *mix != LocalUserAudio::default()
             });
         }
@@ -167,7 +184,8 @@ mod tests {
             LocalUserAudio {
                 mic_volume: 135.0,
                 desktop_volume: 60.0,
-                locally_muted: true,
+                mic_muted: true,
+                desktop_muted: true,
             },
         );
 
@@ -194,7 +212,8 @@ mod tests {
             LocalUserAudio {
                 mic_volume: 135.0,
                 desktop_volume: 60.0,
-                locally_muted: true,
+                mic_muted: true,
+                desktop_muted: true,
             }
         );
     }
@@ -209,7 +228,8 @@ mod tests {
             LocalUserAudio {
                 mic_volume: 50.0,
                 desktop_volume: 100.0,
-                locally_muted: false,
+                mic_muted: false,
+                desktop_muted: false,
             },
         );
         assert!(settings.user_audio.contains_key("srv-1"));
@@ -222,12 +242,45 @@ mod tests {
             "srv-2",
             uid,
             LocalUserAudio {
-                locally_muted: true,
+                mic_muted: true,
                 ..LocalUserAudio::default()
             },
         );
         settings.remove_server("srv-2");
         assert_eq!(settings.active_server_id, None);
         assert!(!settings.user_audio.contains_key("srv-2"));
+    }
+
+    #[test]
+    fn peer_mute_three_way_linkage_stays_consistent() {
+        let mut mix = LocalUserAudio::default();
+        assert!(!mix.is_mic_muted());
+        assert!(!mix.is_desktop_muted());
+        assert!(!mix.is_all_muted());
+
+        // Muting both streams individually activates master muted state.
+        mix.toggle_mic_muted();
+        assert!(mix.is_mic_muted());
+        assert!(!mix.is_all_muted());
+        mix.toggle_desktop_muted();
+        assert!(mix.is_desktop_muted());
+        assert!(mix.is_all_muted());
+
+        // Unmuting one stream clears master muted while keeping the other muted.
+        mix.toggle_mic_muted();
+        assert!(!mix.is_mic_muted());
+        assert!(mix.is_desktop_muted());
+        assert!(!mix.is_all_muted());
+
+        // Master toggle mutes both from partial state, then unmutes both.
+        mix.toggle_all_muted();
+        assert!(mix.is_all_muted());
+        assert!(mix.is_mic_muted());
+        assert!(mix.is_desktop_muted());
+
+        mix.toggle_all_muted();
+        assert!(!mix.is_all_muted());
+        assert!(!mix.is_mic_muted());
+        assert!(!mix.is_desktop_muted());
     }
 }

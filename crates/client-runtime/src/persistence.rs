@@ -403,7 +403,8 @@ mod tests {
             LocalUserAudio {
                 mic_volume: 140.0,
                 desktop_volume: 50.0,
-                locally_muted: false,
+                mic_muted: false,
+                desktop_muted: false,
             },
         );
         store.update(settings.clone());

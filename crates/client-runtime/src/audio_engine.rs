@@ -79,7 +79,8 @@ impl AudioEngine for StubAudioEngine {
             %user_id,
             mic_volume = audio.mic_volume,
             desktop_volume = audio.desktop_volume,
-            locally_muted = audio.locally_muted,
+            mic_muted = audio.mic_muted,
+            desktop_muted = audio.desktop_muted,
             "peer audio mix updated (AudioKit stub)"
         );
     }

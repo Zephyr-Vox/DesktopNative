@@ -54,6 +54,7 @@ fn render_monogram_fallback(
 ) -> gpui_kit::AnyElement {
     div()
         .size_full()
+        .rounded_full()
         .bg(bg)
         .flex()
         .items_center()
@@ -150,6 +151,18 @@ pub fn user_avatar(
     }
 }
 
+/// Visual speaking highlight ring rendered around voice participant avatars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpeakingRing {
+    /// Participant is not currently speaking (transparent ring).
+    #[default]
+    None,
+    /// Participant is actively speaking and audible (green `success` ring).
+    Active,
+    /// Participant is actively speaking while locally muted (red `danger` ring).
+    Muted,
+}
+
 /// Renders an avatar with a speaking highlight ring (for voice slots) or an optional
 /// corner presence dot (for self-profile and member-directory rows).
 pub fn avatar_with_status(
@@ -157,7 +170,7 @@ pub fn avatar_with_status(
     image: Option<ImageSource>,
     size: Size,
     status: Option<PresenceStatus>,
-    speaking: bool,
+    speaking: SpeakingRing,
     cx: &App,
 ) -> impl IntoElement {
     let has_voice_ring = status.is_none();
@@ -166,10 +179,10 @@ pub fn avatar_with_status(
         Size::Size(d) if d <= px(22.) => px(1.),
         _ => px(2.),
     };
-    let ring_color = if speaking {
-        cx.theme().success
-    } else {
-        cx.theme().transparent
+    let ring_color = match speaking {
+        SpeakingRing::Active => cx.theme().success,
+        SpeakingRing::Muted => cx.theme().danger,
+        SpeakingRing::None => cx.theme().transparent,
     };
 
     div()

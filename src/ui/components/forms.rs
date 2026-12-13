@@ -1,11 +1,11 @@
 //! Reusable form rows, searchable selects, segmented visibility pickers, ServerCard previews,
 //! and popover volume slider headers shared across settings overlays, dialogs, and onboarding.
 
-use crate::ui::components::badges::{secondary_tag, success_tag, warning_tag};
+use crate::ui::components::badges::{success_tag, warning_tag};
 use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
 use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _,
+    ActiveTheme as _, Disableable as _, StyledExt as _,
     alert::Alert,
     button::{Toggle, ToggleGroup, ToggleVariants as _},
     h_flex,
@@ -164,11 +164,20 @@ pub fn render_server_card_preview(
                     .border_color(cx.theme().border)
                     .child(
                         h_flex()
+                            .w_full()
                             .justify_between()
                             .items_center()
-                            .child(success_tag(t!("app.onboarding.card_preview_valid")))
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .line_height(px(16.))
+                                    .font_medium()
+                                    .text_color(cx.theme().success)
+                                    .child(t!("app.onboarding.card_preview_valid")),
+                            )
                             .child(if parsed.tls {
-                                secondary_tag(t!("app.server_menu.tls_pinned"))
+                                success_tag(t!("app.server_menu.tls_pinned"))
                             } else {
                                 warning_tag(t!("app.server_menu.plaintext_badge"))
                             }),
@@ -182,8 +191,12 @@ pub fn render_server_card_preview(
                     .when_some(parsed.short_fingerprint(), |box_el, fp| {
                         box_el.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
                                 .text_xs()
                                 .line_height(px(16.))
+                                .font_features(tabular_numerals())
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("SPKI: {fp}")),
                         )
@@ -201,7 +214,7 @@ pub fn render_server_card_preview(
 }
 
 /// Renders a compact `text_xs` header row pairing a truncated label with a right-aligned tabular
-/// volume percentage readout (`0%..200%`), shared across voice flyouts and peer audio popovers.
+/// volume percentage readout, shared across voice flyouts and peer audio popovers.
 pub fn volume_slider_header(
     label: impl Into<SharedString>,
     volume: f32,
@@ -231,5 +244,46 @@ pub fn volume_slider_header(
                 .font_features(tabular_numerals())
                 .text_color(cx.theme().muted_foreground)
                 .child(pct),
+        )
+}
+
+/// Renders a volume slider header with a trailing mute/action button directly alongside the
+/// percentage readout.
+pub fn volume_slider_header_with_action(
+    label: impl Into<SharedString>,
+    volume: f32,
+    muted_label: bool,
+    action: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    let pct = format!("{}%", volume.round() as i32);
+    h_flex()
+        .w_full()
+        .justify_between()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .min_w_0()
+                .line_height(px(16.))
+                .truncate()
+                .text_xs()
+                .when(muted_label, |d| d.text_color(cx.theme().muted_foreground))
+                .child(label.into()),
+        )
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .line_height(px(16.))
+                        .font_features(tabular_numerals())
+                        .text_color(cx.theme().muted_foreground)
+                        .child(pct),
+                )
+                .child(action),
         )
 }

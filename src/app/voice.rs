@@ -4,7 +4,7 @@ use crate::app::{AppStore, PendingOp};
 use crate::audio::SoundCue;
 use client_core::model::{
     AudioDeviceEntry, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
-    SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
+    MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -226,8 +226,8 @@ impl AppStore {
         let server_id = self.active_server_id.clone();
         let mut updated = self.user_audio(user_id);
         f(&mut updated);
-        updated.mic_volume = updated.mic_volume.clamp(0.0, 200.0);
-        updated.desktop_volume = updated.desktop_volume.clamp(0.0, 200.0);
+        updated.mic_volume = updated.mic_volume.clamp(0.0, MAX_AUDIO_VOLUME_PERCENT);
+        updated.desktop_volume = updated.desktop_volume.clamp(0.0, MAX_AUDIO_VOLUME_PERCENT);
 
         if updated == LocalUserAudio::default() {
             if let Some(server_map) = self.user_audio.get_mut(&server_id) {

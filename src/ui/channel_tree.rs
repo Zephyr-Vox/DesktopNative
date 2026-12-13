@@ -6,8 +6,9 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, avatar_with_status, context_menu_button, context_menu_button_loading,
-    format_activity_text, presence_color, presence_label, secondary_tag, status_dot, warning_tag,
+    IconLabel, SpeakingRing, avatar_with_status, compact_role_tag, context_menu_button,
+    context_menu_button_loading, format_activity_text, presence_color, presence_label, status_dot,
+    success_tag, warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
@@ -207,7 +208,7 @@ fn render_server_header(
                         .child(snap.server_name.clone()),
                 )
                 .child(div().flex_shrink_0().child(if profile.card.tls {
-                    secondary_tag(t!("app.server_menu.tls_pinned"))
+                    success_tag(t!("app.server_menu.tls_pinned"))
                 } else {
                     warning_tag(t!("app.server_menu.plaintext_badge"))
                 })),
@@ -468,7 +469,15 @@ fn render_channel_block(
                         let desktop_audio = local_joined
                             && (telemetry.has_desktop_audio(active_sid, uid)
                                 || (is_self && local_audio.local_desktop_audio_sharing));
-                        let locally_muted = store_ref.user_audio(uid).locally_muted;
+                        let mix = store_ref.user_audio(uid);
+                        let speaking_ring = if !speaking {
+                            SpeakingRing::None
+                        } else if !is_self && mix.is_mic_muted() {
+                            SpeakingRing::Muted
+                        } else {
+                            SpeakingRing::Active
+                        };
+                        let desktop_muted = !is_self && mix.is_desktop_muted();
 
                         // Keep the local user's row persistently highlighted with the same
                         // `sidebar_accent` surface used for active channels and row hover.
@@ -509,7 +518,7 @@ fn render_channel_block(
                                 avatar_image,
                                 Size::XSmall,
                                 None,
-                                speaking,
+                                speaking_ring,
                                 cx,
                             ))
                             .child(
@@ -529,13 +538,23 @@ fn render_channel_block(
                             )
                             .when(desktop_audio, |row| {
                                 row.child(
-                                    Icon::new(IconName::Monitor)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().primary),
+                                    Icon::new(if desktop_muted {
+                                        IconName::MonitorOff
+                                    } else {
+                                        IconName::Monitor
+                                    })
+                                    .xsmall()
+                                    .flex_shrink_0()
+                                    .text_color(
+                                        if desktop_muted {
+                                            cx.theme().danger
+                                        } else {
+                                            cx.theme().primary
+                                        },
+                                    ),
                                 )
                             })
-                            .when(!is_self && locally_muted, |row| {
+                            .when(!is_self && mix.is_mic_muted(), |row| {
                                 row.child(
                                     Icon::new(IconName::VolumeX)
                                         .xsmall()
@@ -624,9 +643,9 @@ fn render_self_user_bar(
     cx: &App,
 ) -> impl IntoElement {
     let self_presence = snap.self_state.presence.clone();
-    let self_avatar = store
-        .read(cx)
-        .avatar_source(snap.self_state.avatar.as_deref());
+    let store_ref = store.read(cx);
+    let self_avatar = store_ref.avatar_source(snap.self_state.avatar.as_deref());
+    let self_role = store_ref.user_primary_role(snap, snap.self_state.id);
     let subtitle = self_presence
         .activity
         .as_ref()
@@ -639,14 +658,14 @@ fn render_self_user_bar(
 
     // Constrain the popover trigger wrapper so long activity labels truncate cleanly.
     let trigger_style = {
-        let mut wrapper = div().w_full().min_w_0();
+        let mut wrapper = div().size_full().min_w_0();
         wrapper.style().clone()
     };
 
     h_flex()
         .h(SELF_BAR_HEIGHT)
         .w_full()
-        .px_2()
+        .p(px(5.))
         .items_center()
         .border_t_1()
         .border_color(cx.theme().border)
@@ -657,8 +676,7 @@ fn render_self_user_bar(
                 .trigger(
                     Button::new("self-presence-trigger")
                         .ghost()
-                        .w_full()
-                        .h(px(44.))
+                        .size_full()
                         .px_2()
                         .justify_start()
                         .child(
@@ -672,7 +690,7 @@ fn render_self_user_bar(
                                     self_avatar,
                                     Size::Size(px(32.)),
                                     Some(self_presence.status),
-                                    false,
+                                    SpeakingRing::None,
                                     cx,
                                 ))
                                 .child(
@@ -680,14 +698,30 @@ fn render_self_user_bar(
                                         .flex_1()
                                         .min_w_0()
                                         .child(
-                                            div()
+                                            h_flex()
                                                 .w_full()
-                                                .line_height(px(20.))
-                                                .truncate()
-                                                .text_sm()
-                                                .font_semibold()
-                                                .text_color(cx.theme().sidebar_foreground)
-                                                .child(snap.self_state.nickname.clone()),
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .line_height(px(20.))
+                                                        .truncate()
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .text_color(cx.theme().sidebar_foreground)
+                                                        .child(snap.self_state.nickname.clone()),
+                                                )
+                                                .when_some(self_role, |row, role| {
+                                                    row.child(
+                                                        compact_role_tag(
+                                                            &role.key,
+                                                            role.display_name.clone(),
+                                                        )
+                                                        .flex_shrink_0(),
+                                                    )
+                                                }),
                                         )
                                         .child(if is_private_activity {
                                             IconLabel::new(IconName::EyeOff, subtitle)

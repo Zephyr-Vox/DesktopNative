@@ -327,6 +327,13 @@ impl AppStore {
             }
         }
         store.prefetch_snapshot_avatars(cx);
+        if store
+            .snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.has_server_perm(Permission::UserRead))
+        {
+            store.ensure_users(cx);
+        }
         store
     }
 
@@ -345,6 +352,13 @@ impl AppStore {
                         .unwrap_or_default();
                 }
                 self.prefetch_snapshot_avatars(cx);
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snap| snap.has_server_perm(Permission::UserRead))
+                {
+                    self.ensure_users(cx);
+                }
                 self.sync_tray_voice_state();
                 cx.notify();
             }
@@ -405,6 +419,13 @@ impl AppStore {
                 }
 
                 self.prefetch_snapshot_avatars(cx);
+                if self
+                    .snapshot
+                    .as_ref()
+                    .is_some_and(|snap| snap.has_server_perm(Permission::UserRead))
+                {
+                    self.ensure_users(cx);
+                }
                 self.sync_tray_voice_state();
                 cx.notify();
             }
@@ -913,6 +934,24 @@ impl AppStore {
     pub fn clear_created_invite_reveal(&mut self, cx: &mut Context<Self>) {
         self.created_invite_reveal = None;
         cx.notify();
+    }
+
+    /// Resolves the highest-rank [`Role`] for `user_id` when available from `self_state` or
+    /// cached admin user details.
+    pub fn user_primary_role<'a>(
+        &self,
+        snap: &'a ServerSnapshot,
+        user_id: SnowflakeId,
+    ) -> Option<&'a Role> {
+        let role_keys: &[String] = if user_id == snap.self_state.id {
+            &snap.self_state.server_role_keys
+        } else {
+            &self.cached_user_detail(user_id)?.roles
+        };
+        role_keys
+            .iter()
+            .filter_map(|key| snap.roles.iter().find(|r| r.key == *key))
+            .max_by_key(|role| role.rank)
     }
 
     /// Returns cached detailed member metadata for `user_id` without issuing any runtime read

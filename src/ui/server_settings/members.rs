@@ -206,7 +206,7 @@ impl ServerSettingsView {
                                     .child(user_avatar(
                                         &user.nickname,
                                         avatar_image,
-                                        Size::Size(px(32.)),
+                                        Size::Size(px(40.)),
                                         cx,
                                     ))
                                     .child(

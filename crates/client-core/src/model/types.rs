@@ -1076,6 +1076,12 @@ impl DesktopAudioSourceEntry {
     }
 }
 
+/// Maximum adjustable percentage for microphone, speaker, and per-peer playback volume sliders.
+pub const MAX_AUDIO_VOLUME_PERCENT: f32 = 150.0;
+
+/// Maximum adjustable percentage for the local desktop audio sharing capture slider.
+pub const MAX_DESKTOP_AUDIO_VOLUME_PERCENT: f32 = 100.0;
+
 /// Client-local audio preferences (never sent to the server).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -1087,11 +1093,11 @@ pub struct LocalAudioSettings {
     /// Currently shared desktop audio capture source ID (`None` when not sharing).
     #[serde(skip)]
     pub desktop_source: Option<String>,
-    /// Local microphone capture gain in percent (`0.0..=200.0`).
+    /// Local microphone capture gain in percent (`0.0..=150.0`).
     pub input_volume: f32,
-    /// Local speaker/headphone playback volume in percent (`0.0..=200.0`).
+    /// Local speaker/headphone playback volume in percent (`0.0..=150.0`).
     pub output_volume: f32,
-    /// Local shared desktop audio volume in percent (`0.0..=200.0`).
+    /// Local shared desktop audio volume in percent (`0.0..=100.0`).
     pub desktop_volume: f32,
     /// Active microphone capture mode.
     pub input_mode: LocalInputMode,
@@ -1161,15 +1167,55 @@ impl Default for LocalAudioSettings {
 }
 
 /// Client-local per-user mix controls for voice participants.
+///
+/// Models independent local mutes for voice (`mic_muted`) and shared desktop audio
+/// (`desktop_muted`) alongside a coupled master mute state (`is_all_muted()`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LocalUserAudio {
-    /// Local gain for stream type `1` (`mic`) in percent (`0.0..=200.0`).
+    /// Local gain for stream type `1` (`mic`) in percent (`0.0..=150.0`).
     pub mic_volume: f32,
-    /// Local gain for stream type `2` (`desktop_audio`) in percent (`0.0..=200.0`).
+    /// Local gain for stream type `2` (`desktop_audio`) in percent (`0.0..=150.0`).
     pub desktop_volume: f32,
-    /// Whether this participant is locally muted on this client.
-    pub locally_muted: bool,
+    /// Whether this participant's voice (`mic`) stream is locally muted.
+    pub mic_muted: bool,
+    /// Whether this participant's desktop audio stream is locally muted.
+    pub desktop_muted: bool,
+}
+
+impl LocalUserAudio {
+    /// Returns `true` when this participant's voice stream is locally muted.
+    pub const fn is_mic_muted(self) -> bool {
+        self.mic_muted
+    }
+
+    /// Returns `true` when this participant's desktop audio stream is locally muted.
+    pub const fn is_desktop_muted(self) -> bool {
+        self.desktop_muted
+    }
+
+    /// Returns `true` when both voice and desktop audio streams are locally muted.
+    pub const fn is_all_muted(self) -> bool {
+        self.mic_muted && self.desktop_muted
+    }
+
+    /// Toggles the participant's local voice mute state.
+    pub fn toggle_mic_muted(&mut self) {
+        self.mic_muted = !self.mic_muted;
+    }
+
+    /// Toggles the participant's local desktop audio mute state.
+    pub fn toggle_desktop_muted(&mut self) {
+        self.desktop_muted = !self.desktop_muted;
+    }
+
+    /// Toggles the coupled master mute button: unmutes both streams when both are currently muted,
+    /// otherwise mutes both streams together.
+    pub fn toggle_all_muted(&mut self) {
+        let next = !self.is_all_muted();
+        self.mic_muted = next;
+        self.desktop_muted = next;
+    }
 }
 
 impl Default for LocalUserAudio {
@@ -1177,7 +1223,8 @@ impl Default for LocalUserAudio {
         Self {
             mic_volume: 100.0,
             desktop_volume: 100.0,
-            locally_muted: false,
+            mic_muted: false,
+            desktop_muted: false,
         }
     }
 }

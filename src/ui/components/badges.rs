@@ -3,7 +3,7 @@
 use client_core::model::{AuthRevokedReason, PresenceStatus};
 use gpui_kit::component::{ActiveTheme as _, ColorName, tag::Tag};
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div,
+    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
 use rust_i18n::t;
 
@@ -94,4 +94,18 @@ pub fn accent_tag(label: impl IntoElement) -> Tag {
         .px_2()
         .py_0p5()
         .child(label)
+}
+
+/// Renders a compact inline role badge sized to sit right-aligned on a single-line user row.
+pub fn compact_role_tag(role_key: &str, display_name: impl Into<SharedString>) -> Tag {
+    let base = match role_key {
+        "owner" => Tag::color(ColorName::Amber),
+        "admin" | "moderator" => Tag::color(ColorName::Blue),
+        _ => Tag::secondary(),
+    };
+    base.text_size(px(10.))
+        .line_height(px(14.))
+        .px_1p5()
+        .py(px(1.))
+        .child(display_name.into())
 }

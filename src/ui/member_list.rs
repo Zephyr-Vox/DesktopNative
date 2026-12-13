@@ -1,9 +1,11 @@
 //! Right 232px collapsible member and presence directory.
 
 use crate::app::{AppStore, MemberContextMenu, with_store};
-use crate::ui::components::{IconLabel, avatar_with_status, format_activity_text};
+use crate::ui::components::{
+    IconLabel, SpeakingRing, avatar_with_status, compact_role_tag, format_activity_text,
+};
 use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
-use client_core::model::{ActivityPrivacy, Channel, ServerSnapshot, SnowflakeId, UserSummary};
+use client_core::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
@@ -16,7 +18,6 @@ use gpui_kit::{
     Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
-use std::collections::HashMap;
 
 /// Renders the fixed 232px right member directory sidebar.
 pub fn render_member_directory(
@@ -27,7 +28,6 @@ pub fn render_member_directory(
 ) -> impl IntoElement {
     let query = store.read(cx).member_search_query();
     let (online, offline) = snap.partition_members(query);
-    let voice_by_user = snap.voice_channels_by_user();
 
     v_flex()
         .w(MEMBER_SIDEBAR_WIDTH)
@@ -61,7 +61,6 @@ pub fn render_member_directory(
                 .child(render_member_section(
                     store,
                     snap,
-                    &voice_by_user,
                     format!("{} — {}", t!("app.members.online_section"), online.len()),
                     online,
                     cx,
@@ -70,7 +69,6 @@ pub fn render_member_directory(
                 .child(render_member_section(
                     store,
                     snap,
-                    &voice_by_user,
                     format!("{} — {}", t!("app.members.offline_section"), offline.len()),
                     offline,
                     cx,
@@ -82,11 +80,11 @@ pub fn render_member_directory(
 fn render_member_section(
     store: &Entity<AppStore>,
     snap: &ServerSnapshot,
-    voice_by_user: &HashMap<SnowflakeId, &Channel>,
     heading: String,
     members: Vec<&UserSummary>,
     cx: &App,
 ) -> impl IntoElement {
+    let store_ref = store.read(cx);
     v_flex()
         .gap_1()
         .child(group_label(heading, cx))
@@ -98,7 +96,6 @@ fn render_member_section(
             } else {
                 &user.presence
             };
-            let voice_channel = voice_by_user.get(&uid).copied();
             let is_private_act = presence
                 .activity
                 .as_ref()
@@ -108,14 +105,14 @@ fn render_member_section(
                 .as_ref()
                 .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
+            let primary_role = store_ref.user_primary_role(snap, uid);
             let avatar_name = if is_self {
                 snap.self_state.avatar.as_deref()
             } else {
                 user.avatar.as_deref()
             };
-            let avatar_image = store.read(cx).avatar_source(avatar_name);
+            let avatar_image = store_ref.avatar_source(avatar_name);
             let status = presence.status;
-            let voice_ch_name = voice_channel.map(|ch| ch.name.clone());
 
             h_flex()
                 .id(("dir-member-row", uid.raw() as u64))
@@ -149,7 +146,7 @@ fn render_member_section(
                     avatar_image,
                     Size::Small,
                     Some(status),
-                    false,
+                    SpeakingRing::None,
                     cx,
                 ))
                 .child(
@@ -157,40 +154,45 @@ fn render_member_section(
                         .flex_1()
                         .min_w_0()
                         .child(
-                            div()
-                                .line_height(px(16.))
-                                .truncate()
-                                .text_xs()
-                                .font_medium()
-                                .text_color(cx.theme().sidebar_foreground)
-                                .child(nick),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(cx.theme().sidebar_foreground)
+                                        .child(nick),
+                                )
+                                .when_some(primary_role, |row, role| {
+                                    row.child(
+                                        compact_role_tag(&role.key, role.display_name.clone())
+                                            .flex_shrink_0(),
+                                    )
+                                }),
                         )
-                        .when_some(voice_ch_name.clone(), |col, ch_name| {
-                            col.child(
-                                IconLabel::new(IconName::Volume2, ch_name)
-                                    .xsmall()
-                                    .color(cx.theme().success),
-                            )
-                        })
-                        .when(voice_ch_name.is_none(), |col| {
-                            col.when_some(act_text, |c, text| {
-                                if is_private_act {
-                                    c.child(
-                                        IconLabel::new(IconName::EyeOff, text)
-                                            .xsmall()
-                                            .color(cx.theme().muted_foreground),
-                                    )
-                                } else {
-                                    c.child(
-                                        div()
-                                            .line_height(px(16.))
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(text),
-                                    )
-                                }
-                            })
+                        .when_some(act_text, |col, text| {
+                            if is_private_act {
+                                col.child(
+                                    IconLabel::new(IconName::EyeOff, text)
+                                        .xsmall()
+                                        .color(cx.theme().muted_foreground),
+                                )
+                            } else {
+                                col.child(
+                                    div()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(text),
+                                )
+                            }
                         }),
                 )
         }))

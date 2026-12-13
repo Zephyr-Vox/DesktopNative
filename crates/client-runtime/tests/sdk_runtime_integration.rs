@@ -785,7 +785,8 @@ async fn client_settings_persist_across_runtime_restarts() {
         LocalUserAudio {
             mic_volume: 145.0,
             desktop_volume: 30.0,
-            locally_muted: true,
+            mic_muted: true,
+            desktop_muted: false,
         },
     );
 

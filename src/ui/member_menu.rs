@@ -2,15 +2,17 @@
 
 use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
 use crate::ui::components::{
-    avatar_with_status, context_menu_button, context_menu_button_loading, format_activity_text,
-    presence_label, volume_slider_header,
+    IconLabel, SpeakingRing, avatar_with_status, context_menu_button, context_menu_button_loading,
+    format_activity_text, presence_label, volume_slider_header_with_action,
 };
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
     open_rename_member_dialog,
 };
 use crate::ui::tokens::POPOVER_WIDTH;
-use client_core::model::{Permission, ScopeRef, ServerSnapshot, SnowflakeId};
+use client_core::model::{
+    ActivityPrivacy, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef, ServerSnapshot, SnowflakeId,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
@@ -49,14 +51,14 @@ pub fn render_local_user_audio_controls(
         let mic = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(200.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
                 .step(1.0)
                 .default_value(mix.mic_volume)
         });
         let desktop = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(200.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
                 .step(1.0)
                 .default_value(mix.desktop_volume)
         });
@@ -100,15 +102,82 @@ pub fn render_local_user_audio_controls(
         desktop_slider.update(cx, |s, cx| s.set_value(mix.desktop_volume, window, cx));
     }
 
+    let all_muted = mix.is_all_muted();
+    let mic_muted = mix.is_mic_muted();
+    let desktop_muted = mix.is_desktop_muted();
+
+    let mic_mute_btn = Button::new((id_prefix, user_id.raw() as u64 * 10 + 1))
+        .xsmall()
+        .h(px(20.))
+        .w(px(20.))
+        .p_0()
+        .accessibility_label(if mic_muted {
+            t!("app.voice.local_unmute_user")
+        } else {
+            t!("app.voice.local_mute_user")
+        })
+        .map(|btn| if mic_muted { btn.danger() } else { btn.ghost() })
+        .icon(
+            Icon::new(if mic_muted {
+                IconName::MicOff
+            } else {
+                IconName::Mic
+            })
+            .xsmall(),
+        )
+        .on_click({
+            let store = store.clone();
+            move |_, _, cx| {
+                with_store(&store, cx, |s, cx| {
+                    s.update_user_audio(user_id, |a| a.toggle_mic_muted(), cx);
+                });
+            }
+        });
+
+    let desktop_mute_btn = Button::new((id_prefix, user_id.raw() as u64 * 10 + 2))
+        .xsmall()
+        .h(px(20.))
+        .w(px(20.))
+        .p_0()
+        .accessibility_label(if desktop_muted {
+            t!("app.voice.local_unmute_user")
+        } else {
+            t!("app.voice.local_mute_user")
+        })
+        .map(|btn| {
+            if desktop_muted {
+                btn.danger()
+            } else {
+                btn.ghost()
+            }
+        })
+        .icon(
+            Icon::new(if desktop_muted {
+                IconName::VolumeX
+            } else {
+                IconName::Volume2
+            })
+            .xsmall(),
+        )
+        .on_click({
+            let store = store.clone();
+            move |_, _, cx| {
+                with_store(&store, cx, |s, cx| {
+                    s.update_user_audio(user_id, |a| a.toggle_desktop_muted(), cx);
+                });
+            }
+        });
+
     v_flex()
         .gap_3()
         .child(
             v_flex()
                 .gap_1p5()
-                .child(volume_slider_header(
+                .child(volume_slider_header_with_action(
                     t!("app.voice.local_mic_volume"),
                     mix.mic_volume,
                     true,
+                    mic_mute_btn,
                     cx,
                 ))
                 .child(Slider::new(&mic_slider).horizontal()),
@@ -116,10 +185,11 @@ pub fn render_local_user_audio_controls(
         .child(
             v_flex()
                 .gap_1p5()
-                .child(volume_slider_header(
+                .child(volume_slider_header_with_action(
                     t!("app.voice.local_desktop_volume"),
                     mix.desktop_volume,
                     true,
+                    desktop_mute_btn,
                     cx,
                 ))
                 .child(Slider::new(&desktop_slider).horizontal()),
@@ -129,13 +199,13 @@ pub fn render_local_user_audio_controls(
                 .w_full()
                 .h_8()
                 .px_2p5()
-                .accessibility_label(if mix.locally_muted {
+                .accessibility_label(if all_muted {
                     t!("app.voice.local_unmute_user")
                 } else {
                     t!("app.voice.local_mute_user")
                 })
                 .map(|btn| {
-                    if mix.locally_muted {
+                    if all_muted {
                         btn.danger()
                     } else {
                         btn.outline()
@@ -147,7 +217,7 @@ pub fn render_local_user_audio_controls(
                         .justify_center()
                         .gap_2()
                         .child(
-                            Icon::new(if mix.locally_muted {
+                            Icon::new(if all_muted {
                                 IconName::VolumeX
                             } else {
                                 IconName::Volume2
@@ -155,26 +225,17 @@ pub fn render_local_user_audio_controls(
                             .small()
                             .flex_shrink_0(),
                         )
-                        .child(
-                            div()
-                                .line_height(px(16.))
-                                .text_xs()
-                                .child(if mix.locally_muted {
-                                    t!("app.voice.local_unmute_user")
-                                } else {
-                                    t!("app.voice.local_mute_user")
-                                }),
-                        ),
+                        .child(div().line_height(px(16.)).text_xs().child(if all_muted {
+                            t!("app.voice.local_unmute_user")
+                        } else {
+                            t!("app.voice.local_mute_user")
+                        })),
                 )
                 .on_click({
                     let store = store.clone();
                     move |_, _, cx| {
                         with_store(&store, cx, |s, cx| {
-                            s.update_user_audio(
-                                user_id,
-                                |a| a.locally_muted = !a.locally_muted,
-                                cx,
-                            );
+                            s.update_user_audio(user_id, |a| a.toggle_all_muted(), cx);
                         });
                     }
                 }),
@@ -211,6 +272,10 @@ pub fn render_member_context_menu(
         &snap.self_state.presence
     };
     let status = presence.status;
+    let is_private_act = presence
+        .activity
+        .as_ref()
+        .is_some_and(|a| a.privacy == ActivityPrivacy::Private);
     let act_text = presence
         .activity
         .as_ref()
@@ -228,9 +293,17 @@ pub fn render_member_context_menu(
     let avatar_image = store_ref.avatar_source(avatar_name);
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio().clone();
+    let mix = store_ref.user_audio(uid);
     let speaking = same_local_voice
         && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid)
             || (is_self && !local_audio.is_mic_muted()));
+    let speaking_ring = if !speaking {
+        SpeakingRing::None
+    } else if !is_self && mix.is_mic_muted() {
+        SpeakingRing::Muted
+    } else {
+        SpeakingRing::Active
+    };
     let voice_ch_info = voice_channel.map(|ch| (ch.id, ch.name.clone()));
 
     let show_audio_controls = if menu.show_directory_details {
@@ -332,7 +405,7 @@ pub fn render_member_context_menu(
                                 avatar_image.clone(),
                                 Size::Size(px(36.)),
                                 Some(status),
-                                false,
+                                SpeakingRing::None,
                                 cx,
                             ))
                             .child(
@@ -359,69 +432,81 @@ pub fn render_member_context_menu(
                     } else {
                         h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .child(avatar_with_status(
                                 &nick,
                                 avatar_image,
                                 Size::Small,
                                 None,
-                                speaking,
+                                speaking_ring,
                                 cx,
                             ))
                             .child(
-                                div()
+                                v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .line_height(px(20.))
-                                    .truncate()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child(nick),
+                                    .child(
+                                        div()
+                                            .line_height(px(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(nick),
+                                    )
+                                    .child(
+                                        div()
+                                            .line_height(px(16.))
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(presence_label(status)),
+                                    ),
                             )
                             .into_any_element()
                     })
-                    .when(menu.show_directory_details, |card| {
-                        card.when_some(act_text, |card, text| {
-                            card.child(
-                                div()
-                                    .line_height(px(16.))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(text),
-                            )
+                    .when_some(act_text, |card, text| {
+                        card.child(if is_private_act {
+                            IconLabel::new(IconName::EyeOff, text)
+                                .xsmall()
+                                .color(cx.theme().muted_foreground)
+                                .no_truncate()
+                                .into_any_element()
+                        } else {
+                            div()
+                                .line_height(px(16.))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(text)
+                                .into_any_element()
                         })
-                        .when_some(
-                            voice_ch_info,
-                            |card, (ch_id, ch_name)| {
-                                card.child(
-                                    v_flex()
-                                        .gap_1p5()
-                                        .pt_2p5()
-                                        .border_t_1()
-                                        .border_color(cx.theme().border)
-                                        .child(
-                                            h_flex()
-                                                .justify_between()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .line_height(px(16.))
-                                                        .truncate()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().success)
-                                                        .child(format!(
-                                                            "{}: {ch_name}",
-                                                            t!("app.members.in_voice_channel")
-                                                        )),
-                                                )
-                                                .child(
-                                                    Button::new((
-                                                        "ctx-jump-ch",
-                                                        ch_id.raw() as u64,
-                                                    ))
+                    })
+                    .when(menu.show_directory_details, |card| {
+                        card.when_some(voice_ch_info, |card, (ch_id, ch_name)| {
+                            card.child(
+                                v_flex()
+                                    .gap_1p5()
+                                    .pt_2p5()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .line_height(px(16.))
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().success)
+                                                    .child(format!(
+                                                        "{}: {ch_name}",
+                                                        t!("app.members.in_voice_channel")
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new(("ctx-jump-ch", ch_id.raw() as u64))
                                                     .outline()
                                                     .xsmall()
                                                     .px_2()
@@ -433,11 +518,10 @@ pub fn render_member_context_menu(
                                                             s.select_channel(Some(ch_id), cx);
                                                         });
                                                     }),
-                                                ),
-                                        ),
-                                )
-                            },
-                        )
+                                            ),
+                                    ),
+                            )
+                        })
                     })
                     .when_some(audio_controls, |card, controls| {
                         card.child(

@@ -8,7 +8,9 @@ use crate::ui::components::{
     IconLabel, audio_device_label, desktop_source_icon, desktop_source_label, volume_slider_header,
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
-use client_core::model::{LocalInputMode, VoiceStats};
+use client_core::model::{
+    LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, VoiceStats,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
@@ -48,21 +50,21 @@ fn use_capsule_audio_sliders(
         let input = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(200.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
                 .step(1.0)
                 .default_value(audio.input_volume)
         });
         let output = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(200.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
                 .step(1.0)
                 .default_value(audio.output_volume)
         });
         let desktop = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
-                .max(200.0)
+                .max(MAX_DESKTOP_AUDIO_VOLUME_PERCENT)
                 .step(1.0)
                 .default_value(audio.desktop_volume)
         });

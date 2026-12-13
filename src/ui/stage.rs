@@ -6,8 +6,8 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, accent_tag, avatar_with_status, labeled_button_loading, secondary_tag,
-    signal_status_button,
+    IconLabel, SpeakingRing, accent_tag, avatar_with_status, danger_tag, labeled_button_loading,
+    secondary_tag, signal_status_button,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -336,6 +336,14 @@ fn render_voice_stage(
                     && (telemetry.has_desktop_audio(active_sid, uid)
                         || (is_self && local_audio.local_desktop_audio_sharing));
                 let mix = store_ref.user_audio(uid);
+                let speaking_ring = if !speaking {
+                    SpeakingRing::None
+                } else if !is_self && mix.is_mic_muted() {
+                    SpeakingRing::Muted
+                } else {
+                    SpeakingRing::Active
+                };
+                let desktop_muted = !is_self && mix.is_desktop_muted();
 
                 v_flex()
                     .id(("voice-card", uid.raw() as u64))
@@ -354,10 +362,10 @@ fn render_voice_stage(
                     .rounded_xl()
                     .bg(cx.theme().secondary)
                     .border_2()
-                    .border_color(if speaking {
-                        cx.theme().success
-                    } else {
-                        cx.theme().border
+                    .border_color(match speaking_ring {
+                        SpeakingRing::Active => cx.theme().success,
+                        SpeakingRing::Muted => cx.theme().danger,
+                        SpeakingRing::None => cx.theme().border,
                     })
                     .items_center()
                     .justify_center()
@@ -381,20 +389,24 @@ fn render_voice_stage(
                     // Pin optional desktop-audio tag outside flex flow so every card's
                     // avatar and name stay locked on the exact same horizontal line.
                     .when(desktop, |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .top_3()
-                                .left_3()
-                                .child(accent_tag(t!("app.voice.desktop_audio_badge"))),
-                        )
+                        this.child(div().absolute().top_3().left_3().child(if desktop_muted {
+                            danger_tag(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(Icon::new(IconName::VolumeX).xsmall())
+                                    .child(t!("app.voice.desktop_audio_badge")),
+                            )
+                        } else {
+                            accent_tag(t!("app.voice.desktop_audio_badge"))
+                        }))
                     })
                     .child(avatar_with_status(
                         &nick,
                         avatar_image,
                         Size::Medium,
                         None,
-                        speaking,
+                        speaking_ring,
                         cx,
                     ))
                     .child(
@@ -413,7 +425,7 @@ fn render_voice_stage(
                                     .font_semibold()
                                     .child(nick),
                             )
-                            .when(!is_self && mix.locally_muted, |this| {
+                            .when(!is_self && mix.is_mic_muted(), |this| {
                                 this.child(
                                     Icon::new(IconName::VolumeX)
                                         .xsmall()

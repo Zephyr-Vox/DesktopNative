@@ -12,10 +12,10 @@ pub mod hotkey_input;
 pub mod labels;
 pub mod skeletons;
 
-pub use avatar::{avatar_with_status, server_monogram, user_avatar};
+pub use avatar::{SpeakingRing, avatar_with_status, server_monogram, user_avatar};
 pub use badges::{
-    accent_tag, auth_revoked_message, danger_tag, presence_color, presence_label, secondary_tag,
-    status_dot, success_tag, warning_tag,
+    accent_tag, auth_revoked_message, compact_role_tag, danger_tag, presence_color, presence_label,
+    secondary_tag, status_dot, success_tag, warning_tag,
 };
 pub use buttons::{
     IconLabel, context_menu_button, context_menu_button_loading, icon_label_button, labeled_button,
@@ -24,6 +24,7 @@ pub use buttons::{
 pub use forms::{
     render_server_card_preview, searchable_select, setting_divided_row, setting_field_row,
     setting_select_row, stacked_field, visibility_toggle_group, volume_slider_header,
+    volume_slider_header_with_action,
 };
 pub use games::{localized_game_name, localized_game_name_for_locale};
 pub use hotkey_input::hotkey_setting_field;
