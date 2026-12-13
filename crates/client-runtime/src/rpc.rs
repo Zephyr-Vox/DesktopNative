@@ -3,9 +3,9 @@
 use crate::SdkRuntime;
 use crate::convert::{
     admin_metrics_to_server_metrics, core_channel_mode_to_sdk, core_mute_kind_to_sdk,
-    core_permission_to_sdk, core_presence_to_sdk, core_principal_to_sdk, core_scope_to_sdk,
-    core_snowflake_to_sdk, core_visibility_to_sdk, http_error_to_app_error, parse_etag,
-    parse_role_key, sdk_access_entry_to_core, sdk_channel_to_core, sdk_created_invite_to_core,
+    core_permission_to_sdk, core_principal_to_sdk, core_scope_to_sdk, core_snowflake_to_sdk,
+    core_visibility_to_sdk, http_error_to_app_error, parse_etag, parse_role_key,
+    sdk_access_entry_to_core, sdk_channel_to_core, sdk_created_invite_to_core,
     sdk_error_to_app_error, sdk_group_to_core, sdk_invite_to_core, sdk_mute_to_core,
     sdk_permission_config_to_core, sdk_role_binding_to_core, sdk_role_to_core,
     sdk_user_detail_to_core,
@@ -14,19 +14,19 @@ use crate::persistence::generate_server_id;
 use crate::server_actor::{ProbeOutcome, RuntimeShared, ServerSlot, ServerSlotState};
 use bytes::Bytes;
 use client_core::model::{
-    AccessEntry, AccessPrincipal, AppError, AudioDeviceEntry, AvatarUploadInput, Channel,
-    ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput,
-    CreatedInvite, DesktopAudioSourceEntry, Invite, Mute, MuteKind, Permission,
+    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AvatarUploadInput,
+    Channel, ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput,
+    CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry, Invite, Mute, MuteKind, Permission,
     PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard,
     ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
-    UpdateChannelInput, UpdateGroupInput, UserActivity, UserDetail, VoiceStats,
+    UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::watch;
+use tokio::sync::{Notify, oneshot, watch};
 use zephyrvox_sdk as sdk;
 
 /// Default pagination page size used when collecting full administrative lists.
@@ -256,6 +256,18 @@ impl ClientRuntime for SdkRuntime {
             .unwrap_or_default()
     }
 
+    fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy {
+        self.shared
+            .slot(server_id)
+            .map(|slot| {
+                slot.state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .activity_privacy
+            })
+            .unwrap_or(ActivityPrivacy::Public)
+    }
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -322,7 +334,13 @@ impl ClientRuntime for SdkRuntime {
                     initial_syncing: false,
                     voice_path_validating: false,
                     pump_task: None,
+                    presence_task: None,
+                    activity_privacy: ActivityPrivacy::Public,
+                    desired_status: None,
+                    status_ack_waiters: Vec::new(),
+                    last_synced_projection: None,
                 }),
+                presence_notify: Notify::new(),
             });
 
             // Probe before registering so unreachable URLs surface immediately while TLS pin
@@ -416,13 +434,11 @@ impl ClientRuntime for SdkRuntime {
             let Some(slot) = removed_slot else {
                 return Err(AppError::NotFound);
             };
-            let (client, pump) = {
+            let client = {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                (st.client.clone(), st.pump_task.take())
+                st.abort_tasks();
+                st.client.clone()
             };
-            if let Some(pump) = pump {
-                pump.abort();
-            }
             shared.audio.attach_voice_session(None);
             let _ = client.shutdown().await;
             let _ = shared.platform.secrets.clear_tokens(&server_id);
@@ -578,6 +594,8 @@ impl ClientRuntime for SdkRuntime {
                 st.known_channel_ids.clear();
                 st.last_voice_stats = VoiceStats::default();
                 st.profile.connection = ServerConnectionState::Unauthenticated;
+                st.last_synced_projection = None;
+                st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(&slot, false);
             shared.set_voice_path_validating(&slot, false);
@@ -595,21 +613,51 @@ impl ClientRuntime for SdkRuntime {
     // Self Presence, Voice & Account RPCs
     // -----------------------------------------------------------------------
 
-    fn set_presence(
+    fn set_presence_status(
         &self,
         server_id: String,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
-            let presence = core_presence_to_sdk(status, activity);
-            client
-                .set_presence(presence)
-                .await
-                .map(|_| ())
-                .map_err(|err| sdk_error_to_app_error(&err))
+            if status == PresenceStatus::Offline {
+                return Err(AppError::InvalidInput);
+            }
+            let slot = shared.slot(&server_id)?;
+            let rx = {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st.client.connection_status() != sdk::ConnectionStatus::Live {
+                    return Err(AppError::NotConnected);
+                }
+                st.desired_status = Some(status);
+                let (tx, rx) = oneshot::channel();
+                st.status_ack_waiters.push(tx);
+                rx
+            };
+            // Route through the single per-server reconciler so manual status updates
+            // serialize strictly with background OS FSM pushes.
+            slot.presence_notify.notify_one();
+            rx.await.unwrap_or(Err(AppError::NotConnected))
+        })
+    }
+
+    fn set_activity_privacy(
+        &self,
+        server_id: String,
+        privacy: ActivityPrivacy,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let slot = shared.slot(&server_id)?;
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.activity_privacy = privacy;
+            }
+            shared.persist_registry();
+            // Urgent Bypass: wake the sequential per-server reconciler immediately without waiting
+            // for any global FSM cooldown.
+            slot.presence_notify.notify_one();
+            Ok(())
         })
     }
 

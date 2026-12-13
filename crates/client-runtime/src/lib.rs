@@ -4,16 +4,21 @@
 //! GPUI's UI thread. Exposes the [`client_core::runtime::ClientRuntime`] trait so the GPUI
 //! shell stays 100% decoupled from Tokio, HTTP/WS/UDP transports, and OS platform services.
 
+pub mod activity_fsm;
 pub mod audio_engine;
 pub mod convert;
 mod credentials;
 mod persistence;
+pub mod presence_sync;
 mod rpc;
 mod server_actor;
 
 pub use audio_engine::{AudioEngine, StubAudioEngine};
 
 use crate::persistence::load_registry;
+use crate::presence_sync::{
+    ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
+};
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
 use client_core::model::{ServerConnectionState, VoiceStats};
 use client_core::runtime::{
@@ -23,6 +28,7 @@ use client_platform::{PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
+use tokio::sync::Notify;
 use zephyrvox_sdk::transport::http::HttpTransport;
 use zephyrvox_sdk::transport::realtime::WebSocketConnector;
 
@@ -130,6 +136,8 @@ impl SdkRuntime {
             telemetry_tx,
             registry: RwLock::new(ServerRegistryState::default()),
             persist_lock: StdMutex::new(()),
+            published_activity: RwLock::new(None),
+            activity_cmd_tx: StdMutex::new(None),
         });
 
         // Hydrate persisted servers synchronously so `initial_servers()` has zero cold-start delay,
@@ -181,7 +189,13 @@ impl SdkRuntime {
                         initial_syncing: has_tokens,
                         voice_path_validating: false,
                         pump_task: None,
+                        presence_task: None,
+                        activity_privacy: entry.activity_privacy,
+                        desired_status: None,
+                        status_ack_waiters: Vec::new(),
+                        last_synced_projection: None,
                     }),
+                    presence_notify: Notify::new(),
                 });
                 shared.spawn_server_pump(Arc::clone(&slot), 1, client, events);
                 reg.order.push(entry.id.clone());
@@ -220,17 +234,21 @@ impl Drop for SdkRuntime {
         self.shared.platform.shutdown_runtime_listeners();
         self.shared.audio.shutdown();
 
+        if let Some(cmd_tx) = self
+            .shared
+            .activity_cmd_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = cmd_tx.send(ActivityCoordinatorCmd::Shutdown);
+        }
         let slots = self.shared.all_slots();
         for slot in slots {
-            let pump = slot
-                .state
+            slot.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .pump_task
-                .take();
-            if let Some(pump) = pump {
-                pump.abort();
-            }
+                .abort_tasks();
         }
         {
             let mut reg = self
@@ -277,7 +295,39 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
         }
     }
 
-    // 3. Sleep/wake & network changes -> proactive WS reconnect + UDP voice path migration.
+    // 3. Activity FSM coordinator (OS foreground games + music sessions + sleep/wake coordination).
+    let activity_cmd_tx = {
+        let supported = shared.platform.activity.is_supported();
+        let (signal_tx, signal_rx) = event_channel();
+        let detector_active = if supported {
+            match shared.platform.activity.start(signal_tx) {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::debug!(
+                        target: "client_runtime::platform",
+                        %err,
+                        "activity detector failed to start"
+                    );
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        let rx = if detector_active {
+            signal_rx
+        } else {
+            empty_signal_receiver()
+        };
+        let tx = spawn_activity_coordinator(shared, rx, detector_active);
+        *shared
+            .activity_cmd_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tx.clone());
+        tx
+    };
+
+    // 4. Sleep/wake & network changes -> proactive WS reconnect, UDP migration, and FSM sleep guard.
     {
         let (tx, mut rx) = event_channel();
         match shared.platform.power.start(tx) {
@@ -286,8 +336,26 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                 shared.tokio.spawn(async move {
                     while let Some(event) = rx.recv().await {
                         match event {
-                            PowerNetworkEvent::SystemDidWake
-                            | PowerNetworkEvent::NetworkChanged => {
+                            PowerNetworkEvent::SystemDidWake => {
+                                if let Some(shared) = weak_shared.upgrade() {
+                                    for slot in shared.all_slots() {
+                                        let client = slot
+                                            .state
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .client
+                                            .clone();
+                                        client.reconnect_now();
+                                        if let Some(session) = client.voice_session() {
+                                            session.trigger_migration();
+                                        }
+                                    }
+                                    let _ = activity_cmd_tx.send(ActivityCoordinatorCmd::Power(
+                                        PowerNetworkEvent::SystemDidWake,
+                                    ));
+                                }
+                            }
+                            PowerNetworkEvent::NetworkChanged => {
                                 if let Some(shared) = weak_shared.upgrade() {
                                     for slot in shared.all_slots() {
                                         let client = slot
@@ -308,6 +376,9 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                                     target: "client_runtime::platform",
                                     "system entering sleep"
                                 );
+                                let _ = activity_cmd_tx.send(ActivityCoordinatorCmd::Power(
+                                    PowerNetworkEvent::SystemWillSleep,
+                                ));
                             }
                         }
                     }
@@ -317,29 +388,6 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                 target: "client_runtime::platform",
                 %err,
                 "power/network watcher inactive"
-            ),
-        }
-    }
-
-    // 4. Activity detection hook (ready for platform agent implementation).
-    {
-        let (tx, mut rx) = event_channel();
-        match shared.platform.activity.start(tx) {
-            Ok(()) => {
-                shared.tokio.spawn(async move {
-                    while let Some(detected) = rx.recv().await {
-                        tracing::trace!(
-                            target: "client_runtime::platform",
-                            ?detected,
-                            "detected foreground activity updated"
-                        );
-                    }
-                });
-            }
-            Err(err) => tracing::debug!(
-                target: "client_runtime::platform",
-                %err,
-                "activity detector inactive"
             ),
         }
     }

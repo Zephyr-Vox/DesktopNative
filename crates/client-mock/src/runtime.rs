@@ -352,6 +352,14 @@ impl ClientRuntime for MockRuntime {
         DesktopAudioSourceEntry::default_running_windows()
     }
 
+    fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy {
+        self.inner
+            .backend
+            .lock()
+            .expect("mock backend mutex poisoned")
+            .activity_privacy(server_id)
+    }
+
     fn send_audio_command(&self, _command: LocalAudioCommand) {
         // Stage-1 mock runtime has no physical audio pipeline; AudioKit runtime will apply
         // device routing, DSP toggles, and per-user playback gains here.
@@ -602,11 +610,10 @@ impl ClientRuntime for MockRuntime {
         })
     }
 
-    fn set_presence(
+    fn set_presence_status(
         &self,
         server_id: String,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
     ) -> BoxFuture<'_, Result<(), AppError>> {
         // Presence over WS is low-latency and applied immediately in mock mode.
         let inner = self.inner.clone();
@@ -615,7 +622,24 @@ impl ClientRuntime for MockRuntime {
                 .backend
                 .lock()
                 .expect("mock backend mutex poisoned")
-                .set_presence(&server_id, status, activity)?;
+                .set_presence_status(&server_id, status)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn set_activity_privacy(
+        &self,
+        server_id: String,
+        privacy: ActivityPrivacy,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .set_activity_privacy(&server_id, privacy)?;
             inner.emit_full_state(&server_id);
             Ok(())
         })

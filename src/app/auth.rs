@@ -2,7 +2,7 @@
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp};
 use client_core::model::{
-    ActivityPrivacy, AppError, AvatarUploadInput, PresenceStatus, ServerCard, UserActivity,
+    ActivityPrivacy, AppError, AvatarUploadInput, PresenceStatus, ServerCard,
 };
 use client_core::runtime::LocalAudioCommand;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
@@ -264,11 +264,17 @@ impl AppStore {
         if let Some(privacy) = self.server_activity_privacy.get(&self.active_server_id) {
             return *privacy;
         }
+        let runtime_privacy = self
+            .runtime
+            .initial_activity_privacy(&self.active_server_id);
+        if runtime_privacy != ActivityPrivacy::Public {
+            return runtime_privacy;
+        }
         self.snapshot
             .as_ref()
             .and_then(|snap| snap.self_state.presence.activity.as_ref())
             .map(|act| act.privacy)
-            .unwrap_or(ActivityPrivacy::Public)
+            .unwrap_or(runtime_privacy)
     }
 
     /// Updates activity visibility for the currently active server while preserving the
@@ -277,33 +283,25 @@ impl AppStore {
         let server_id = self.active_server_id.clone();
         self.server_activity_privacy
             .insert(server_id.clone(), privacy);
-        if let Some(snap) = self.snapshot.as_ref() {
-            let status = snap.self_state.presence.status;
-            let activity = snap.self_state.presence.activity.clone().map(|mut act| {
-                act.privacy = privacy;
-                act
-            });
-            let runtime = self.runtime.clone();
-            cx.spawn(async move |_weak, _cx| {
-                let _ = runtime.set_presence(server_id, status, activity).await;
-            })
-            .detach();
-        }
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |_weak, _cx| {
+            let _ = runtime.set_activity_privacy(server_id, privacy).await;
+        })
+        .detach();
         cx.notify();
     }
 
-    /// Updates server-global presence status and optional activity.
-    pub fn set_presence(
+    /// Updates server-global presence availability status.
+    pub fn set_presence_status(
         &mut self,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let server_id = self.active_server_id.clone();
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let res = runtime.set_presence(server_id, status, activity).await;
+            let res = runtime.set_presence_status(server_id, status).await;
             if let Err(err) = res {
                 let _ = weak.update_in(cx, |this, window, cx| {
                     this.handle_error(err, window, cx);

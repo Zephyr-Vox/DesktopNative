@@ -1,22 +1,36 @@
 //! Shared Win32 primitives, RAII handle guards, and reusable hidden message-window host.
 
 use crate::PlatformError;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WIN32_ERROR, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, STILL_ACTIVE,
+    WIN32_ERROR, WPARAM,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, HHOOK, HICON, HMENU, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage,
-    UnhookWindowsHookEx, UnregisterClassW, WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_NCDESTROY,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
+    DispatchMessageW, EnumChildWindows, EnumWindows, GWL_EXSTYLE, GWLP_USERDATA, GetMessageW,
+    GetWindowLongPtrW, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, HHOOK, HICON, HMENU, IsWindowVisible, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetWindowLongPtrW, TranslateMessage, UnhookWindowsHookEx,
+    UnregisterClassW, WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
-use windows::core::PCWSTR;
+use windows::core::{BOOL, PCWSTR, PWSTR};
 
 static NEXT_WINDOW_CLASS_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -376,6 +390,192 @@ unsafe extern "system" fn window_proc<H: WindowMessageHandler>(
         // SAFETY: Fallback to default window processing without unwinding across FFI.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     })
+}
+
+/// Visible top-level desktop window metadata captured via `EnumWindows`.
+#[derive(Debug, Clone)]
+pub(crate) struct VisibleWindowInfo {
+    pub hwnd: HWND,
+    pub pid: u32,
+    pub title: String,
+}
+
+pub(crate) struct OwnedHandle(pub(crate) HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Owned Win32 `HANDLE` from `OpenProcess` / `CreateToolhelp32Snapshot`.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Resolves the full executable image path for `pid` when `PROCESS_QUERY_LIMITED_INFORMATION` is permitted.
+pub(crate) fn query_process_image_path(pid: u32) -> Option<PathBuf> {
+    // SAFETY: Requests limited query rights only (`PROCESS_QUERY_LIMITED_INFORMATION`).
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let _guard = OwnedHandle(handle);
+
+    let mut buf = vec![0_u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` is a writable UTF-16 buffer of `len` elements.
+    unsafe {
+        QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let path_str = String::from_utf16_lossy(&buf[..len as usize]);
+    (!path_str.is_empty()).then(|| PathBuf::from(path_str))
+}
+
+/// Snapshots `pid -> lowercase_exe_filename` for all live processes (works even under anti-cheat).
+pub(crate) fn snapshot_process_names() -> HashMap<u32, String> {
+    let mut map = HashMap::new();
+    // SAFETY: Snapshots current OS process table.
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return map;
+    };
+    let _guard = OwnedHandle(snap);
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `entry.dwSize` initialized properly.
+    if unsafe { Process32FirstW(snap, &mut entry) }.is_err() {
+        return map;
+    }
+    loop {
+        let nul = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..nul]).to_ascii_lowercase();
+        if !name.is_empty() {
+            map.insert(entry.th32ProcessID, name);
+        }
+        // SAFETY: Iterates next snapshot entry.
+        if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
+            break;
+        }
+    }
+    map
+}
+
+/// Reads the UTF-16 window title for `hwnd`.
+pub(crate) fn read_window_title(hwnd: HWND) -> String {
+    // SAFETY: Queries title length of valid `hwnd`.
+    let len = unsafe { GetWindowTextLengthW(hwnd) };
+    if len <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0_u16; (len as usize) + 1];
+    // SAFETY: `buf` holds `len + 1` code units.
+    let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+    if copied <= 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..copied as usize])
+}
+
+/// Resolves the hosted UWP CoreWindow PID + executable path under `ApplicationFrameHost.exe`.
+pub(crate) fn resolve_uwp_child_process(parent: HWND, host_pid: u32) -> Option<(u32, PathBuf)> {
+    struct Probe {
+        host_pid: u32,
+        found: Option<(u32, PathBuf)>,
+    }
+
+    unsafe extern "system" fn enum_child(child: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: Caller guarantees `lparam` points to live `Probe` for synchronous `EnumChildWindows`.
+        let probe = unsafe { &mut *(lparam.0 as *mut Probe) };
+        let mut child_pid = 0_u32;
+        // SAFETY: Valid child window pointer.
+        unsafe { GetWindowThreadProcessId(child, Some(&mut child_pid)) };
+        if child_pid != 0
+            && child_pid != probe.host_pid
+            && let Some(path) = query_process_image_path(child_pid)
+        {
+            probe.found = Some((child_pid, path));
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let mut probe = Probe {
+        host_pid,
+        found: None,
+    };
+    // SAFETY: `probe` stays alive on stack during synchronous `EnumChildWindows`.
+    let _ = unsafe {
+        EnumChildWindows(
+            Some(parent),
+            Some(enum_child),
+            LPARAM((&mut probe as *mut Probe) as isize),
+        )
+    };
+    probe.found
+}
+
+/// Enumerates visible, non-tool top-level windows with non-empty titles.
+pub(crate) fn enumerate_visible_windows() -> Vec<VisibleWindowInfo> {
+    unsafe extern "system" fn enum_top(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: Caller guarantees `lparam` points to live `Vec<VisibleWindowInfo>` during `EnumWindows`.
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<VisibleWindowInfo>) };
+        // SAFETY: `hwnd` is supplied synchronously by `EnumWindows`.
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            return BOOL(1);
+        }
+        // SAFETY: Reads extended window style bitmask.
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+        let title = read_window_title(hwnd);
+        if title.trim().is_empty() {
+            return BOOL(1);
+        }
+        let mut pid = 0_u32;
+        // SAFETY: Queries window owning process.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != 0 {
+            out.push(VisibleWindowInfo { hwnd, pid, title });
+        }
+        BOOL(1)
+    }
+
+    let mut out = Vec::new();
+    // SAFETY: `out` remains pinned on stack for the synchronous duration of `EnumWindows`.
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_top),
+            LPARAM((&mut out as *mut Vec<VisibleWindowInfo>) as isize),
+        )
+    };
+    out
+}
+
+/// Checks whether `pid` is still running, falling back to ToolHelp snapshot when anti-cheat denies access.
+pub(crate) fn is_process_alive(pid: u32) -> bool {
+    // SAFETY: Queries exit status via limited handle when permitted.
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(handle) => {
+            let _guard = OwnedHandle(handle);
+            let mut exit_code = 0_u32;
+            // SAFETY: `handle` is valid for `GetExitCodeProcess`.
+            unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok()
+                && exit_code == STILL_ACTIVE.0 as u32
+        }
+        Err(err) if err.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+            snapshot_process_names().contains_key(&pid)
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]

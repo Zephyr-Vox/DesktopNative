@@ -5,12 +5,12 @@
 //! `RustSDK` + `AudioKit` + `Desktop OS Adapter` runtime).
 
 use crate::model::{
-    AccessEntry, AccessPrincipal, AppError, AudioDeviceEntry, AuthRevokedReason, AvatarUploadInput,
-    Channel, ChannelGroup, CreateChannelInput, CreateGroupInput, CreateInviteInput,
-    CreateMuteInput, CreatedInvite, DebugSimulationState, DesktopAudioSourceEntry, Invite,
-    MockPersona, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus, Role,
-    RoleBinding, ScopeRef, ServerCard, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
-    UpdateChannelInput, UpdateGroupInput, UserActivity, UserDetail,
+    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AuthRevokedReason,
+    AvatarUploadInput, Channel, ChannelGroup, CreateChannelInput, CreateGroupInput,
+    CreateInviteInput, CreateMuteInput, CreatedInvite, DebugSimulationState,
+    DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission, PermissionConfigView,
+    PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics, ServerProfile,
+    ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
 };
 use crate::runtime::channel::{BoxFuture, EventReceiver, WatchReceiver};
 use crate::runtime::events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
@@ -55,6 +55,9 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Returns the initial enumerated running desktop windows for process loopback.
     fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry>;
+
+    /// Returns the persisted or effective activity visibility preference for `server_id`.
+    fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy;
 
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
@@ -127,12 +130,19 @@ pub trait ClientRuntime: Send + Sync + 'static {
     // Self Presence, Voice & Account RPCs
     // -----------------------------------------------------------------------
 
-    /// Updates the current user's server-global presence status and optional activity.
-    fn set_presence(
+    /// Updates the current user's server-global presence availability status and reconciles it on
+    /// the active control connection.
+    fn set_presence_status(
         &self,
         server_id: String,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Updates per-server activity visibility preference and immediately reconciles remote presence.
+    fn set_activity_privacy(
+        &self,
+        server_id: String,
+        privacy: ActivityPrivacy,
     ) -> BoxFuture<'_, Result<(), AppError>>;
 
     /// Joins, moves to, or takes over a voice channel on this client's WS connection.

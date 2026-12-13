@@ -4,7 +4,7 @@
 //! - [`crate::SystemTray`] — `NSStatusBar::systemStatusBar` (`NSStatusItem` + `NSMenu`)
 //! - [`crate::GlobalHotkeyService`] — `CGEventTapCreate` (with Accessibility/Input Monitoring prompt)
 //! - [`crate::DesktopCaptureEnumerator`] — `SCShareableContent` (`ScreenCaptureKit`, macOS 13+)
-//! - [`crate::ActivityDetector`] — `NSWorkspace::runningApplications` / frontmost bundle ID
+//! - [`crate::ActivityDetector`] — `NSWorkspace::runningApplications` games + Now Playing listening monitor
 //! - [`crate::PowerNetworkMonitor`] — `NSWorkspaceDidWakeNotification` + `NWPathMonitor`
 //! - [`crate::DesktopNotificationService`] — `UNUserNotificationCenter`
 //! - [`crate::AutostartManager`] — `SMAppService::mainAppService` (macOS 13+)

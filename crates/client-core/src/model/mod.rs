@@ -66,12 +66,11 @@ pub trait ClientBackend: Send {
     /// Returns the latest synchronized state snapshot for `server_id` when authenticated.
     fn snapshot(&self, server_id: &str) -> Option<ServerSnapshot>;
 
-    /// Updates the current user's server-global presence and optional activity.
-    fn set_presence(
+    /// Updates the current user's server-global availability status.
+    fn set_presence_status(
         &mut self,
         server_id: &str,
         status: PresenceStatus,
-        activity: Option<UserActivity>,
     ) -> Result<(), AppError>;
 
     /// Joins, moves to, or takes over a voice channel on this client's WS connection.
