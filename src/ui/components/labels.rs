@@ -53,6 +53,14 @@ pub fn desktop_quick_source_label(preset: &DesktopQuickSource) -> SharedString {
         "kugou" => t!("app.voice.preset_kugou").into(),
         "kwmusic" => t!("app.voice.preset_kwmusic").into(),
         "spotify" => t!("app.voice.preset_spotify").into(),
+        "applemusic" => t!("app.voice.preset_applemusic").into(),
+        "lx-music-desktop" => t!("app.voice.preset_lx_music").into(),
+        "foobar2000" => t!("app.voice.preset_foobar2000").into(),
+        "bilibili" => t!("app.voice.preset_bilibili").into(),
+        "vlc" => t!("app.voice.preset_vlc").into(),
+        "chrome" => t!("app.voice.preset_chrome").into(),
+        "msedge" => t!("app.voice.preset_msedge").into(),
+        "firefox" => t!("app.voice.preset_firefox").into(),
         _ => stem.to_owned().into(),
     }
 }

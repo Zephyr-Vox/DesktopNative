@@ -7,21 +7,19 @@ use crate::ui::components::{
     hotkey_setting_field, labeled_button, setting_dropdown_button, status_dot,
 };
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, compact_card,
-    header_bar, section_heading, setting_item_row, tabular_numerals,
+    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
+    section_heading, setting_item_row, tabular_numerals,
 };
 use client_core::model::{
-    CloseWindowBehavior, DesktopAudioSourceEntry, DesktopQuickSource, LocalAudioSettings,
-    LocalInputMode, desktop_executable_matches, filter_fallback_desktop_windows,
-    resolve_quick_source_window,
+    CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
+    desktop_executable_matches, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode,
-    button::{Button, ButtonVariants as _},
-    group_box::GroupBoxVariant,
+    ActiveTheme as _, Icon, Sizable as _, Size, ThemeMode,
+    checkbox::Checkbox,
+    group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
     setting::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
         Settings, SettingsState,
@@ -36,17 +34,13 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
-use std::collections::HashSet;
 
 /// Full-screen overlay view for client-local audio, appearance, language, and shortcut preferences.
 pub struct AppSettingsView {
     store: Entity<AppStore>,
     settings_state: Entity<SettingsState>,
     vad_slider: Entity<SliderState>,
-    quick_source_exe_input: Entity<InputState>,
-    quick_source_name_input: Entity<InputState>,
     last_synced_tab: Option<AppSettingsTab>,
-    last_locale: AppLocale,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -54,7 +48,6 @@ impl AppSettingsView {
     /// Creates a new [`AppSettingsView`] backed by `gpui-kit`'s [`Settings`].
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let local_audio = store.read(cx).local_audio().clone();
-        let locale = store.read(cx).locale();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let vad_slider = cx.new(|_| {
             SliderState::new()
@@ -62,14 +55,6 @@ impl AppSettingsView {
                 .max(100.0)
                 .step(1.0)
                 .default_value(local_audio.vad_threshold)
-        });
-        let quick_source_exe_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("app.personal_settings.quick_sources_exe_placeholder").to_string())
-        });
-        let quick_source_name_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(t!("app.personal_settings.quick_sources_name_placeholder").to_string())
         });
         let vad_sub = cx.subscribe(&vad_slider, {
             let store = store.clone();
@@ -82,24 +67,6 @@ impl AppSettingsView {
                 }
             }
         });
-        let exe_enter_sub = cx.subscribe_in(
-            &quick_source_exe_input,
-            window,
-            |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_quick_source(window, cx);
-                }
-            },
-        );
-        let name_enter_sub = cx.subscribe_in(
-            &quick_source_name_input,
-            window,
-            |this, _, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_quick_source(window, cx);
-                }
-            },
-        );
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
         let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
 
@@ -107,53 +74,8 @@ impl AppSettingsView {
             store,
             settings_state,
             vad_slider,
-            quick_source_exe_input,
-            quick_source_name_input,
             last_synced_tab: None,
-            last_locale: locale,
-            _subscriptions: vec![
-                vad_sub,
-                exe_enter_sub,
-                name_enter_sub,
-                settings_sub,
-                store_sub,
-            ],
-        }
-    }
-
-    fn sync_localized_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let locale = self.store.read(cx).locale();
-        if locale == self.last_locale {
-            return;
-        }
-        self.last_locale = locale;
-        self.quick_source_exe_input.update(cx, |input, cx| {
-            input.set_placeholder(
-                t!("app.personal_settings.quick_sources_exe_placeholder").to_string(),
-                window,
-                cx,
-            );
-        });
-        self.quick_source_name_input.update(cx, |input, cx| {
-            input.set_placeholder(
-                t!("app.personal_settings.quick_sources_name_placeholder").to_string(),
-                window,
-                cx,
-            );
-        });
-    }
-
-    fn submit_quick_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let exe = self.quick_source_exe_input.read(cx).value().to_string();
-        let label = self.quick_source_name_input.read(cx).value().to_string();
-        let added = self
-            .store
-            .update(cx, |s, cx| s.add_desktop_quick_source(exe, label, None, cx));
-        if added {
-            self.quick_source_exe_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            self.quick_source_name_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            _subscriptions: vec![vad_sub, settings_sub, store_sub],
         }
     }
 
@@ -447,31 +369,15 @@ impl AppSettingsView {
                         let desc: SharedString =
                             t!("app.personal_settings.quick_sources_desc").into();
                         let store_render = store.clone();
-                        let view_entity = cx.entity().clone();
-                        let exe_input = self.quick_source_exe_input.clone();
-                        let name_input = self.quick_source_name_input.clone();
 
                         SettingItem::render({
                             let title = title.clone();
                             let desc = desc.clone();
                             move |_, _, cx| {
                                 let state = store_render.read(cx);
-                                let presets = state.local_audio().desktop_quick_sources.clone();
-                                let running_windows = state.running_audio_windows().to_vec();
-
-                                let mut seen_fallback_exe = HashSet::new();
-                                let quick_pick_running: Vec<DesktopAudioSourceEntry> =
-                                    filter_fallback_desktop_windows(&running_windows, &presets)
-                                        .into_iter()
-                                        .filter(|win| {
-                                            !win.process_name.is_empty()
-                                                && seen_fallback_exe
-                                                    .insert(win.process_name.clone())
-                                        })
-                                        .cloned()
-                                        .collect();
-
-                                let total_presets = presets.len();
+                                let enabled_presets = &state.local_audio().desktop_quick_sources;
+                                let running_windows = state.running_audio_windows();
+                                let catalog = DesktopQuickSource::catalog_presets();
 
                                 v_flex()
                                     .w_full()
@@ -494,264 +400,125 @@ impl AppSettingsView {
                                             ),
                                     )
                                     .child(
-                                        compact_card(cx)
-                                            .when(presets.is_empty(), |card| {
-                                                card.child(
-                                                    div()
-                                                        .py_2()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(t!(
-                                                            "app.personal_settings.quick_sources_empty"
-                                                        )),
-                                                )
-                                            })
-                                            .children(presets.into_iter().enumerate().map(
-                                                |(idx, preset)| {
-                                                    let is_running = resolve_quick_source_window(
-                                                        &preset,
-                                                        &running_windows,
-                                                        None,
-                                                    )
-                                                    .is_some();
-                                                    let label = desktop_quick_source_label(&preset);
-                                                    let exe = preset.executable;
-                                                    let icon = desktop_source_icon(preset.kind);
-                                                    let store_up = store_render.clone();
-                                                    let store_down = store_render.clone();
-                                                    let store_del = store_render.clone();
-                                                    let exe_up = exe.clone();
-                                                    let exe_down = exe.clone();
-                                                    let exe_del = exe.clone();
-
-                                                    h_flex()
-                                                        .id(("quick-src-cfg-row", idx))
-                                                        .w_full()
-                                                        .h_8()
-                                                        .px_2()
-                                                        .gap_2()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .rounded_md()
-                                                        .bg(cx.theme().background)
-                                                        .border_1()
-                                                        .border_color(cx.theme().border)
-                                                        .child(
-                                                            h_flex()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(
-                                                                    Icon::new(icon)
-                                                                        .small()
-                                                                        .flex_shrink_0()
-                                                                        .text_color(
-                                                                            cx.theme()
-                                                                                .muted_foreground,
-                                                                        ),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .truncate()
-                                                                        .text_xs()
-                                                                        .font_medium()
-                                                                        .child(label),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .truncate()
-                                                                        .text_xs()
-                                                                        .text_color(
-                                                                            cx.theme()
-                                                                                .muted_foreground,
-                                                                        )
-                                                                        .child(format!("({exe})")),
-                                                                )
-                                                                .when(is_running, |row| {
-                                                                    row.child(
-                                                                        h_flex()
-                                                                            .flex_shrink_0()
-                                                                            .items_center()
-                                                                            .gap_1()
-                                                                            .child(status_dot(
-                                                                                cx.theme().success,
-                                                                                px(6.),
-                                                                            ))
-                                                                            .child(
-                                                                                div()
-                                                                                    .text_xs()
-                                                                                    .text_color(
-                                                                                        cx.theme()
-                                                                                            .success,
-                                                                                    )
-                                                                                    .child(t!(
-                                                                                        "app.personal_settings.quick_sources_running_badge"
-                                                                                    )),
-                                                                            ),
+                                        GroupBox::new()
+                                            .id("quick-sources-list-box")
+                                            .outline()
+                                            .child(
+                                                v_flex().w_full().children(
+                                                    catalog.into_iter().enumerate().map(
+                                                        |(idx, preset)| {
+                                                            let checked = enabled_presets
+                                                                .iter()
+                                                                .any(|item| {
+                                                                    desktop_executable_matches(
+                                                                        &item.executable,
+                                                                        &preset.executable,
                                                                     )
-                                                                }),
-                                                        )
-                                                        .child(
+                                                                });
+                                                            let is_running =
+                                                                resolve_quick_source_window(
+                                                                    &preset,
+                                                                    running_windows,
+                                                                    None,
+                                                                )
+                                                                .is_some();
+                                                            let label =
+                                                                desktop_quick_source_label(&preset);
+                                                            let icon =
+                                                                desktop_source_icon(preset.kind);
+                                                            let store_toggle = store_render.clone();
+                                                            let preset_toggle = preset.clone();
+
                                                             h_flex()
-                                                                .flex_shrink_0()
+                                                                .id(("quick-src-cfg-row", idx))
+                                                                .w_full()
+                                                                .gap_2()
                                                                 .items_center()
-                                                                .gap_1()
-                                                                .child(
-                                                                    Button::new(("quick-src-up", idx))
-                                                                        .ghost()
-                                                                        .xsmall()
-                                                                        .disabled(idx == 0)
-                                                                        .icon(Icon::new(
-                                                                            IconName::ChevronUp,
-                                                                        ))
-                                                                        .on_click(move |_, _, cx| {
-                                                                            let exe_up = exe_up.clone();
-                                                                            with_store(
-                                                                                &store_up,
-                                                                                cx,
-                                                                                |s, cx| {
-                                                                                    s.move_desktop_quick_source(
-                                                                                        &exe_up,
-                                                                                        -1,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    Button::new(("quick-src-down", idx))
-                                                                        .ghost()
-                                                                        .xsmall()
-                                                                        .disabled(
-                                                                            idx + 1 >= total_presets,
+                                                                .justify_between()
+                                                                .when(idx > 0, |row| {
+                                                                    row.mt_2()
+                                                                        .pt_2()
+                                                                        .border_t_1()
+                                                                        .border_color(
+                                                                            cx.theme().border,
                                                                         )
-                                                                        .icon(Icon::new(
-                                                                            IconName::ChevronDown,
-                                                                        ))
-                                                                        .on_click(move |_, _, cx| {
-                                                                            let exe_down =
-                                                                                exe_down.clone();
-                                                                            with_store(
-                                                                                &store_down,
-                                                                                cx,
-                                                                                |s, cx| {
-                                                                                    s.move_desktop_quick_source(
-                                                                                        &exe_down,
-                                                                                        1,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
+                                                                })
+                                                                .child(
+                                                                    h_flex()
+                                                                        .flex_1()
+                                                                        .min_w_0()
+                                                                        .items_center()
+                                                                        .gap_2()
+                                                                        .child(
+                                                                            Icon::new(icon)
+                                                                                .small()
+                                                                                .flex_shrink_0()
+                                                                                .text_color(
+                                                                                    cx.theme()
+                                                                                        .muted_foreground,
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            div()
+                                                                                .truncate()
+                                                                                .text_sm()
+                                                                                .child(label),
+                                                                        )
+                                                                        .when(is_running, |row| {
+                                                                            row.child(
+                                                                                h_flex()
+                                                                                    .flex_shrink_0()
+                                                                                    .items_center()
+                                                                                    .gap_1()
+                                                                                    .child(status_dot(
+                                                                                        cx.theme().success,
+                                                                                        px(6.),
+                                                                                    ))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .text_xs()
+                                                                                            .text_color(
+                                                                                                cx.theme().success,
+                                                                                            )
+                                                                                            .child(t!(
+                                                                                                "app.personal_settings.quick_sources_running_badge"
+                                                                                            )),
+                                                                                    ),
+                                                                            )
                                                                         }),
                                                                 )
                                                                 .child(
-                                                                    Button::new(("quick-src-del", idx))
-                                                                        .ghost()
-                                                                        .xsmall()
-                                                                        .icon(Icon::new(
-                                                                            IconName::Trash,
+                                                                    div().flex_shrink_0().child(
+                                                                        Checkbox::new((
+                                                                            "quick-src-check",
+                                                                            idx,
                                                                         ))
-                                                                        .on_click(move |_, _, cx| {
-                                                                            let exe_del =
-                                                                                exe_del.clone();
-                                                                            with_store(
-                                                                                &store_del,
-                                                                                cx,
-                                                                                |s, cx| {
-                                                                                    s.remove_desktop_quick_source(
-                                                                                        &exe_del,
-                                                                                        cx,
-                                                                                    );
-                                                                                },
-                                                                            );
-                                                                        }),
-                                                                ),
-                                                        )
-                                                },
-                                            )),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(Input::new(&exe_input).small().w_48())
-                                            .child(
-                                                Input::new(&name_input).small().flex_1().min_w_0(),
-                                            )
-                                            .child(
-                                                labeled_button(
-                                                    "quick-src-add-btn",
-                                                    IconName::Plus,
-                                                    t!("app.personal_settings.quick_sources_add"),
-                                                    Size::Small,
-                                                )
-                                                .primary()
-                                                .on_click({
-                                                    let view = view_entity.clone();
-                                                    move |_, window, cx| {
-                                                        view.update(cx, |this, cx| {
-                                                            this.submit_quick_source(window, cx);
-                                                        });
-                                                    }
-                                                }),
-                                            ),
-                                    )
-                                    .when(!quick_pick_running.is_empty(), |col| {
-                                        col.child(
-                                            v_flex()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child(t!(
-                                                            "app.personal_settings.quick_sources_running_pick"
-                                                        )),
-                                                )
-                                                .child(
-                                                    h_flex().flex_wrap().gap_1p5().children(
-                                                        quick_pick_running.into_iter().enumerate().map(
-                                                            |(idx, win)| {
-                                                                let suggested_label =
-                                                                    suggested_quick_source_label(
-                                                                        &win,
-                                                                    );
-                                                                let exe = win.process_name;
-                                                                let store_pick =
-                                                                    store_render.clone();
-                                                                labeled_button(
-                                                                    ("quick-src-pick", idx),
-                                                                    IconName::Plus,
-                                                                    format!(
-                                                                        "{suggested_label} ({exe})"
-                                                                    ),
-                                                                    Size::XSmall,
-                                                                )
-                                                                .outline()
-                                                                .on_click(move |_, _, cx| {
-                                                                        let exe = exe.clone();
-                                                                        let lbl =
-                                                                            suggested_label.clone();
-                                                                        with_store(
-                                                                            &store_pick,
-                                                                            cx,
-                                                                            |s, cx| {
-                                                                                s.add_desktop_quick_source(
-                                                                                    exe, lbl, None,
+                                                                        .checked(checked)
+                                                                        .on_change(
+                                                                            move |val, _, cx| {
+                                                                                let preset_toggle =
+                                                                                    preset_toggle
+                                                                                        .clone();
+                                                                                with_store(
+                                                                                    &store_toggle,
                                                                                     cx,
+                                                                                    |s, cx| {
+                                                                                        s.set_desktop_quick_source_enabled(
+                                                                                            preset_toggle,
+                                                                                            *val,
+                                                                                            cx,
+                                                                                        );
+                                                                                    },
                                                                                 );
                                                                             },
-                                                                        );
-                                                                    })
-                                                            },
-                                                        ),
+                                                                        ),
+                                                                    ),
+                                                                )
+                                                        },
                                                     ),
                                                 ),
-                                        )
-                                    })
+                                            ),
+                                    )
                             }
                         })
                         .on_reset(
@@ -1155,8 +922,7 @@ impl AppSettingsView {
 }
 
 impl Render for AppSettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_localized_placeholders(window, cx);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let requested_tab = match self.store.read(cx).active_overlay() {
             ActiveOverlay::AppSettings(tab) => tab,
             _ => AppSettingsTab::Audio,
@@ -1239,25 +1005,4 @@ fn hotkey_setting_item(
     SettingItem::new(title, field)
         .layout(Axis::Horizontal)
         .id(item_id)
-}
-
-fn suggested_quick_source_label(win: &DesktopAudioSourceEntry) -> String {
-    let stem = win
-        .process_name
-        .strip_suffix(".exe")
-        .unwrap_or(&win.process_name)
-        .trim();
-    match stem {
-        "chrome" => return "Google Chrome".to_string(),
-        "msedge" => return "Microsoft Edge".to_string(),
-        "firefox" => return "Firefox".to_string(),
-        "brave" => return "Brave".to_string(),
-        _ => {}
-    }
-    let raw = win.raw_name.trim();
-    if raw.is_empty() {
-        stem.to_string()
-    } else {
-        raw.to_string()
-    }
 }

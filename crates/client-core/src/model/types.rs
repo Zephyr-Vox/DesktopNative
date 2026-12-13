@@ -1104,23 +1104,51 @@ const fn default_quick_source_kind() -> DesktopAudioSourceKind {
     DesktopAudioSourceKind::ApplicationWindow
 }
 
+const DESKTOP_QUICK_SOURCE_CATALOG: &[(&str, DesktopAudioSourceKind, bool)] = &[
+    ("cloudmusic.exe", DesktopAudioSourceKind::MusicPlayer, true),
+    ("qqmusic.exe", DesktopAudioSourceKind::MusicPlayer, true),
+    ("kugou.exe", DesktopAudioSourceKind::MusicPlayer, true),
+    ("kwmusic.exe", DesktopAudioSourceKind::MusicPlayer, true),
+    ("spotify.exe", DesktopAudioSourceKind::MusicPlayer, true),
+    ("applemusic.exe", DesktopAudioSourceKind::MusicPlayer, false),
+    (
+        "lx-music-desktop.exe",
+        DesktopAudioSourceKind::MusicPlayer,
+        false,
+    ),
+    ("foobar2000.exe", DesktopAudioSourceKind::MusicPlayer, false),
+    (
+        "bilibili.exe",
+        DesktopAudioSourceKind::ApplicationWindow,
+        false,
+    ),
+    ("vlc.exe", DesktopAudioSourceKind::ApplicationWindow, false),
+    ("chrome.exe", DesktopAudioSourceKind::Browser, false),
+    ("msedge.exe", DesktopAudioSourceKind::Browser, false),
+    ("firefox.exe", DesktopAudioSourceKind::Browser, false),
+];
+
 impl DesktopQuickSource {
+    /// Returns the curated catalog of common software available for the primary desktop audio menu.
+    pub fn catalog_presets() -> Vec<Self> {
+        Self::presets_where(|_| true)
+    }
+
     /// Returns the default common software quick-pick list pinned to the primary menu.
     pub fn default_presets() -> Vec<Self> {
-        [
-            ("cloudmusic.exe", DesktopAudioSourceKind::MusicPlayer),
-            ("qqmusic.exe", DesktopAudioSourceKind::MusicPlayer),
-            ("kugou.exe", DesktopAudioSourceKind::MusicPlayer),
-            ("kwmusic.exe", DesktopAudioSourceKind::MusicPlayer),
-            ("spotify.exe", DesktopAudioSourceKind::MusicPlayer),
-        ]
-        .into_iter()
-        .map(|(exe, kind)| Self {
-            executable: exe.to_string(),
-            label: String::new(),
-            kind,
-        })
-        .collect()
+        Self::presets_where(|default_enabled| default_enabled)
+    }
+
+    fn presets_where(predicate: impl Fn(bool) -> bool) -> Vec<Self> {
+        DESKTOP_QUICK_SOURCE_CATALOG
+            .iter()
+            .filter(|&&(_, _, default_enabled)| predicate(default_enabled))
+            .map(|&(exe, kind, _)| Self {
+                executable: exe.to_string(),
+                label: String::new(),
+                kind,
+            })
+            .collect()
     }
 }
 
@@ -1148,24 +1176,6 @@ pub fn normalize_quick_source_executable(raw: &str) -> String {
     lower
 }
 
-/// Infers the semantic source icon category for a process executable name.
-pub fn infer_desktop_source_kind(executable: &str) -> DesktopAudioSourceKind {
-    let exe = normalize_quick_source_executable(executable);
-    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
-    match stem {
-        "chrome" | "msedge" | "firefox" | "brave" | "opera" | "vivaldi" | "arc" | "waterfox"
-        | "librewolf" | "floorp" | "360se" | "360chrome" | "qqbrowser" | "sogouexplorer" => {
-            DesktopAudioSourceKind::Browser
-        }
-        "cloudmusic" | "qqmusic" | "kugou" | "kwmusic" | "sodamusic" | "lx-music-desktop"
-        | "yesplaymusic" | "hyplayer" | "listen1" | "musicfox" | "spotify" | "applemusic"
-        | "itunes" | "foobar2000" | "musicbee" | "aimp" | "vlc" | "mpv" | "potplayermini64"
-        | "potplayermini" | "tidal" | "qobuz" | "deezer" | "amazonmusic" | "winamp"
-        | "bilibili" => DesktopAudioSourceKind::MusicPlayer,
-        _ => DesktopAudioSourceKind::ApplicationWindow,
-    }
-}
-
 /// Normalizes, trims labels, and deduplicates persisted [`DesktopQuickSource`] entries in place.
 pub fn sanitize_desktop_quick_sources(sources: &mut Vec<DesktopQuickSource>) {
     let mut seen = std::collections::HashSet::new();
@@ -1181,7 +1191,6 @@ pub fn sanitize_desktop_quick_sources(sources: &mut Vec<DesktopQuickSource>) {
     }
     *sources = normalized;
 }
-
 /// Returns `true` when `process_name` matches a configured quick-source `executable`.
 pub fn desktop_executable_matches(process_name: &str, executable: &str) -> bool {
     let proc_norm = process_name.trim().to_ascii_lowercase();
@@ -1755,9 +1764,16 @@ mod tests {
             normalize_quick_source_executable("  \"C:\\Apps\\OBS\\obs64.exe\" "),
             "obs64.exe"
         );
-        assert_eq!(
-            infer_desktop_source_kind("chrome.exe"),
-            DesktopAudioSourceKind::Browser
+
+        let catalog = DesktopQuickSource::catalog_presets();
+        assert!(catalog.len() > presets.len());
+        let catalog_exes: Vec<&str> = catalog.iter().map(|p| p.executable.as_str()).collect();
+        let default_exes: Vec<&str> = presets.iter().map(|p| p.executable.as_str()).collect();
+        assert_eq!(&catalog_exes[..default_exes.len()], default_exes.as_slice());
+        assert!(
+            catalog
+                .iter()
+                .any(|p| p.executable == "chrome.exe" && p.kind == DesktopAudioSourceKind::Browser)
         );
     }
 
