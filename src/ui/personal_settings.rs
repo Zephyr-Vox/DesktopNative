@@ -12,7 +12,7 @@ use crate::ui::tokens::{
 };
 use client_core::model::{
     CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
-    desktop_executable_matches, resolve_quick_source_window,
+    MAX_AUDIO_VOLUME_PERCENT, desktop_executable_matches, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -39,6 +39,8 @@ use rust_i18n::t;
 pub struct AppSettingsView {
     store: Entity<AppStore>,
     settings_state: Entity<SettingsState>,
+    input_vol_slider: Entity<SliderState>,
+    output_vol_slider: Entity<SliderState>,
     vad_slider: Entity<SliderState>,
     last_synced_tab: Option<AppSettingsTab>,
     _subscriptions: Vec<Subscription>,
@@ -49,12 +51,48 @@ impl AppSettingsView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let local_audio = store.read(cx).local_audio().clone();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
+        let input_vol_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
+                .step(1.0)
+                .default_value(local_audio.input_volume)
+        });
+        let output_vol_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(MAX_AUDIO_VOLUME_PERCENT)
+                .step(1.0)
+                .default_value(local_audio.output_volume)
+        });
         let vad_slider = cx.new(|_| {
             SliderState::new()
                 .min(0.0)
                 .max(100.0)
                 .step(1.0)
                 .default_value(local_audio.vad_threshold)
+        });
+        let input_vol_sub = cx.subscribe(&input_vol_slider, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_local_audio(|audio| audio.input_volume = volume, cx);
+                    });
+                }
+            }
+        });
+        let output_vol_sub = cx.subscribe(&output_vol_slider, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let volume = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_local_audio(|audio| audio.output_volume = volume, cx);
+                    });
+                }
+            }
         });
         let vad_sub = cx.subscribe(&vad_slider, {
             let store = store.clone();
@@ -68,14 +106,30 @@ impl AppSettingsView {
             }
         });
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
-        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            if !matches!(
+                store.read(cx).active_overlay(),
+                ActiveOverlay::AppSettings(_)
+            ) {
+                this.last_synced_tab = None;
+            }
+            cx.notify();
+        });
 
         Self {
             store,
             settings_state,
+            input_vol_slider,
+            output_vol_slider,
             vad_slider,
             last_synced_tab: None,
-            _subscriptions: vec![vad_sub, settings_sub, store_sub],
+            _subscriptions: vec![
+                input_vol_sub,
+                output_vol_sub,
+                vad_sub,
+                settings_sub,
+                store_sub,
+            ],
         }
     }
 
@@ -104,6 +158,8 @@ impl AppSettingsView {
     // Builds the client-local Voice & Audio `SettingPage` with native dropdowns, switches, and reset support.
     fn build_audio_page(&self, cx: &Context<Self>) -> SettingPage {
         let store = self.store.clone();
+        let input_vol_slider = self.input_vol_slider.clone();
+        let output_vol_slider = self.output_vol_slider.clone();
         let vad_slider = self.vad_slider.clone();
         let defaults = LocalAudioSettings::default();
         let is_vad = self.store.read(cx).local_audio().input_mode == LocalInputMode::Vad;
@@ -334,6 +390,62 @@ impl AppSettingsView {
                     )
                     .item(
                         SettingItem::new(
+                            t!("app.voice.input_volume").to_string(),
+                            SettingField::render({
+                                let store = store.clone();
+                                let slider = input_vol_slider.clone();
+                                move |_, _, cx| {
+                                    let val = store.read(cx).local_audio().input_volume;
+                                    h_flex()
+                                        .w_64()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div().flex_1().child(Slider::new(&slider).horizontal()),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(38.))
+                                                .text_right()
+                                                .text_xs()
+                                                .font_features(tabular_numerals())
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("{}%", val.round() as i32)),
+                                        )
+                                }
+                            })
+                            .on_reset(
+                                {
+                                    let store = store.clone();
+                                    let default_vol = defaults.input_volume;
+                                    move |cx| {
+                                        (store.read(cx).local_audio().input_volume - default_vol)
+                                            .abs()
+                                            > 0.5
+                                    }
+                                },
+                                {
+                                    let store = store.clone();
+                                    let slider = input_vol_slider.clone();
+                                    let default_vol = defaults.input_volume;
+                                    move |window, cx| {
+                                        slider.update(cx, |s, cx| {
+                                            s.set_value(default_vol, window, cx);
+                                        });
+                                        with_store(&store, cx, |s, cx| {
+                                            s.update_local_audio(
+                                                |a| a.input_volume = default_vol,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                },
+                            ),
+                        )
+                        .id("audio-input-volume"),
+                    )
+                    .item(
+                        SettingItem::new(
                             t!("app.personal_settings.output_device").to_string(),
                             SettingField::scrollable_dropdown(
                                 output_devices,
@@ -358,7 +470,107 @@ impl AppSettingsView {
                             .default_value(defaults.output_device.clone()),
                         )
                         .id("audio-output-device"),
-                    ),
+                    )
+                    .item(
+                        SettingItem::new(
+                            t!("app.voice.output_volume").to_string(),
+                            SettingField::render({
+                                let store = store.clone();
+                                let slider = output_vol_slider.clone();
+                                move |_, _, cx| {
+                                    let val = store.read(cx).local_audio().output_volume;
+                                    h_flex()
+                                        .w_64()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div().flex_1().child(Slider::new(&slider).horizontal()),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(38.))
+                                                .text_right()
+                                                .text_xs()
+                                                .font_features(tabular_numerals())
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("{}%", val.round() as i32)),
+                                        )
+                                }
+                            })
+                            .on_reset(
+                                {
+                                    let store = store.clone();
+                                    let default_vol = defaults.output_volume;
+                                    move |cx| {
+                                        (store.read(cx).local_audio().output_volume - default_vol)
+                                            .abs()
+                                            > 0.5
+                                    }
+                                },
+                                {
+                                    let store = store.clone();
+                                    let slider = output_vol_slider.clone();
+                                    let default_vol = defaults.output_volume;
+                                    move |window, cx| {
+                                        slider.update(cx, |s, cx| {
+                                            s.set_value(default_vol, window, cx);
+                                        });
+                                        with_store(&store, cx, |s, cx| {
+                                            s.update_local_audio(
+                                                |a| a.output_volume = default_vol,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                },
+                            ),
+                        )
+                        .id("audio-output-volume"),
+                    )
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.ui_sounds_label").into();
+                        let desc: SharedString = t!("app.personal_settings.ui_sounds_desc").into();
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let checked = store.read(cx).ui_sounds_enabled();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    Switch::new("audio-ui-sounds-sw").checked(checked).on_change(
+                                        move |val, _, cx| {
+                                            let val = *val;
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_ui_sounds_enabled(val, cx);
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| !store.read(cx).ui_sounds_enabled()
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_ui_sounds_enabled(true, cx);
+                                    });
+                                }
+                            },
+                        )
+                        .id("audio-ui-sounds")
+                        .keywords([title.to_string(), desc.to_string()])
+                    }),
             )
             .group(
                 SettingGroup::new()
@@ -899,7 +1111,24 @@ impl AppSettingsView {
 }
 
 impl Render for AppSettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let local_audio = self.store.read(cx).local_audio().clone();
+        if (self.input_vol_slider.read(cx).value().end() - local_audio.input_volume).abs() > 0.5 {
+            self.input_vol_slider.update(cx, |s, cx| {
+                s.set_value(local_audio.input_volume, window, cx)
+            });
+        }
+        if (self.output_vol_slider.read(cx).value().end() - local_audio.output_volume).abs() > 0.5 {
+            self.output_vol_slider.update(cx, |s, cx| {
+                s.set_value(local_audio.output_volume, window, cx)
+            });
+        }
+        if (self.vad_slider.read(cx).value().end() - local_audio.vad_threshold).abs() > 0.5 {
+            self.vad_slider.update(cx, |s, cx| {
+                s.set_value(local_audio.vad_threshold, window, cx)
+            });
+        }
+
         let requested_tab = match self.store.read(cx).active_overlay() {
             ActiveOverlay::AppSettings(tab) => tab,
             _ => AppSettingsTab::Audio,

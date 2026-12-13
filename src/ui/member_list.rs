@@ -125,6 +125,22 @@ fn render_member_section(
                 .rounded_md()
                 .cursor_pointer()
                 .hover(|s| s.bg(cx.theme().sidebar_accent))
+                .on_mouse_down(MouseButton::Left, {
+                    let store = store.clone();
+                    move |event, _, cx| {
+                        cx.stop_propagation();
+                        with_store(&store, cx, |s, cx| {
+                            s.open_member_menu(
+                                MemberContextMenu {
+                                    user_id: uid,
+                                    position: event.position,
+                                    show_directory_details: true,
+                                },
+                                cx,
+                            );
+                        });
+                    }
+                })
                 .on_mouse_down(MouseButton::Right, {
                     let store = store.clone();
                     move |event, _, cx| {

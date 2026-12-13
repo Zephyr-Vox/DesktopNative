@@ -235,6 +235,21 @@ impl AppStore {
         self.logout_server(server_id, window, cx);
     }
 
+    // Clears active server overlays, transient menus, desktop audio sharing, and async caches
+    // when signing out or revoking the current authenticated session.
+    fn clear_active_session_ui_state(&mut self) {
+        self.active_overlay = ActiveOverlay::None;
+        self.member_menu = None;
+        self.member_menu_detail = None;
+        self.clear_capsule_flyout_state();
+        self.selected_channel_id = None;
+        self.local_audio.local_desktop_audio_sharing = false;
+        self.local_audio.desktop_source = None;
+        self.runtime
+            .send_audio_command(LocalAudioCommand::StopDesktopAudio);
+        self.reset_async_state();
+    }
+
     /// Signs out of the specified `server_id` (clearing overlays and caches if it is active).
     pub fn logout_server(
         &mut self,
@@ -252,12 +267,7 @@ impl AppStore {
             move |this, _unit, _window, _cx| {
                 this.server_menu = None;
                 if this.active_server_id == target_id {
-                    this.active_overlay = ActiveOverlay::None;
-                    this.member_menu = None;
-                    this.member_menu_detail = None;
-                    this.clear_capsule_flyout_state();
-                    this.selected_channel_id = None;
-                    this.reset_async_state();
+                    this.clear_active_session_ui_state();
                 }
             },
         );
@@ -443,8 +453,7 @@ impl AppStore {
                     .await
             },
             |this, _unit, _window, _cx| {
-                this.active_overlay = ActiveOverlay::None;
-                this.admin_cache.clear();
+                this.clear_active_session_ui_state();
             },
         );
     }

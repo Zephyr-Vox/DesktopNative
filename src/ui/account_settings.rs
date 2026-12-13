@@ -16,11 +16,12 @@ use crate::ui::tokens::{
 use client_core::model::ActivityPrivacy;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, Size,
+    ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _,
     button::{Button, ButtonVariants as _},
     group_box::GroupBoxVariant,
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
+    notification::Notification,
     progress::Progress,
     setting::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
@@ -41,6 +42,7 @@ pub struct AccountSettingsView {
     nickname_input: Entity<InputState>,
     old_password_input: Entity<InputState>,
     new_password_input: Entity<InputState>,
+    confirm_password_input: Entity<InputState>,
     synced_user_key: String,
     last_synced_tab: Option<AccountSettingsTab>,
     last_locale: AppLocale,
@@ -53,32 +55,108 @@ impl AccountSettingsView {
         let locale = store.read(cx).locale();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
-        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            if !matches!(
+                store.read(cx).active_overlay(),
+                ActiveOverlay::AccountSettings(_)
+            ) {
+                this.last_synced_tab = None;
+            }
+            cx.notify();
+        });
+
+        let nickname_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.personal_settings.nickname_placeholder").to_string())
+        });
+        let old_password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.personal_settings.current_password_placeholder").to_string())
+                .masked(true)
+        });
+        let new_password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.personal_settings.new_password_placeholder").to_string())
+                .masked(true)
+        });
+        let confirm_password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(
+                    t!("app.personal_settings.confirm_new_password_placeholder").to_string(),
+                )
+                .masked(true)
+        });
+
+        let mut subscriptions = vec![settings_sub, store_sub];
+        subscriptions.push(cx.subscribe_in(
+            &nickname_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && !this
+                        .store
+                        .read(cx)
+                        .is_pending(&PendingOp::UpdateSelfNickname)
+                {
+                    this.submit_nickname(window, cx);
+                }
+            },
+        ));
+        for input in [
+            &old_password_input,
+            &new_password_input,
+            &confirm_password_input,
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. })
+                        && !this
+                            .store
+                            .read(cx)
+                            .is_pending(&PendingOp::ChangeSelfPassword)
+                        && !this.store.read(cx).is_pending(&PendingOp::Logout)
+                    {
+                        this.submit_password_change(window, cx);
+                    }
+                },
+            ));
+        }
 
         Self {
             store,
             settings_state,
-            nickname_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.personal_settings.nickname_placeholder").to_string())
-            }),
-            old_password_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(
-                        t!("app.personal_settings.current_password_placeholder").to_string(),
-                    )
-                    .masked(true)
-            }),
-            new_password_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.personal_settings.new_password_placeholder").to_string())
-                    .masked(true)
-            }),
+            nickname_input,
+            old_password_input,
+            new_password_input,
+            confirm_password_input,
             synced_user_key: String::new(),
             last_synced_tab: None,
             last_locale: locale,
-            _subscriptions: vec![settings_sub, store_sub],
+            _subscriptions: subscriptions,
         }
+    }
+
+    // Dispatches a nickname update from either the Save button or pressing Enter.
+    fn submit_nickname(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let nick = self.nickname_input.read(cx).value();
+        let store = self.store.clone();
+        with_store(&store, cx, |s, cx| {
+            s.update_self_nickname(&nick, window, cx);
+        });
+    }
+
+    // Validates and dispatches a self password update from either the Submit button or pressing Enter.
+    fn submit_password_change(&self, window: &mut Window, cx: &mut Context<Self>) {
+        submit_account_password_change(
+            &self.store,
+            &self.old_password_input,
+            &self.new_password_input,
+            &self.confirm_password_input,
+            window,
+            cx,
+        );
     }
 
     // Updates account form placeholders when the active UI locale changes.
@@ -109,9 +187,16 @@ impl AccountSettingsView {
                 cx,
             );
         });
+        self.confirm_password_input.update(cx, |input, cx| {
+            input.set_placeholder(
+                t!("app.personal_settings.confirm_new_password_placeholder").to_string(),
+                window,
+                cx,
+            );
+        });
     }
 
-    // Refreshes the nickname input when switching active server or persona.
+    // Refreshes the nickname input and clears sensitive password fields when switching server or persona.
     fn sync_profile_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let store_ref = self.store.read(cx);
         let server_id = store_ref.active_server_id().to_string();
@@ -126,6 +211,12 @@ impl AccountSettingsView {
             .unwrap_or_default();
         if key != self.synced_user_key {
             self.synced_user_key = key;
+            self.old_password_input
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+            self.new_password_input
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
+            self.confirm_password_input
+                .update(cx, |input, cx| input.set_value(String::new(), window, cx));
             if let Some(nick) = self
                 .store
                 .read(cx)
@@ -425,6 +516,7 @@ impl AccountSettingsView {
         let store = self.store.clone();
         let old_password_input = self.old_password_input.clone();
         let new_password_input = self.new_password_input.clone();
+        let confirm_password_input = self.confirm_password_input.clone();
 
         SettingPage::new(t!("app.personal_settings.tab_security").to_string())
             .icon(IconName::Shield)
@@ -481,6 +573,30 @@ impl AccountSettingsView {
                             "password".to_string(),
                         ]),
                     )
+                    .item(
+                        SettingItem::new(
+                            t!("app.personal_settings.confirm_new_password").to_string(),
+                            SettingField::render({
+                                let store = store.clone();
+                                let confirm_password_input = confirm_password_input.clone();
+                                move |options, _, cx| {
+                                    let busy =
+                                        store.read(cx).is_pending(&PendingOp::ChangeSelfPassword)
+                                            || store.read(cx).is_pending(&PendingOp::Logout);
+                                    Input::new(&confirm_password_input)
+                                        .mask_toggle()
+                                        .with_size(options.size())
+                                        .w_64()
+                                        .disabled(busy)
+                                }
+                            }),
+                        )
+                        .id("account-confirm-password")
+                        .keywords([
+                            t!("app.personal_settings.confirm_new_password").to_string(),
+                            "password".to_string(),
+                        ]),
+                    )
                     .item({
                         let title: SharedString =
                             t!("app.personal_settings.change_password").into();
@@ -490,6 +606,7 @@ impl AccountSettingsView {
                             let store = store.clone();
                             let old_input = old_password_input.clone();
                             let new_input = new_password_input.clone();
+                            let confirm_input = confirm_password_input.clone();
                             let title = title.clone();
                             let desc = desc.clone();
                             move |options, _, cx| {
@@ -511,12 +628,16 @@ impl AccountSettingsView {
                                             let store = store.clone();
                                             let old_input = old_input.clone();
                                             let new_input = new_input.clone();
+                                            let confirm_input = confirm_input.clone();
                                             move |_, window, cx| {
-                                                let old = old_input.read(cx).value();
-                                                let new = new_input.read(cx).value();
-                                                with_store(&store, cx, |s, cx| {
-                                                    s.change_self_password(&old, &new, window, cx);
-                                                });
+                                                submit_account_password_change(
+                                                    &store,
+                                                    &old_input,
+                                                    &new_input,
+                                                    &confirm_input,
+                                                    window,
+                                                    cx,
+                                                );
                                             }
                                         }),
                                     cx,
@@ -636,4 +757,45 @@ impl Render for AccountSettingsView {
             )
             .child(div().flex_1().min_h_0().w_full().child(settings))
     }
+}
+
+// Validates and submits the account password change form, clearing password inputs on dispatch.
+fn submit_account_password_change(
+    store: &Entity<AppStore>,
+    old_input: &Entity<InputState>,
+    new_input: &Entity<InputState>,
+    confirm_input: &Entity<InputState>,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    let old = old_input.read(cx).value();
+    let new = new_input.read(cx).value();
+    let confirm = confirm_input.read(cx).value();
+    if old.is_empty() {
+        window.push_notification(Notification::warning(t!("app.error.invalid_input")), cx);
+        return;
+    }
+    let len = new.chars().count();
+    let has_letter = new.chars().any(|c| c.is_ascii_alphabetic());
+    let has_digit = new.chars().any(|c| c.is_ascii_digit());
+    if !(8..=128).contains(&len) || !has_letter || !has_digit {
+        window.push_notification(
+            Notification::warning(t!("app.server_settings.members.password_requirements")),
+            cx,
+        );
+        return;
+    }
+    if new != confirm {
+        window.push_notification(
+            Notification::warning(t!("app.server_settings.members.password_mismatch")),
+            cx,
+        );
+        return;
+    }
+    old_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    new_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    confirm_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    with_store(store, cx, |s, cx| {
+        s.change_self_password(&old, &new, window, cx);
+    });
 }

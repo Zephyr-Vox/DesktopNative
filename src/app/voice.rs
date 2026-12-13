@@ -124,6 +124,13 @@ impl AppStore {
 
     // Plays a local UI sound cue scaled by the current output volume setting.
     pub(super) fn play_cue(&self, cue: SoundCue) {
+        if !self.ui_sounds_enabled {
+            return;
+        }
+        // Keep audio completely silent while speaker-deafened (except the explicit deafen toggle cue itself).
+        if self.local_audio.is_deafened() && cue != SoundCue::SpeakerDeafen {
+            return;
+        }
         self.sound.play(cue, self.local_audio.output_volume);
     }
 

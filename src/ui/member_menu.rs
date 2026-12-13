@@ -11,7 +11,8 @@ use crate::ui::dialogs::{
 };
 use crate::ui::tokens::POPOVER_WIDTH;
 use client_core::model::{
-    ActivityPrivacy, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef, ServerSnapshot, SnowflakeId,
+    ActivityPrivacy, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
+    ServerSnapshot, SnowflakeId,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -294,9 +295,12 @@ pub fn render_member_context_menu(
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio().clone();
     let mix = store_ref.user_audio(uid);
+    let is_ptt_speaking = is_self
+        && local_audio.input_mode == LocalInputMode::PushToTalk
+        && store_ref.is_ptt_active()
+        && !local_audio.is_mic_muted();
     let speaking = same_local_voice
-        && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid)
-            || (is_self && !local_audio.is_mic_muted()));
+        && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid) || is_ptt_speaking);
     let speaking_ring = if !speaking {
         SpeakingRing::None
     } else if !is_self && mix.is_mic_muted() {
@@ -306,11 +310,7 @@ pub fn render_member_context_menu(
     };
     let voice_ch_info = voice_channel.map(|ch| (ch.id, ch.name.clone()));
 
-    let show_audio_controls = if menu.show_directory_details {
-        !is_self && same_local_voice
-    } else {
-        !is_self
-    };
+    let show_audio_controls = !is_self && same_local_voice;
 
     let audio_controls = if show_audio_controls {
         Some(render_local_user_audio_controls(
@@ -324,11 +324,13 @@ pub fn render_member_context_menu(
         None
     };
 
-    let target_detail = if !is_self && snap.has_server_perm(Permission::UserRead) {
+    let can_read_users = !is_self && snap.has_server_perm(Permission::UserRead);
+    let target_detail = if can_read_users {
         store.read(cx).cached_user_detail(uid).cloned()
     } else {
         None
     };
+    let target_detail_unknown = can_read_users && target_detail.is_none();
     let member_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
     let target_is_owner = target_detail
         .as_ref()
@@ -336,14 +338,22 @@ pub fn render_member_context_menu(
     let target_is_banned = target_detail.as_ref().is_some_and(|u| u.banned);
 
     let can_rename_member = !is_self && snap.has_server_perm(Permission::UserUpdate);
-    let can_assign_role =
-        !is_self && !target_is_owner && snap.has_server_perm(Permission::RoleManage);
-    let can_mute_member =
-        !is_self && !target_is_owner && snap.has_server_perm(Permission::MemberMute);
-    let can_kick_member =
-        !is_self && !target_is_owner && snap.has_server_perm(Permission::UserKick);
-    let can_ban_member =
-        !is_self && !target_is_owner && snap.has_server_perm(Permission::UserUpdate);
+    let can_assign_role = !is_self
+        && !target_detail_unknown
+        && !target_is_owner
+        && snap.has_server_perm(Permission::RoleManage);
+    let can_mute_member = !is_self
+        && !target_detail_unknown
+        && !target_is_owner
+        && snap.has_server_perm(Permission::MemberMute);
+    let can_kick_member = !is_self
+        && !target_detail_unknown
+        && !target_is_owner
+        && snap.has_server_perm(Permission::UserKick);
+    let can_ban_member = !is_self
+        && !target_detail_unknown
+        && !target_is_owner
+        && snap.has_server_perm(Permission::UserUpdate);
 
     let has_mgmt_actions = can_rename_member || can_assign_role || can_mute_member;
     let has_enforce_actions = can_kick_member || can_ban_member;
@@ -359,6 +369,7 @@ pub fn render_member_context_menu(
     let nick_for_rename = nick.clone();
     let nick_for_role = nick.clone();
     let nick_for_mute = nick.clone();
+    let nick_for_kick = nick.clone();
     let nick_for_ban = nick.clone();
 
     let store_out = store.clone();
@@ -384,9 +395,9 @@ pub fn render_member_context_menu(
                     .occlude()
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(move |event, _, cx| {
-                        // Guard against same-event dismissal when right-clicking a different
+                        // Guard against same-event dismissal when clicking a different
                         // member row already opened a replacement menu at `event.position`.
-                        if event.button == MouseButton::Right
+                        if matches!(event.button, MouseButton::Left | MouseButton::Right)
                             && store_out
                                 .read(cx)
                                 .member_menu()
@@ -635,8 +646,26 @@ pub fn render_member_context_menu(
                                             move |_, window, cx| {
                                                 with_store(&store_kick, cx, |s, cx| {
                                                     s.close_member_menu(cx);
-                                                    s.admin_kick_user(uid, window, cx);
                                                 });
+                                                let store_confirm = store_kick.clone();
+                                                open_confirm_dialog(
+                                                    store_kick.clone(),
+                                                    PendingOp::MemberAction(uid),
+                                                    "ctx-confirm-kick",
+                                                    t!("app.confirm.kick_member_title"),
+                                                    Some(nick_for_kick.clone().into()),
+                                                    t!("app.confirm.kick_member_desc"),
+                                                    t!("app.server_settings.members.kick"),
+                                                    move |window, cx| {
+                                                        with_store(&store_confirm, cx, |s, cx| {
+                                                            s.admin_kick_user(
+                                                                uid, true, window, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
                                             },
                                         ),
                                     )

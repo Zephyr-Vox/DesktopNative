@@ -71,6 +71,13 @@ app:
     preset_msedge: "Microsoft Edge"
     preset_firefox: "Firefox"
     stop_sharing: "停止共享"
+    self_muted_voice: "你在此频道已被服务器禁言（无法语音发言）"
+    self_muted_desktop: "你在此频道已被服务器禁止共享桌面音频"
+    self_muted_both: "你在此频道已被服务器禁止语音与桌面音频共享"
+    self_muted_permanent: "永久"
+    self_muted_expires_mins: "剩余约 %{mins} 分钟"
+    self_muted_expires_hours: "剩余约 %{hours} 小时"
+    self_muted_expires_soon: "即将解除（不足 1 分钟）"
   presence:
     title: "在线状态"
     activity_privacy: "活动可见范围"

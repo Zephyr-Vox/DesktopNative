@@ -71,6 +71,13 @@ app:
     preset_msedge: "Microsoft Edge"
     preset_firefox: "Firefox"
     stop_sharing: "Stop Sharing"
+    self_muted_voice: "You are server-muted for voice in this channel."
+    self_muted_desktop: "You are server-muted for desktop audio in this channel."
+    self_muted_both: "You are server-muted for voice and desktop audio in this channel."
+    self_muted_permanent: "Permanent"
+    self_muted_expires_mins: "Expires in %{mins}m"
+    self_muted_expires_hours: "Expires in %{hours}h"
+    self_muted_expires_soon: "Expires in <1m"
   presence:
     title: "Online Status"
     activity_privacy: "Activity Visibility"

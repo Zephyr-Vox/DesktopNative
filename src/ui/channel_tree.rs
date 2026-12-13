@@ -465,7 +465,11 @@ fn render_channel_block(
                         let avatar_image = store_ref.avatar_source(avatar_name);
                         let speaking = local_joined
                             && (telemetry.is_speaking(active_sid, uid)
-                                || (is_self && !local_audio.is_mic_muted()));
+                                || (is_self
+                                    && !local_audio.is_mic_muted()
+                                    && local_audio.input_mode
+                                        == client_core::model::LocalInputMode::PushToTalk
+                                    && store_ref.is_ptt_active()));
                         let desktop_audio = local_joined
                             && (telemetry.has_desktop_audio(active_sid, uid)
                                 || (is_self && local_audio.local_desktop_audio_sharing));
@@ -497,6 +501,22 @@ fn render_channel_block(
                                 cx.theme().transparent
                             })
                             .hover(|s| s.bg(cx.theme().sidebar_accent))
+                            .on_mouse_down(MouseButton::Left, {
+                                let store = store.clone();
+                                move |event, _, cx| {
+                                    cx.stop_propagation();
+                                    with_store(&store, cx, |s, cx| {
+                                        s.open_member_menu(
+                                            MemberContextMenu {
+                                                user_id: uid,
+                                                position: event.position,
+                                                show_directory_details: false,
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
                             .on_mouse_down(MouseButton::Right, {
                                 let store = store.clone();
                                 move |event, _, cx| {
@@ -756,9 +776,10 @@ fn render_self_user_bar(
                                     | ServerConnectionState::Reconnecting
                             )
                         });
+                        let current_privacy = store.read(cx).activity_privacy();
                         let popover = cx.entity().clone();
                         v_flex()
-                            .w(px(204.))
+                            .w(px(212.))
                             .py_0p5()
                             .gap_1p5()
                             .child(
@@ -824,6 +845,74 @@ fn render_self_user_bar(
                                                 }
                                             })
                                     }),
+                                ),
+                            )
+                            .child(div().w_full().h(px(1.)).bg(cx.theme().border))
+                            .child(
+                                div()
+                                    .px_2p5()
+                                    .text_xs()
+                                    .font_medium()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("app.presence.activity_privacy")),
+                            )
+                            .child(
+                                v_flex().gap_0p5().children(
+                                    [
+                                        (
+                                            ActivityPrivacy::Public,
+                                            IconName::Globe,
+                                            t!("app.presence.privacy_public"),
+                                        ),
+                                        (
+                                            ActivityPrivacy::Private,
+                                            IconName::EyeOff,
+                                            t!("app.presence.privacy_private"),
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(
+                                        |(idx, (priv_opt, icon, label))| {
+                                            let active = current_privacy == priv_opt;
+                                            Button::new(("presence-privacy-opt", idx))
+                                                .map(|btn| {
+                                                    if active {
+                                                        btn.secondary()
+                                                    } else {
+                                                        btn.ghost()
+                                                    }
+                                                })
+                                                .w_full()
+                                                .h_8()
+                                                .px_2p5()
+                                                .child(
+                                                    h_flex()
+                                                        .w_full()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(Icon::new(icon).xsmall())
+                                                        .child(
+                                                            div()
+                                                                .line_height(px(16.))
+                                                                .text_xs()
+                                                                .child(label),
+                                                        ),
+                                                )
+                                                .on_click({
+                                                    let store = store.clone();
+                                                    let popover = popover.clone();
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_activity_privacy(priv_opt, cx);
+                                                        });
+                                                        popover.update(cx, |p, cx| {
+                                                            p.dismiss(window, cx);
+                                                        });
+                                                    }
+                                                })
+                                        },
+                                    ),
                                 ),
                             )
                     }

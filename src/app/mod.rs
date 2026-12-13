@@ -30,7 +30,7 @@ use gpui_kit::{
     Task, Window,
 };
 use rust_i18n::t;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -138,6 +138,8 @@ pub struct AppStore {
     pub(super) selected_channel_id: Option<SnowflakeId>,
     pub(super) collapsed_groups: BTreeSet<SnowflakeId>,
     pub(super) right_sidebar_open: bool,
+    pub(super) ui_sounds_enabled: bool,
+    pub(super) ptt_active: bool,
     pub(super) active_overlay: ActiveOverlay,
     pub(super) member_menu: Option<MemberContextMenu>,
     pub(super) member_menu_detail: Option<UserDetail>,
@@ -179,6 +181,7 @@ pub struct AppStore {
     pub(super) preview_workspace_skeleton: bool,
     pub(super) preview_voice_validating: bool,
     pub(super) admin_cache: AdminResourceCache,
+    pub(super) pending_background_errors: VecDeque<AppError>,
     _event_task: Task<()>,
     _telemetry_task: Task<()>,
 }
@@ -266,6 +269,8 @@ impl AppStore {
             selected_channel_id,
             collapsed_groups: BTreeSet::new(),
             right_sidebar_open: settings.right_sidebar_open,
+            ui_sounds_enabled: settings.ui_sounds_enabled,
+            ptt_active: false,
             active_overlay: ActiveOverlay::None,
             member_menu: None,
             member_menu_detail: None,
@@ -307,6 +312,7 @@ impl AppStore {
             preview_workspace_skeleton: false,
             preview_voice_validating: false,
             admin_cache: AdminResourceCache::default(),
+            pending_background_errors: VecDeque::new(),
             _event_task: event_task,
             _telemetry_task: telemetry_task,
         };
@@ -352,6 +358,24 @@ impl AppStore {
                         .unwrap_or_default();
                     self.focus_server(next_id, cx);
                     return;
+                }
+                // Automatically dismiss server-scoped overlays if the active server is no longer
+                // authenticated/live so they never obscure Revoked, Offline, or Login screens.
+                if matches!(
+                    self.active_overlay,
+                    ActiveOverlay::AccountSettings(_) | ActiveOverlay::ServerSettings(_)
+                ) && self.active_server().is_some_and(|srv| {
+                    matches!(
+                        srv.connection,
+                        ServerConnectionState::Revoked(_)
+                            | ServerConnectionState::Unauthenticated
+                            | ServerConnectionState::Offline { .. }
+                            | ServerConnectionState::FingerprintMismatch { .. }
+                            | ServerConnectionState::ProtocolMismatch { .. }
+                            | ServerConnectionState::ActivationRequired
+                    )
+                }) {
+                    self.active_overlay = ActiveOverlay::None;
                 }
                 self.prefetch_snapshot_avatars(cx);
                 if self
@@ -490,6 +514,19 @@ impl AppStore {
                     cx.notify();
                 }
             }
+            RuntimeEvent::AdminCacheInvalidated { server_id, targets } => {
+                if server_id == self.active_server_id {
+                    self.apply_admin_invalidations(targets, cx);
+                }
+            }
+            RuntimeEvent::BackgroundError { server_id, error } => {
+                if server_id == self.active_server_id {
+                    if self.pending_background_errors.len() < 8 {
+                        self.pending_background_errors.push_back(error);
+                    }
+                    cx.notify();
+                }
+            }
             RuntimeEvent::DebugStateChanged { server_id, state } => {
                 if server_id == self.active_server_id {
                     self.debug_state = Some(state);
@@ -525,12 +562,23 @@ impl AppStore {
         match event {
             HotkeyEvent::ToggleMute => self.toggle_local_mic(cx),
             HotkeyEvent::ToggleDeafen => self.toggle_local_deafen(cx),
-            HotkeyEvent::PushToTalkPressed | HotkeyEvent::PushToTalkReleased => {
-                tracing::trace!(
-                    target: "desktop_native::hotkeys",
-                    ?event,
-                    "PTT hotkey edge received"
-                );
+            HotkeyEvent::PushToTalkPressed => {
+                if !self.ptt_active {
+                    self.ptt_active = true;
+                    self.runtime.send_audio_command(
+                        client_core::runtime::LocalAudioCommand::SetPushToTalkActive(true),
+                    );
+                    cx.notify();
+                }
+            }
+            HotkeyEvent::PushToTalkReleased => {
+                if self.ptt_active {
+                    self.ptt_active = false;
+                    self.runtime.send_audio_command(
+                        client_core::runtime::LocalAudioCommand::SetPushToTalkActive(false),
+                    );
+                    cx.notify();
+                }
             }
         }
     }
@@ -545,6 +593,7 @@ impl AppStore {
             active_server_id: (!self.active_server_id.is_empty())
                 .then(|| self.active_server_id.clone()),
             right_sidebar_open: self.right_sidebar_open,
+            ui_sounds_enabled: self.ui_sounds_enabled,
             audio: self.local_audio.clone(),
             user_audio: self.user_audio.clone(),
         };
@@ -560,6 +609,11 @@ impl AppStore {
     /// Returns a cloned handle to the active runtime for asynchronous app-quit teardown.
     pub fn runtime_handle(&self) -> RuntimeHandle {
         self.runtime.clone()
+    }
+
+    /// Drains queued background runtime errors so the active window can surface toast notifications.
+    pub fn drain_background_errors(&mut self) -> Vec<AppError> {
+        self.pending_background_errors.drain(..).collect()
     }
 
     /// Returns the cached GPUI [`ImageSource`] for an avatar filename on the active server,
@@ -741,6 +795,25 @@ impl AppStore {
     /// Returns whether the right member directory sidebar is open.
     pub fn right_sidebar_open(&self) -> bool {
         self.right_sidebar_open
+    }
+
+    /// Returns whether UI sound cues are enabled.
+    pub fn ui_sounds_enabled(&self) -> bool {
+        self.ui_sounds_enabled
+    }
+
+    /// Updates whether UI sound cues are enabled and persists settings.
+    pub fn set_ui_sounds_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.ui_sounds_enabled != enabled {
+            self.ui_sounds_enabled = enabled;
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
+    /// Returns whether Push-to-Talk is currently held down.
+    pub fn is_ptt_active(&self) -> bool {
+        self.ptt_active
     }
 
     /// Returns the active full-screen overlay.
@@ -979,6 +1052,13 @@ impl AppStore {
 pub fn error_message(err: &AppError) -> SharedString {
     match err {
         AppError::InvalidInput => t!("app.error.invalid_input").into(),
+        AppError::Validation(detail) => {
+            if detail.trim().is_empty() {
+                t!("app.error.invalid_input").into()
+            } else {
+                detail.clone().into()
+            }
+        }
         AppError::Forbidden => t!("app.error.forbidden").into(),
         AppError::NotFound => t!("app.error.not_found").into(),
         AppError::PreconditionFailed => t!("app.banner.precondition_failed").into(),
@@ -994,6 +1074,7 @@ pub fn error_message(err: &AppError) -> SharedString {
         AppError::Banned => t!("app.onboarding.banned_notice").into(),
         AppError::RegistrationDisabled => t!("app.error.registration_disabled").into(),
         AppError::AvatarTooLarge => t!("app.error.avatar_too_large").into(),
+        AppError::PayloadTooLarge => t!("app.error.payload_too_large").into(),
         AppError::RateLimited => t!("app.error.rate_limited").into(),
         AppError::NotConnected => t!("app.error.not_connected").into(),
         AppError::Network(detail) => {

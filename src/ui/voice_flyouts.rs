@@ -508,7 +508,12 @@ pub fn render_desktop_audio_flyout(
         .child(
             v_flex()
                 .gap_0p5()
-                .children(quick_sources.into_iter().enumerate().map(|(idx, preset)| {
+                .child(
+                    v_flex()
+                        .max_h(px(240.))
+                        .overflow_y_scrollbar()
+                        .gap_0p5()
+                        .children(quick_sources.into_iter().enumerate().map(|(idx, preset)| {
                     let matched =
                         resolve_quick_source_window(&preset, &running_windows, active_source)
                             .cloned();
@@ -676,6 +681,7 @@ pub fn render_desktop_audio_flyout(
                                     )
                                 })
                         }),
+                ),
                 )
                 .child(
                     div()

@@ -18,10 +18,11 @@ use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
     render_desktop_audio_flyout, render_mic_flyout, render_signal_flyout, render_speaker_flyout,
 };
-use client_core::model::{Channel, ChannelMode, ServerSnapshot, Visibility};
+use client_core::model::{ActiveMute, Channel, ChannelMode, MuteKind, ServerSnapshot, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
+    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -264,11 +265,26 @@ fn render_voice_stage(
         - f32::from(HEADER_HEIGHT)
         - capsule_h;
     let fits_stage_vertically = content_h <= stage_h;
+    let active_channel_mutes: Vec<&ActiveMute> = snap
+        .active_mutes_for_channel(ch_id)
+        .into_iter()
+        .filter(|m| matches!(m.kind, MuteKind::Voice | MuteKind::DesktopAudio))
+        .collect();
+    let self_mute_banner = format_self_mute_banner(&active_channel_mutes);
 
     v_flex()
         .flex_1()
         .min_h_0()
         .justify_between()
+        .when_some(self_mute_banner, |col, msg| {
+            col.child(
+                div()
+                    .px_6()
+                    .pt_4()
+                    .flex_shrink_0()
+                    .child(Alert::warning("voice-self-muted-banner", msg)),
+            )
+        })
         .child(if members.is_empty() {
             v_flex()
                 .flex_1()
@@ -331,7 +347,11 @@ fn render_voice_stage(
                 let avatar_image = store_ref.avatar_source(avatar_name);
                 let speaking = local_joined
                     && (telemetry.is_speaking(active_sid, uid)
-                        || (is_self && !local_audio.is_mic_muted()));
+                        || (is_self
+                            && !local_audio.is_mic_muted()
+                            && local_audio.input_mode
+                                == client_core::model::LocalInputMode::PushToTalk
+                            && store_ref.is_ptt_active()));
                 let desktop = local_joined
                     && (telemetry.has_desktop_audio(active_sid, uid)
                         || (is_self && local_audio.local_desktop_audio_sharing));
@@ -370,6 +390,22 @@ fn render_voice_stage(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, {
+                        let store = store.clone();
+                        move |event, _, cx| {
+                            cx.stop_propagation();
+                            with_store(&store, cx, |s, cx| {
+                                s.open_member_menu(
+                                    MemberContextMenu {
+                                        user_id: uid,
+                                        position: event.position,
+                                        show_directory_details: false,
+                                    },
+                                    cx,
+                                );
+                            });
+                        }
+                    })
                     .on_mouse_down(MouseButton::Right, {
                         let store = store.clone();
                         move |event, _, cx| {
@@ -1009,4 +1045,49 @@ fn overview_stat_card(label: gpui_kit::SharedString, value: String, cx: &App) ->
         .gap_1()
         .child(meta_text(label, cx))
         .child(modal_heading(value))
+}
+
+// Formats a concise localized banner summarizing active server-enforced voice/desktop mutes.
+fn format_self_mute_banner(mutes: &[&ActiveMute]) -> Option<String> {
+    if mutes.is_empty() {
+        return None;
+    }
+    let has_voice = mutes.iter().any(|m| m.kind == MuteKind::Voice);
+    let has_desktop = mutes.iter().any(|m| m.kind == MuteKind::DesktopAudio);
+    let headline = match (has_voice, has_desktop) {
+        (true, true) => t!("app.voice.self_muted_both").to_string(),
+        (true, false) => t!("app.voice.self_muted_voice").to_string(),
+        (false, true) => t!("app.voice.self_muted_desktop").to_string(),
+        (false, false) => return None,
+    };
+
+    let primary = mutes
+        .iter()
+        .find(|m| m.kind == MuteKind::Voice)
+        .or_else(|| mutes.first())?;
+    let mut parts = vec![headline];
+    let expiry_text = match primary.expires_at {
+        None => t!("app.voice.self_muted_permanent").to_string(),
+        Some(expires_ms) => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let remaining_ms = expires_ms.saturating_sub(now_ms);
+            if remaining_ms < 60_000 {
+                t!("app.voice.self_muted_expires_soon").to_string()
+            } else if remaining_ms < 3_600_000 {
+                let mins = (remaining_ms + 59_999) / 60_000;
+                t!("app.voice.self_muted_expires_mins", mins = mins).to_string()
+            } else {
+                let hours = (remaining_ms + 3_599_999) / 3_600_000;
+                t!("app.voice.self_muted_expires_hours", hours = hours).to_string()
+            }
+        }
+    };
+    parts.push(expiry_text);
+    if !primary.reason.trim().is_empty() {
+        parts.push(primary.reason.trim().to_owned());
+    }
+    Some(parts.join(" · "))
 }

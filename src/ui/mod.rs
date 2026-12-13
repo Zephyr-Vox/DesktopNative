@@ -18,7 +18,7 @@ pub mod title_bar;
 pub mod tokens;
 pub mod voice_flyouts;
 
-use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
+use crate::app::{ActiveOverlay, AppStore, PendingOp, error_message, with_store};
 use crate::fonts::app_root_font;
 use crate::i18n::AppLocale;
 use crate::ui::account_settings::AccountSettingsView;
@@ -38,11 +38,12 @@ use crate::ui::tokens::{MODAL_WIDTH_SM, modal_card};
 use client_core::model::{AuthRevokedReason, ServerConnectionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _, Sizable as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
+    notification::Notification,
     v_flex, window_corner_radii,
 };
 use gpui_kit::{
@@ -97,7 +98,13 @@ impl RootView {
 
         // Propagate store notifications, workspace-scoped voice telemetry, and live search text
         // changes to RootView. Full-screen settings/onboarding overlays ignore 30Hz telemetry ticks.
-        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let store_sub = cx.observe_in(&store, window, |_, store, window, cx| {
+            let errors = store.update(cx, |s, _| s.drain_background_errors());
+            for err in errors {
+                window.push_notification(Notification::error(error_message(&err)), cx);
+            }
+            cx.notify();
+        });
         let telemetry = store.read(cx).telemetry().clone();
         let telemetry_sub = cx.observe(&telemetry, |this, _, cx| {
             if this.store.read(cx).active_overlay() == ActiveOverlay::None {

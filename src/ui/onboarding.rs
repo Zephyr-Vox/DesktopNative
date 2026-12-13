@@ -16,7 +16,7 @@ use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
@@ -44,8 +44,9 @@ pub struct OnboardingView {
     nickname_input: Entity<InputState>,
     invite_input: Entity<InputState>,
     last_invite_server_id: String,
+    last_cleared_ready_server_id: Option<String>,
     last_locale: AppLocale,
-    _store_sub: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl OnboardingView {
@@ -53,55 +54,115 @@ impl OnboardingView {
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let locale = store.read(cx).locale();
         let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let card_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.card_url_placeholder").to_string())
+        });
+        let host_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.host_placeholder").to_string())
+        });
+        let port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.port_placeholder").to_string())
+        });
+        let fp_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.fingerprint_placeholder").to_string())
+        });
+        let card_invite_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.invite_placeholder").to_string())
+        });
+        let activation_code_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.activation_code_placeholder").to_string())
+        });
+        let username_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.username_placeholder").to_string())
+        });
+        let password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.password_placeholder").to_string())
+                .masked(true)
+        });
+        let nickname_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.nickname_placeholder").to_string())
+        });
+        let invite_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.onboarding.invite_placeholder").to_string())
+        });
+
+        let mut subscriptions = vec![store_sub];
+        for input in [
+            &card_url_input,
+            &host_input,
+            &port_input,
+            &fp_input,
+            &card_invite_input,
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. })
+                        && !this.store.read(cx).is_pending(&PendingOp::AddServer)
+                    {
+                        this.submit_add_server(window, cx);
+                    }
+                },
+            ));
+        }
+        for input in [
+            &activation_code_input,
+            &username_input,
+            &password_input,
+            &nickname_input,
+            &invite_input,
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::PressEnter { .. }) {
+                        return;
+                    }
+                    let Some(profile) = this.store.read(cx).active_server().cloned() else {
+                        return;
+                    };
+                    if profile.connection == ServerConnectionState::ActivationRequired {
+                        if !this.store.read(cx).is_pending(&PendingOp::ActivateOwner) {
+                            this.submit_activation(window, cx);
+                        }
+                    } else if !this.store.read(cx).is_pending(&PendingOp::AuthSubmit) {
+                        this.submit_auth(&profile, window, cx);
+                    }
+                },
+            ));
+        }
+
         Self {
             store,
             add_manual_mode: false,
             manual_tls: true,
-            card_url_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.card_url_placeholder").to_string())
-            }),
-            host_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.host_placeholder").to_string())
-            }),
-            port_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.port_placeholder").to_string())
-            }),
-            fp_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.fingerprint_placeholder").to_string())
-            }),
-            card_invite_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.invite_placeholder").to_string())
-            }),
+            card_url_input,
+            host_input,
+            port_input,
+            fp_input,
+            card_invite_input,
             register_mode: false,
-            activation_code_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.activation_code_placeholder").to_string())
-            }),
-            username_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.username_placeholder").to_string())
-            }),
-            password_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.password_placeholder").to_string())
-                    .masked(true)
-            }),
-            nickname_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.nickname_placeholder").to_string())
-            }),
-            invite_input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("app.onboarding.invite_placeholder").to_string())
-            }),
+            activation_code_input,
+            username_input,
+            password_input,
+            nickname_input,
+            invite_input,
             last_invite_server_id: String::new(),
+            last_cleared_ready_server_id: None,
             last_locale: locale,
-            _store_sub: store_sub,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -161,30 +222,93 @@ impl OnboardingView {
         }
     }
 
-    // Syncs any prefilled ServerCard invite code into the register form when switching servers.
-    fn sync_prefilled_invite(
+    // Syncs server-scoped onboarding inputs when switching servers and clears stale secrets once live.
+    fn sync_server_inputs(
         &mut self,
         profile: &ServerProfile,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.last_invite_server_id == profile.id {
-            return;
+        if self.last_invite_server_id != profile.id {
+            self.last_invite_server_id = profile.id.clone();
+            self.last_cleared_ready_server_id = None;
+            self.register_mode = false;
+            for input in [
+                &self.activation_code_input,
+                &self.username_input,
+                &self.password_input,
+                &self.nickname_input,
+            ] {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            if let Some(invite) = &profile.card.invite {
+                let invite = invite.clone();
+                self.invite_input
+                    .update(cx, |input, cx| input.set_value(invite, window, cx));
+            } else {
+                self.invite_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
         }
-        self.last_invite_server_id = profile.id.clone();
-        if let Some(invite) = &profile.card.invite {
-            let invite = invite.clone();
-            self.invite_input
-                .update(cx, |input, cx| input.set_value(invite, window, cx));
+
+        if profile.connection == ServerConnectionState::Ready {
+            if self.last_cleared_ready_server_id.as_deref() != Some(profile.id.as_str()) {
+                self.last_cleared_ready_server_id = Some(profile.id.clone());
+                self.password_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+                self.activation_code_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
         } else {
-            self.invite_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.last_cleared_ready_server_id = None;
+        }
+    }
+
+    // Submits first-owner activation for the active server.
+    fn submit_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let code = self.activation_code_input.read(cx).value();
+        let username = self.username_input.read(cx).value();
+        let password = self.password_input.read(cx).value();
+        let nickname = self.nickname_input.read(cx).value();
+        let nick_opt = (!nickname.trim().is_empty()).then_some(nickname.as_ref());
+        let store = self.store.clone();
+        with_store(&store, cx, |s, cx| {
+            s.activate_owner(&code, &username, &password, nick_opt, window, cx);
+        });
+    }
+
+    // Submits Sign In or Register for `profile`.
+    fn submit_auth(
+        &mut self,
+        profile: &ServerProfile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let registration_closed = profile.auth_status.registration_mode == RegistrationMode::Closed;
+        let register_active = self.register_mode && !registration_closed;
+        let username = self.username_input.read(cx).value();
+        let password = self.password_input.read(cx).value();
+        let store = self.store.clone();
+        if register_active {
+            let nick = self.nickname_input.read(cx).value();
+            let invite = self.invite_input.read(cx).value();
+            let nick_opt = (!nick.trim().is_empty()).then_some(nick.as_ref());
+            let inv_opt = (!invite.trim().is_empty()).then_some(invite.as_ref());
+            with_store(&store, cx, |s, cx| {
+                s.register(&username, &password, nick_opt, inv_opt, window, cx);
+            });
+        } else {
+            with_store(&store, cx, |s, cx| {
+                s.login(&username, &password, window, cx);
+            });
         }
     }
 
     // Renders the centered Add Server card supporting ServerCard paste or manual input.
     fn render_add_server(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.store.read(cx).is_pending(&PendingOp::AddServer);
+        let can_cancel = !self.store.read(cx).servers().is_empty()
+            && self.store.read(cx).active_overlay() == ActiveOverlay::AddServer;
         let parsed_preview = if !self.add_manual_mode {
             let raw = self.card_url_input.read(cx).value();
             if raw.trim().is_empty() {
@@ -202,21 +326,23 @@ impl OnboardingView {
                     .justify_between()
                     .items_center()
                     .child(modal_heading(t!("app.onboarding.add_server_title")))
-                    .child(
-                        Button::new("add-server-close")
-                            .ghost()
-                            .xsmall()
-                            .disabled(busy)
-                            .icon(Icon::new(IconName::X))
-                            .on_click({
-                                let store = self.store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.set_overlay(ActiveOverlay::None, cx);
-                                    });
-                                }
-                            }),
-                    ),
+                    .when(can_cancel, |row| {
+                        row.child(
+                            Button::new("add-server-close")
+                                .ghost()
+                                .xsmall()
+                                .disabled(busy)
+                                .icon(Icon::new(IconName::X))
+                                .on_click({
+                                    let store = self.store.clone();
+                                    move |_, _, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.set_overlay(ActiveOverlay::None, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                    }),
             )
             .child(
                 TabBar::new("add-server-mode-tabs")
@@ -298,20 +424,22 @@ impl OnboardingView {
                 h_flex()
                     .justify_end()
                     .gap_2()
-                    .child(
-                        Button::new("add-server-cancel")
-                            .outline()
-                            .disabled(busy)
-                            .label(t!("app.common.cancel"))
-                            .on_click({
-                                let store = self.store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.set_overlay(ActiveOverlay::None, cx);
-                                    });
-                                }
-                            }),
-                    )
+                    .when(can_cancel, |row| {
+                        row.child(
+                            Button::new("add-server-cancel")
+                                .outline()
+                                .disabled(busy)
+                                .label(t!("app.common.cancel"))
+                                .on_click({
+                                    let store = self.store.clone();
+                                    move |_, _, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.set_overlay(ActiveOverlay::None, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("add-server-submit")
                             .primary()
@@ -375,13 +503,94 @@ impl OnboardingView {
         });
     }
 
+    // Renders shared Edit Connection and Remove Server recovery buttons for blocked server states.
+    fn render_recovery_actions(
+        &self,
+        id_prefix: &'static str,
+        profile: &ServerProfile,
+        other_busy: bool,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
+        let removing = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::RemoveServer(profile.id.clone()));
+        let profile_for_edit = profile.clone();
+        let server_id_for_remove = profile.id.clone();
+        let display_name_for_remove = profile.display_name.clone();
+
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                Button::new((id_prefix, 1_u64))
+                    .outline()
+                    .flex_1()
+                    .disabled(other_busy || removing)
+                    .label(t!("app.server_menu.edit_connection"))
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, window, cx| {
+                            open_edit_server_dialog(
+                                store.clone(),
+                                profile_for_edit.clone(),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+            )
+            .child(
+                Button::new((id_prefix, 2_u64))
+                    .danger()
+                    .outline()
+                    .loading(removing)
+                    .disabled(other_busy)
+                    .label(t!("app.server_menu.remove_server"))
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, window, cx| {
+                            let sid = server_id_for_remove.clone();
+                            let store_confirm = store.clone();
+                            open_confirm_dialog(
+                                store.clone(),
+                                PendingOp::RemoveServer(sid.clone()),
+                                id_prefix,
+                                t!("app.confirm.remove_server_title"),
+                                Some(display_name_for_remove.clone().into()),
+                                t!("app.confirm.remove_server_desc"),
+                                t!("app.server_menu.remove_server"),
+                                move |window, cx| {
+                                    let sid = sid.clone();
+                                    with_store(&store_confirm, cx, |s, cx| {
+                                        s.remove_server(sid, true, window, cx);
+                                    });
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+            )
+    }
+
     // Renders the hard-blocking TLS SPKI fingerprint mismatch security screen.
     fn render_fingerprint_mismatch(
         &self,
+        profile: &ServerProfile,
         expected: &str,
         received: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let trusting = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::AcceptFingerprint);
+        let removing = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::RemoveServer(profile.id.clone()));
+
         modal_card(MODAL_WIDTH_LG, cx)
             .border_color(cx.theme().danger)
             .child(
@@ -429,29 +638,31 @@ impl OnboardingView {
                     ),
             )
             .child(
-                h_flex().justify_end().gap_2().child(
-                    Button::new("fp-replace-trust")
-                        .danger()
-                        .loading(
-                            self.store
-                                .read(cx)
-                                .is_pending(&PendingOp::AcceptFingerprint),
-                        )
-                        .label(t!("app.onboarding.replace_trust"))
-                        .on_click({
-                            let store = self.store.clone();
-                            move |_, window, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.accept_presented_fingerprint(window, cx);
-                                });
-                            }
-                        }),
-                ),
+                Button::new("fp-replace-trust")
+                    .danger()
+                    .w_full()
+                    .loading(trusting)
+                    .disabled(removing)
+                    .label(t!("app.onboarding.replace_trust"))
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, window, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.accept_presented_fingerprint(window, cx);
+                            });
+                        }
+                    }),
             )
+            .child(self.render_recovery_actions("fp-mismatch-recovery", profile, trusting, cx))
     }
 
-    // Renders the blocking protocol version mismatch screen.
-    fn render_protocol_mismatch(&self, server_version: u32, cx: &App) -> impl IntoElement {
+    // Renders the blocking protocol version mismatch screen with edit/remove recovery actions.
+    fn render_protocol_mismatch(
+        &self,
+        profile: &ServerProfile,
+        server_version: u32,
+        cx: &App,
+    ) -> impl IntoElement {
         modal_card(MODAL_WIDTH_SM, cx)
             .border_color(cx.theme().danger)
             .child(modal_heading(t!("app.onboarding.protocol_mismatch_title")))
@@ -462,6 +673,7 @@ impl OnboardingView {
                     t!("app.onboarding.protocol_mismatch_desc")
                 ),
             ))
+            .child(self.render_recovery_actions("proto-mismatch-recovery", profile, false, cx))
     }
 
     // Renders the offline server recovery card with Retry, Edit Connection, and Remove Server actions.
@@ -485,9 +697,6 @@ impl OnboardingView {
         } else {
             format!("{} ({})", t!("app.onboarding.offline_desc"), reason.trim())
         };
-        let profile_for_edit = profile.clone();
-        let server_id_for_remove = profile.id.clone();
-        let display_name_for_remove = profile.display_name.clone();
 
         modal_card(MODAL_WIDTH_SM, cx)
             .border_color(cx.theme().warning)
@@ -528,61 +737,7 @@ impl OnboardingView {
                         }
                     }),
             )
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        Button::new("offline-edit-btn")
-                            .outline()
-                            .flex_1()
-                            .disabled(reconnecting || removing)
-                            .label(t!("app.server_menu.edit_connection"))
-                            .on_click({
-                                let store = self.store.clone();
-                                move |_, window, cx| {
-                                    open_edit_server_dialog(
-                                        store.clone(),
-                                        profile_for_edit.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                    )
-                    .child(
-                        Button::new("offline-remove-btn")
-                            .danger()
-                            .outline()
-                            .loading(removing)
-                            .disabled(reconnecting)
-                            .label(t!("app.server_menu.remove_server"))
-                            .on_click({
-                                let store = self.store.clone();
-                                move |_, window, cx| {
-                                    let sid = server_id_for_remove.clone();
-                                    let store_confirm = store.clone();
-                                    open_confirm_dialog(
-                                        store.clone(),
-                                        PendingOp::RemoveServer(sid.clone()),
-                                        "offline-remove-srv",
-                                        t!("app.confirm.remove_server_title"),
-                                        Some(display_name_for_remove.clone().into()),
-                                        t!("app.confirm.remove_server_desc"),
-                                        t!("app.server_menu.remove_server"),
-                                        move |window, cx| {
-                                            let sid = sid.clone();
-                                            with_store(&store_confirm, cx, |s, cx| {
-                                                s.remove_server(sid, true, window, cx);
-                                            });
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                    ),
-            )
+            .child(self.render_recovery_actions("offline-remove-srv", profile, reconnecting, cx))
     }
 
     // Renders the first-owner activation form when `activation_required == true`.
@@ -625,15 +780,7 @@ impl OnboardingView {
                     .loading(busy)
                     .label(t!("app.onboarding.activate_submit"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let code = this.activation_code_input.read(cx).value();
-                        let username = this.username_input.read(cx).value();
-                        let password = this.password_input.read(cx).value();
-                        let nickname = this.nickname_input.read(cx).value();
-                        let nick_opt = (!nickname.trim().is_empty()).then_some(nickname.as_ref());
-                        let store = this.store.clone();
-                        with_store(&store, cx, |s, cx| {
-                            s.activate_owner(&code, &username, &password, nick_opt, window, cx);
-                        });
+                        this.submit_activation(window, cx);
                     })),
             )
     }
@@ -723,24 +870,12 @@ impl OnboardingView {
                     } else {
                         t!("app.onboarding.sign_in")
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let username = this.username_input.read(cx).value();
-                        let password = this.password_input.read(cx).value();
-                        let store = this.store.clone();
-                        if register_active {
-                            let nick = this.nickname_input.read(cx).value();
-                            let invite = this.invite_input.read(cx).value();
-                            let nick_opt = (!nick.trim().is_empty()).then_some(nick.as_ref());
-                            let inv_opt = (!invite.trim().is_empty()).then_some(invite.as_ref());
-                            with_store(&store, cx, |s, cx| {
-                                s.register(&username, &password, nick_opt, inv_opt, window, cx);
-                            });
-                        } else {
-                            with_store(&store, cx, |s, cx| {
-                                s.login(&username, &password, window, cx);
-                            });
-                        }
-                    })),
+                    .on_click({
+                        let profile = profile.clone();
+                        cx.listener(move |this, _, window, cx| {
+                            this.submit_auth(&profile, window, cx);
+                        })
+                    }),
             )
     }
 }
@@ -754,13 +889,13 @@ impl Render for OnboardingView {
         let card = if overlay == ActiveOverlay::AddServer {
             self.render_add_server(cx).into_any_element()
         } else if let Some(profile) = active_profile {
-            self.sync_prefilled_invite(&profile, window, cx);
+            self.sync_server_inputs(&profile, window, cx);
             match &profile.connection {
                 ServerConnectionState::FingerprintMismatch { expected, received } => self
-                    .render_fingerprint_mismatch(expected, received, cx)
+                    .render_fingerprint_mismatch(&profile, expected, received, cx)
                     .into_any_element(),
                 ServerConnectionState::ProtocolMismatch { server_version } => self
-                    .render_protocol_mismatch(*server_version, cx)
+                    .render_protocol_mismatch(&profile, *server_version, cx)
                     .into_any_element(),
                 ServerConnectionState::Offline { reason } => {
                     self.render_offline(&profile, reason, cx).into_any_element()

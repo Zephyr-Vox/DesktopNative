@@ -15,6 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::{
@@ -87,6 +88,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                     };
                     let srv_id = srv.id.clone();
                     let srv_id_right = srv.id.clone();
+                    let tooltip_name = srv.display_name.clone();
 
                     div()
                         .id(("server-rail-item", idx))
@@ -96,6 +98,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tooltip_name.clone()).build(window, cx)
+                        })
                         .on_click({
                             let store = store.clone();
                             move |_, _, cx| {
