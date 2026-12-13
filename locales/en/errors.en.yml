@@ -37,6 +37,7 @@ app:
     owner_already_exists: "This server has already been activated. Sign in with an existing account instead."
     registration_disabled: "New account registration is currently disabled on this server."
     avatar_too_large: "The selected avatar image exceeds the maximum supported size."
+    payload_too_large: "The request payload exceeds the server's maximum allowed size."
     rate_limited: "Too many requests were sent in a short time. Wait a moment and try again."
     not_connected: "Not connected to the server right now. Wait for reconnection and try again."
     network: "Unable to reach the server"

@@ -5,7 +5,8 @@ mod panels;
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{IconLabel, labeled_button, secondary_tag};
 use crate::ui::dialogs::{
-    dialog_field, dialog_form, open_confirm_dialog, standard_dialog, standard_dialog_footer_loading,
+    dialog_field, dialog_form, open_confirm_dialog, standard_dialog_footer_loading,
+    standard_dialog_loading,
 };
 use crate::ui::select_items::{
     MemberOption, RoleOption, ScopeOption, build_member_options_from_details,
@@ -317,6 +318,14 @@ impl ServerSettingsView {
     ) -> impl IntoElement {
         let is_owner = snap.is_owner();
         let store = self.store.clone();
+        if !is_owner && self.rbac.sub_tab >= 3 {
+            self.rbac.sub_tab = 0;
+        }
+        let active_sub_tab = if is_owner {
+            self.rbac.sub_tab.min(3)
+        } else {
+            self.rbac.sub_tab.min(2)
+        };
 
         v_flex()
             .w_full()
@@ -324,7 +333,7 @@ impl ServerSettingsView {
             .child(
                 TabBar::new("rbac-sub-tabs")
                     .underline()
-                    .selected_index(self.rbac.sub_tab)
+                    .selected_index(active_sub_tab)
                     .on_click(cx.listener(|this, idx, _, cx| {
                         this.rbac.sub_tab = *idx;
                         cx.notify();
@@ -336,7 +345,7 @@ impl ServerSettingsView {
                         bar.child(Tab::new().label(t!("app.server_settings.rbac.sub_transfer")))
                     }),
             )
-            .child(match self.rbac.sub_tab {
+            .child(match active_sub_tab {
                 0 => self
                     .render_roles_subtab(snap, &store, cx)
                     .into_any_element(),
@@ -349,7 +358,9 @@ impl ServerSettingsView {
                 3 if is_owner => self
                     .render_owner_transfer_subtab(snap, &store, window, cx)
                     .into_any_element(),
-                _ => div().into_any_element(),
+                _ => self
+                    .render_roles_subtab(snap, &store, cx)
+                    .into_any_element(),
             })
     }
 
@@ -449,10 +460,11 @@ impl ServerSettingsView {
                                         .items_center()
                                         .when(can_rename_owner, |col| {
                                             let key_edit = key.clone();
+                                            let etag_edit = role.etag();
                                             let name_edit = display_name.clone();
                                             let role_busy = store
                                                 .read(cx)
-                                                .is_pending(&PendingOp::RoleMutate(key.clone()));
+                                                .is_pending(&PendingOp::RoleUpdate(key.clone()));
                                             col.child(
                                                 Button::new(("rbac-rename-owner", idx))
                                                     .outline()
@@ -463,6 +475,7 @@ impl ServerSettingsView {
                                                         move |this, _, window, cx| {
                                                             this.open_edit_role_dialog(
                                                                 key_edit.clone(),
+                                                                etag_edit.clone(),
                                                                 name_edit.clone(),
                                                                 None,
                                                                 window,
@@ -493,12 +506,16 @@ impl ServerSettingsView {
                         )
                         .children(editable.into_iter().enumerate().map(|(idx, role)| {
                             let key = role.key.clone();
+                            let etag = role.etag();
                             let display_name = role.display_name.clone();
                             let rank = role.rank;
                             let builtin = role.builtin;
-                            let role_busy = store
+                            let updating = store
                                 .read(cx)
-                                .is_pending(&PendingOp::RoleMutate(key.clone()));
+                                .is_pending(&PendingOp::RoleUpdate(key.clone()));
+                            let deleting = store
+                                .read(cx)
+                                .is_pending(&PendingOp::RoleDelete(key.clone()));
                             h_flex()
                                 .w_full()
                                 .gap_4()
@@ -553,17 +570,19 @@ impl ServerSettingsView {
                                         .gap_1p5()
                                         .child({
                                             let key_edit = key.clone();
+                                            let etag_edit = etag.clone();
                                             let name_edit = display_name.clone();
                                             Button::new(("rbac-edit-role", idx))
                                                 .outline()
                                                 .small()
-                                                .loading(builtin && role_busy)
-                                                .disabled(!builtin && role_busy)
+                                                .loading(updating)
+                                                .disabled(deleting)
                                                 .label(t!("app.common.edit"))
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.open_edit_role_dialog(
                                                             key_edit.clone(),
+                                                            etag_edit.clone(),
                                                             name_edit.clone(),
                                                             Some(rank),
                                                             window,
@@ -578,19 +597,22 @@ impl ServerSettingsView {
                                                     .danger()
                                                     .outline()
                                                     .small()
-                                                    .loading(role_busy)
+                                                    .loading(deleting)
+                                                    .disabled(updating)
                                                     .icon(Icon::new(IconName::Trash))
                                                     .on_click({
                                                         let store = store.clone();
                                                         let key = key.clone();
+                                                        let etag = etag.clone();
                                                         let role_label =
                                                             format!("{} ({})", display_name, key);
                                                         move |_, window, cx| {
                                                             let store_confirm = store.clone();
                                                             let key_confirm = key.clone();
+                                                            let etag_confirm = etag.clone();
                                                             open_confirm_dialog(
                                                                 store.clone(),
-                                                                PendingOp::RoleMutate(key.clone()),
+                                                                PendingOp::RoleDelete(key.clone()),
                                                                 "confirm-del-role",
                                                                 t!("app.confirm.delete_role_title"),
                                                                 Some(role_label.clone().into()),
@@ -603,6 +625,7 @@ impl ServerSettingsView {
                                                                         |s, cx| {
                                                                             s.delete_role(
                                                                                 &key_confirm,
+                                                                                &etag_confirm,
                                                                                 true,
                                                                                 window,
                                                                                 cx,
@@ -644,10 +667,11 @@ impl ServerSettingsView {
             let name_save = name_input.clone();
             let rank_save = rank_input.clone();
             let store_save = store.clone();
-            standard_dialog(
+            standard_dialog_loading(
                 dialog,
                 title.clone(),
                 Some(desc.clone()),
+                loading,
                 dialog_form()
                     .child(dialog_field(
                         t!("app.server_settings.rbac.role_key"),
@@ -684,6 +708,7 @@ impl ServerSettingsView {
     fn open_edit_role_dialog(
         &self,
         role_key: String,
+        etag: String,
         current_name: String,
         current_rank: Option<i64>,
         window: &mut Window,
@@ -706,15 +731,17 @@ impl ServerSettingsView {
         window.open_dialog(cx, move |dialog, _, cx| {
             let loading = store
                 .read(cx)
-                .is_pending(&PendingOp::RoleMutate(role_key.clone()));
+                .is_pending(&PendingOp::RoleUpdate(role_key.clone()));
             let key_save = role_key.clone();
+            let etag_save = etag.clone();
             let name_save = name_input.clone();
             let rank_save = rank_input.clone();
             let store_save = store.clone();
-            standard_dialog(
+            standard_dialog_loading(
                 dialog,
                 title.clone(),
                 Some(desc.clone()),
+                loading,
                 dialog_form()
                     .child(dialog_field(
                         t!("app.server_settings.rbac.display_name"),
@@ -741,7 +768,7 @@ impl ServerSettingsView {
                         None
                     };
                     with_store(&store_save, cx, |s, cx| {
-                        s.update_role(&key_save, &name, rank, true, window, cx);
+                        s.update_role(&key_save, &etag_save, &name, rank, true, window, cx);
                     });
                 },
             ))

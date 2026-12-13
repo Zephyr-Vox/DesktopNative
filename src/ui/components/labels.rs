@@ -4,7 +4,7 @@
 use crate::platform::TraySupport;
 use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
-    DesktopQuickSource,
+    DesktopQuickSource, Permission,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -146,6 +146,56 @@ pub fn localized_feature_name(raw: &str) -> SharedString {
             t!("app.server_settings.overview.feature_temporary_channels").into()
         }
         _ => raw.to_string().into(),
+    }
+}
+
+/// Localizes every RBAC [`Permission`] enum variant so permission matrices never expose raw keys.
+pub fn localized_permission_label(perm: Permission) -> SharedString {
+    match perm {
+        Permission::Wildcard => "*".into(),
+        Permission::ServerManage => t!("app.server_settings.rbac.perm_server_manage").into(),
+        Permission::ServerMetrics => t!("app.server_settings.rbac.perm_server_metrics").into(),
+        Permission::RoleManage => t!("app.server_settings.rbac.perm_role_manage").into(),
+        Permission::UserRead => t!("app.server_settings.rbac.perm_user_read").into(),
+        Permission::UserUpdate => t!("app.server_settings.rbac.perm_user_update").into(),
+        Permission::UserDelete => t!("app.server_settings.rbac.perm_user_delete").into(),
+        Permission::UserKick => t!("app.server_settings.rbac.perm_user_kick").into(),
+        Permission::InviteManage => t!("app.server_settings.rbac.perm_invite_manage").into(),
+        Permission::GroupCreate => t!("app.server_settings.rbac.perm_group_create").into(),
+        Permission::GroupManage => t!("app.server_settings.rbac.perm_group_manage").into(),
+        Permission::ChannelCreate => t!("app.server_settings.rbac.perm_channel_create").into(),
+        Permission::ChannelCreateTemporary => {
+            t!("app.server_settings.rbac.perm_channel_create_temporary").into()
+        }
+        Permission::ChannelManage => t!("app.server_settings.rbac.perm_channel_manage").into(),
+        Permission::ChannelInvite => t!("app.server_settings.rbac.perm_channel_invite").into(),
+        Permission::ChannelAnnounce => t!("app.server_settings.rbac.perm_channel_announce").into(),
+        Permission::MemberMute => t!("app.server_settings.rbac.perm_member_mute").into(),
+    }
+}
+
+/// Formats an optional Unix-millisecond expiration timestamp as a concise localized remaining
+/// duration label (`Permanent` / `<1m` / `Xm` / `Xh`).
+pub fn format_relative_expiry(
+    expires_at_ms: Option<i64>,
+    permanent_label: SharedString,
+) -> SharedString {
+    let Some(expires_ms) = expires_at_ms else {
+        return permanent_label;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let remaining_ms = expires_ms.saturating_sub(now_ms);
+    if remaining_ms < 60_000 {
+        t!("app.voice.self_muted_expires_soon").into()
+    } else if remaining_ms < 3_600_000 {
+        let mins = (remaining_ms + 59_999) / 60_000;
+        t!("app.voice.self_muted_expires_mins", mins = mins).into()
+    } else {
+        let hours = (remaining_ms + 3_599_999) / 3_600_000;
+        t!("app.voice.self_muted_expires_hours", hours = hours).into()
     }
 }
 

@@ -6,12 +6,15 @@ use crate::platform::TraySupport;
 use crate::ui::components::{
     close_hide_action_label, render_server_card_preview, searchable_select, stacked_field,
 };
-use crate::ui::select_items::{ScopeOption, build_role_options, build_scope_groups};
+use crate::ui::select_items::{
+    MemberOption, ScopeOption, build_member_options_from_summaries, build_role_options,
+    build_scope_groups,
+};
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
 use client_core::model::{
-    CloseWindowAction, CreateMuteInput, MuteKind, ScopeRef, ServerCard, ServerProfile, SnowflakeId,
-    server_card::normalize_fingerprint,
+    CloseWindowAction, CreateMuteInput, Mute, MuteKind, ScopeRef, ServerCard, ServerProfile,
+    SnowflakeId, server_card::normalize_fingerprint,
 };
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
@@ -70,6 +73,21 @@ pub fn standard_dialog(
                 })
                 .child(body),
         )
+}
+
+/// Applies [`standard_dialog`] and locks dismissal (`X`, backdrop click, Escape) while `loading`
+/// is `true` so in-flight mutations cannot be accidentally dismissed mid-request.
+pub fn standard_dialog_loading(
+    dialog: Dialog,
+    title: impl Into<SharedString>,
+    description: Option<SharedString>,
+    loading: bool,
+    body: impl IntoElement,
+) -> Dialog {
+    standard_dialog(dialog, title, description, body)
+        .close_button(!loading)
+        .overlay_closable(!loading)
+        .keyboard(!loading)
 }
 
 /// Builds the standardized vertical form stack inside modal dialogs (`16px` spacing between fields).
@@ -163,10 +181,11 @@ pub fn open_confirm_dialog(
         let confirm_id = (id_prefix, 1_u64);
         let alert_id = (id_prefix, 2_u64);
         let on_confirm_click = on_confirm.clone();
-        standard_dialog(
+        standard_dialog_loading(
             dialog,
             title.clone(),
             target_label.clone(),
+            loading,
             Alert::warning(alert_id, warning_message.clone()),
         )
         .footer(standard_dialog_footer_loading(
@@ -392,28 +411,31 @@ pub fn open_edit_server_dialog(
         let body_save = body.clone();
         let store_save = store.clone();
         let server_id_save = server_id.clone();
-        standard_dialog(dialog, title.clone(), Some(desc.clone()), body.clone()).footer(
-            standard_dialog_footer_loading(
-                "edit-server-cancel",
-                "edit-server-confirm",
-                t!("app.common.save"),
-                ButtonVariant::Primary,
-                loading,
-                move |window, cx| {
-                    let Some(card) = body_save.read(cx).parse_card(cx) else {
-                        window.push_notification(
-                            Notification::error(t!("app.error.invalid_input")),
-                            cx,
-                        );
-                        return;
-                    };
-                    let sid = server_id_save.clone();
-                    with_store(&store_save, cx, |s, cx| {
-                        s.update_server_card(sid, card, true, window, cx);
-                    });
-                },
-            ),
+        standard_dialog_loading(
+            dialog,
+            title.clone(),
+            Some(desc.clone()),
+            loading,
+            body.clone(),
         )
+        .footer(standard_dialog_footer_loading(
+            "edit-server-cancel",
+            "edit-server-confirm",
+            t!("app.common.save"),
+            ButtonVariant::Primary,
+            loading,
+            move |window, cx| {
+                let Some(card) = body_save.read(cx).parse_card(cx) else {
+                    window
+                        .push_notification(Notification::error(t!("app.error.invalid_input")), cx);
+                    return;
+                };
+                let sid = server_id_save.clone();
+                with_store(&store_save, cx, |s, cx| {
+                    s.update_server_card(sid, card, true, window, cx);
+                });
+            },
+        ))
     });
 }
 
@@ -440,10 +462,11 @@ pub fn open_rename_member_dialog(
             .is_pending(&PendingOp::MemberAction(target_user_id));
         let input_save = input.clone();
         let store_save = store.clone();
-        standard_dialog(
+        standard_dialog_loading(
             dialog,
             title.clone(),
             Some(desc.clone()),
+            loading,
             dialog_field(
                 t!("app.server_settings.members.nickname"),
                 Input::new(&input).disabled(loading),
@@ -509,10 +532,11 @@ pub fn open_assign_role_dialog(
         let role_select_save = role_select.clone();
         let scope_select_save = scope_select.clone();
         let store_save = store.clone();
-        standard_dialog(
+        standard_dialog_loading(
             dialog,
             title.clone(),
             Some(desc.clone()),
+            loading,
             dialog_form()
                 .child(dialog_field(
                     t!("app.server_settings.invites.role"),
@@ -557,9 +581,10 @@ pub fn open_assign_role_dialog(
 }
 
 // Stateful body view for the Server Mute modal so RadioGroup selection updates live inside the
-// dialog overlay alongside the searchable Scope Select and duration/reason inputs.
+// dialog overlay alongside the searchable Scope Select, optional Member Select, and duration/reason inputs.
 struct MuteDialogBody {
     store: Entity<AppStore>,
+    member_select: Option<Entity<SelectState<SearchableVec<MemberOption>>>>,
     scope_select: Entity<SelectState<SearchableVec<SelectGroup<ScopeOption>>>>,
     kind: MuteKind,
     duration_input: Entity<InputState>,
@@ -574,6 +599,17 @@ impl Render for MuteDialogBody {
         let loading = self.store.read(cx).is_pending(&PendingOp::CreateMute);
 
         dialog_form()
+            .when_some(self.member_select.clone(), |form, member_select| {
+                form.child(dialog_field(
+                    t!("app.server_settings.mutes.member"),
+                    searchable_select(
+                        &member_select,
+                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        loading,
+                        t!("app.common.search_member"),
+                    ),
+                ))
+            })
             .child(dialog_field(
                 t!("app.server_settings.rbac.scope_type"),
                 searchable_select(
@@ -609,6 +645,297 @@ impl Render for MuteDialogBody {
     }
 }
 
+/// Opens the standardized modal dialog to reset a member's password with explicit confirmation
+/// and client-side password strength validation.
+pub fn open_reset_password_dialog(
+    store: Entity<AppStore>,
+    target_user_id: SnowflakeId,
+    member_label: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let new_pw_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.password_placeholder").to_string())
+            .masked(true)
+    });
+    let confirm_pw_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.password_placeholder").to_string())
+            .masked(true)
+    });
+    let title: SharedString = t!("app.server_settings.members.reset_password_title").into();
+    let desc: SharedString = format!(
+        "{member_label} — {}",
+        t!("app.server_settings.members.reset_password_desc")
+    )
+    .into();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store
+            .read(cx)
+            .is_pending(&PendingOp::MemberAction(target_user_id));
+        let new_pw_save = new_pw_input.clone();
+        let confirm_pw_save = confirm_pw_input.clone();
+        let store_save = store.clone();
+        standard_dialog_loading(
+            dialog,
+            title.clone(),
+            Some(desc.clone()),
+            loading,
+            dialog_form()
+                .child(dialog_field(
+                    t!("app.server_settings.members.new_password_label"),
+                    Input::new(&new_pw_input).mask_toggle().disabled(loading),
+                ))
+                .child(dialog_field(
+                    t!("app.server_settings.members.confirm_password_label"),
+                    Input::new(&confirm_pw_input)
+                        .mask_toggle()
+                        .disabled(loading),
+                )),
+        )
+        .footer(standard_dialog_footer_loading(
+            "reset-pw-cancel",
+            "reset-pw-confirm",
+            t!("app.server_settings.members.reset_password"),
+            ButtonVariant::Danger,
+            loading,
+            move |window, cx| {
+                let new_pw = new_pw_save.read(cx).value().to_string();
+                let confirm_pw = confirm_pw_save.read(cx).value().to_string();
+                let valid_strength = (8..=128).contains(&new_pw.len())
+                    && new_pw.bytes().any(|b| b.is_ascii_alphabetic())
+                    && new_pw.bytes().any(|b| b.is_ascii_digit());
+                if !valid_strength {
+                    window.push_notification(
+                        Notification::error(t!(
+                            "app.server_settings.members.password_requirements"
+                        )),
+                        cx,
+                    );
+                    return;
+                }
+                if new_pw != confirm_pw {
+                    window.push_notification(
+                        Notification::error(t!("app.server_settings.members.password_mismatch")),
+                        cx,
+                    );
+                    return;
+                }
+                with_store(&store_save, cx, |s, cx| {
+                    s.admin_reset_password(target_user_id, &new_pw, true, window, cx);
+                });
+            },
+        ))
+    });
+}
+
+/// Opens the standardized modal dialog to create a new scoped moderation mute from the Mutes tab,
+/// allowing the administrator to pick both target member and scope.
+pub fn open_create_mute_dialog(
+    store: Entity<AppStore>,
+    default_scope: ScopeRef,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(snap) = store.read(cx).snapshot().cloned() else {
+        return;
+    };
+    let member_options = build_member_options_from_summaries(&snap.users, Some(snap.self_state.id));
+    let default_member = snap
+        .users
+        .iter()
+        .find(|u| u.id != snap.self_state.id)
+        .map(|u| u.id);
+    let member_select = cx.new(|cx| {
+        let mut st = SelectState::new(member_options, None, window, cx).searchable(true);
+        if let Some(uid) = default_member {
+            st.set_selected_value(&uid, window, cx);
+        }
+        st
+    });
+
+    let scope_groups = build_scope_groups(&snap);
+    let scope_select = cx.new(|cx| {
+        let mut st = SelectState::new(scope_groups, None, window, cx).searchable(true);
+        st.set_selected_value(&default_scope, window, cx);
+        st
+    });
+    let duration_input = cx.new(|cx| InputState::new(window, cx).default_value("30"));
+    let reason_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.server_settings.mutes.reason_placeholder").to_string())
+    });
+
+    let body = cx.new(|_| MuteDialogBody {
+        store: store.clone(),
+        member_select: Some(member_select),
+        scope_select,
+        kind: MuteKind::Voice,
+        duration_input,
+        reason_input,
+    });
+
+    let title: SharedString = t!("app.server_settings.mutes.create_mute").into();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store.read(cx).is_pending(&PendingOp::CreateMute);
+        let body_save = body.clone();
+        let store_save = store.clone();
+        standard_dialog_loading(dialog, title.clone(), None, loading, body.clone()).footer(
+            standard_dialog_footer_loading(
+                "create-mute-cancel",
+                "create-mute-confirm",
+                t!("app.members.mute_confirm"),
+                ButtonVariant::Primary,
+                loading,
+                move |window, cx| {
+                    let (target_uid, scope, kind, duration_raw, reason) = {
+                        let st = body_save.read(cx);
+                        let uid = st
+                            .member_select
+                            .as_ref()
+                            .and_then(|sel| sel.read(cx).selected_value().copied());
+                        let scope = st
+                            .scope_select
+                            .read(cx)
+                            .selected_value()
+                            .copied()
+                            .unwrap_or_else(ScopeRef::server);
+                        let duration_raw = st.duration_input.read(cx).value().trim().to_string();
+                        let reason = st.reason_input.read(cx).value().to_string();
+                        (uid, scope, st.kind, duration_raw, reason)
+                    };
+                    let Some(user_id) = target_uid else {
+                        window.push_notification(
+                            Notification::error(t!("app.error.invalid_input")),
+                            cx,
+                        );
+                        return;
+                    };
+                    let duration = if duration_raw.is_empty() {
+                        None
+                    } else {
+                        match duration_raw.parse::<u64>() {
+                            Ok(0) => None,
+                            Ok(mins) => Some(mins),
+                            Err(_) => {
+                                window.push_notification(
+                                    Notification::error(t!("app.error.invalid_input")),
+                                    cx,
+                                );
+                                return;
+                            }
+                        }
+                    };
+                    with_store(&store_save, cx, |s, cx| {
+                        s.create_mute(
+                            CreateMuteInput {
+                                scope,
+                                user_id,
+                                kind,
+                                duration_minutes: duration,
+                                reason,
+                            },
+                            true,
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ),
+        )
+    });
+}
+
+/// Opens the standardized modal dialog to edit an existing moderation mute's duration or reason.
+pub fn open_edit_mute_dialog(
+    store: Entity<AppStore>,
+    mute: Mute,
+    member_name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let default_mins = match mute.expires_at {
+        None => "0".to_string(),
+        Some(expires_ms) => {
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let rem_mins = (expires_ms.saturating_sub(now_ms).max(60_000) + 59_999) / 60_000;
+            rem_mins.to_string()
+        }
+    };
+    let duration_input = cx.new(|cx| InputState::new(window, cx).default_value(default_mins));
+    let reason_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.server_settings.mutes.reason_placeholder").to_string())
+            .default_value(mute.reason.clone())
+    });
+    let mute_id = mute.id;
+    let etag = mute.etag();
+    let title: SharedString = t!("app.server_settings.mutes.edit_mute").into();
+    let desc: SharedString = format!(
+        "{member_name} — {}",
+        t!("app.server_settings.mutes.edit_mute_desc")
+    )
+    .into();
+
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let loading = store.read(cx).is_pending(&PendingOp::MuteMutate(mute_id));
+        let duration_save = duration_input.clone();
+        let reason_save = reason_input.clone();
+        let store_save = store.clone();
+        let etag_save = etag.clone();
+        standard_dialog_loading(
+            dialog,
+            title.clone(),
+            Some(desc.clone()),
+            loading,
+            dialog_form()
+                .child(dialog_field(
+                    t!("app.server_settings.mutes.duration_minutes"),
+                    Input::new(&duration_input).disabled(loading),
+                ))
+                .child(dialog_field(
+                    t!("app.server_settings.mutes.reason"),
+                    Input::new(&reason_input).disabled(loading),
+                )),
+        )
+        .footer(standard_dialog_footer_loading(
+            "edit-mute-cancel",
+            "edit-mute-confirm",
+            t!("app.common.save"),
+            ButtonVariant::Primary,
+            loading,
+            move |window, cx| {
+                let duration_raw = duration_save.read(cx).value().trim().to_string();
+                let duration = if duration_raw.is_empty() {
+                    None
+                } else {
+                    match duration_raw.parse::<u64>() {
+                        Ok(0) => None,
+                        Ok(mins) => Some(mins),
+                        Err(_) => {
+                            window.push_notification(
+                                Notification::error(t!("app.error.invalid_input")),
+                                cx,
+                            );
+                            return;
+                        }
+                    }
+                };
+                let reason = reason_save.read(cx).value().to_string();
+                with_store(&store_save, cx, |s, cx| {
+                    s.update_mute(mute_id, &etag_save, duration, &reason, true, window, cx);
+                });
+            },
+        ))
+    });
+}
+
 /// Opens the standardized modal dialog to apply a scoped server moderation mute (`Voice`,
 /// `Desktop Audio`, or `Text`) to `target_user_id`.
 pub fn open_member_mute_dialog(
@@ -637,6 +964,7 @@ pub fn open_member_mute_dialog(
 
     let body = cx.new(|_| MuteDialogBody {
         store: store.clone(),
+        member_select: None,
         scope_select,
         kind: MuteKind::Voice,
         duration_input,
@@ -650,43 +978,48 @@ pub fn open_member_mute_dialog(
         let loading = store.read(cx).is_pending(&PendingOp::CreateMute);
         let body_save = body.clone();
         let store_save = store.clone();
-        standard_dialog(dialog, title.clone(), Some(desc.clone()), body.clone()).footer(
-            standard_dialog_footer_loading(
-                "mute-dlg-cancel",
-                "mute-dlg-confirm",
-                t!("app.members.mute_confirm"),
-                ButtonVariant::Primary,
-                loading,
-                move |window, cx| {
-                    let (scope, kind, duration, reason) = {
-                        let st = body_save.read(cx);
-                        let scope = st
-                            .scope_select
-                            .read(cx)
-                            .selected_value()
-                            .copied()
-                            .unwrap_or_else(ScopeRef::server);
-                        let duration = st.duration_input.read(cx).value().parse::<u64>().ok();
-                        let reason = st.reason_input.read(cx).value().to_string();
-                        (scope, st.kind, duration, reason)
-                    };
-                    with_store(&store_save, cx, |s, cx| {
-                        s.create_mute(
-                            CreateMuteInput {
-                                scope,
-                                user_id: target_user_id,
-                                kind,
-                                duration_minutes: duration,
-                                reason,
-                            },
-                            true,
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            ),
+        standard_dialog_loading(
+            dialog,
+            title.clone(),
+            Some(desc.clone()),
+            loading,
+            body.clone(),
         )
+        .footer(standard_dialog_footer_loading(
+            "mute-dlg-cancel",
+            "mute-dlg-confirm",
+            t!("app.members.mute_confirm"),
+            ButtonVariant::Primary,
+            loading,
+            move |window, cx| {
+                let (scope, kind, duration, reason) = {
+                    let st = body_save.read(cx);
+                    let scope = st
+                        .scope_select
+                        .read(cx)
+                        .selected_value()
+                        .copied()
+                        .unwrap_or_else(ScopeRef::server);
+                    let duration = st.duration_input.read(cx).value().parse::<u64>().ok();
+                    let reason = st.reason_input.read(cx).value().to_string();
+                    (scope, st.kind, duration, reason)
+                };
+                with_store(&store_save, cx, |s, cx| {
+                    s.create_mute(
+                        CreateMuteInput {
+                            scope,
+                            user_id: target_user_id,
+                            kind,
+                            duration_minutes: duration,
+                            reason,
+                        },
+                        true,
+                        window,
+                        cx,
+                    );
+                });
+            },
+        ))
     });
 }
 

@@ -343,9 +343,15 @@ impl ServerSettingsView {
             .sync_from_snapshot(snap, locale_tag, window, cx);
         let store = self.store.clone();
         let can_create_group = snap.has_server_perm(Permission::GroupCreate);
-        let can_create_ch = snap.has_server_perm(Permission::ChannelCreate);
-        let can_create_temp = snap.has_server_perm(Permission::ChannelCreateTemporary);
         let selected_group = self.channels.selected_group;
+        let can_create_ch = selected_group.map_or_else(
+            || snap.has_server_perm(Permission::ChannelCreate),
+            |gid| snap.has_group_perm(gid, Permission::ChannelCreate),
+        );
+        let can_create_temp = selected_group.map_or_else(
+            || snap.has_server_perm(Permission::ChannelCreateTemporary),
+            |gid| snap.has_group_perm(gid, Permission::ChannelCreateTemporary),
+        );
         let target = self.channels.target;
 
         let groups = snap.sorted_groups();
@@ -408,6 +414,8 @@ impl ServerSettingsView {
                                 let bucket_active = selected_group == Some(gid);
                                 let editing_group = target == Some(ManagedTarget::Group(gid));
                                 let has_children = snap.has_channels_in_group(gid);
+                                let can_manage_group =
+                                    snap.has_group_perm(gid, Permission::GroupManage);
                                 let group_busy =
                                     store.read(cx).is_pending(&PendingOp::GroupMutate(gid));
                                 let icon = if group.visibility == Visibility::Private {
@@ -423,7 +431,7 @@ impl ServerSettingsView {
                                     bucket_active,
                                     editing_group,
                                     None,
-                                    Some(
+                                    can_manage_group.then(|| {
                                         Button::new(("mgmt-grp-del", gid.raw() as u64))
                                             .ghost()
                                             .danger()
@@ -471,8 +479,8 @@ impl ServerSettingsView {
                                                     );
                                                 }
                                             })
-                                            .into_any_element(),
-                                    ),
+                                            .into_any_element()
+                                    }),
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -574,6 +582,8 @@ impl ServerSettingsView {
                                 let cid = ch.id;
                                 let etag = ch.etag();
                                 let selected = target == Some(ManagedTarget::Channel(cid));
+                                let can_manage_ch =
+                                    snap.has_channel_perm(cid, Permission::ChannelManage);
                                 let ch_busy =
                                     store.read(cx).is_pending(&PendingOp::ChannelMutate(cid));
                                 let icon = match ch.mode {
@@ -596,7 +606,7 @@ impl ServerSettingsView {
                                     selected,
                                     selected,
                                     badge,
-                                    Some(
+                                    can_manage_ch.then(|| {
                                         Button::new(("mgmt-ch-del", cid.raw() as u64))
                                             .ghost()
                                             .danger()
@@ -638,8 +648,8 @@ impl ServerSettingsView {
                                                     );
                                                 }
                                             })
-                                            .into_any_element(),
-                                    ),
+                                            .into_any_element()
+                                    }),
                                     cx,
                                 )
                                 .on_click(cx.listener(
@@ -690,10 +700,39 @@ impl ServerSettingsView {
                     .pl_4()
                     .gap_4()
                     .when_some(target, |col, active_target| {
+                        let (can_manage_target, show_acl_tab) = match active_target {
+                            ManagedTarget::Group(gid) => {
+                                let is_private = snap
+                                    .group_by_id(gid)
+                                    .is_some_and(|g| g.visibility == Visibility::Private);
+                                let can_manage = snap.has_group_perm(gid, Permission::GroupManage);
+                                (can_manage, is_private && can_manage)
+                            }
+                            ManagedTarget::Channel(cid) => {
+                                let is_private = snap
+                                    .channel_by_id(cid)
+                                    .is_some_and(|c| c.visibility == Visibility::Private);
+                                let can_manage =
+                                    snap.has_channel_perm(cid, Permission::ChannelManage);
+                                let can_invite =
+                                    snap.has_channel_perm(cid, Permission::ChannelInvite);
+                                (can_manage, is_private && (can_manage || can_invite))
+                            }
+                        };
+                        let active_sub_tab = if show_acl_tab {
+                            if !can_manage_target {
+                                1
+                            } else {
+                                self.channels.sub_tab.min(1)
+                            }
+                        } else {
+                            0
+                        };
+
                         col.child(
                             TabBar::new("channels-inspector-tabs")
                                 .underline()
-                                .selected_index(self.channels.sub_tab)
+                                .selected_index(active_sub_tab)
                                 .on_click(cx.listener(|this, idx, _, cx| {
                                     this.channels.sub_tab = *idx;
                                     cx.notify();
@@ -701,22 +740,27 @@ impl ServerSettingsView {
                                 .child(
                                     Tab::new().label(t!("app.server_settings.channels.tab_basic")),
                                 )
-                                .child(
-                                    Tab::new().label(t!("app.server_settings.channels.tab_acl")),
-                                ),
+                                .when(show_acl_tab, |bar| {
+                                    bar.child(
+                                        Tab::new()
+                                            .label(t!("app.server_settings.channels.tab_acl")),
+                                    )
+                                }),
                         )
-                        .child(if self.channels.sub_tab == 0 {
+                        .child(if active_sub_tab == 0 {
                             match active_target {
                                 ManagedTarget::Group(gid) => {
                                     if let Some(group) = snap.group_by_id(gid) {
-                                        self.render_group_editor(group, cx).into_any_element()
+                                        self.render_group_editor(group, can_manage_target, cx)
+                                            .into_any_element()
                                     } else {
                                         div().into_any_element()
                                     }
                                 }
                                 ManagedTarget::Channel(cid) => {
                                     if let Some(ch) = snap.channel_by_id(cid) {
-                                        self.render_channel_editor(ch, cx).into_any_element()
+                                        self.render_channel_editor(ch, can_manage_target, cx)
+                                            .into_any_element()
                                     } else {
                                         div().into_any_element()
                                     }

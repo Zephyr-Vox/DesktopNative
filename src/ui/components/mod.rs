@@ -30,7 +30,7 @@ pub use games::{localized_game_name, localized_game_name_for_locale};
 pub use hotkey_input::hotkey_setting_field;
 pub use labels::{
     audio_device_label, close_hide_action_label, desktop_quick_source_label, desktop_source_icon,
-    desktop_source_label, format_activity_text, localized_activity_name, localized_activity_type,
-    localized_feature_name,
+    desktop_source_label, format_activity_text, format_relative_expiry, localized_activity_name,
+    localized_activity_type, localized_feature_name, localized_permission_label,
 };
 pub use skeletons::{render_list_skeleton, render_resource_error, render_workspace_skeleton};

@@ -62,7 +62,15 @@ impl ServerSettingsView {
         let locale = store.read(cx).locale();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
-        let store_sub = cx.observe(&store, |_, _, cx| cx.notify());
+        let store_sub = cx.observe(&store, |this, store, cx| {
+            if !matches!(
+                store.read(cx).active_overlay(),
+                ActiveOverlay::ServerSettings(_)
+            ) {
+                this.last_synced_tab = None;
+            }
+            cx.notify();
+        });
 
         Self {
             store,
@@ -86,6 +94,7 @@ impl ServerSettingsView {
         }
         self.last_locale = locale;
         self.channels.sync_placeholders(window, cx);
+        self.members.sync_placeholders(window, cx);
     }
 
     // Synchronizes externally requested server settings tabs and dynamic RBAC tab visibility.
@@ -809,7 +818,7 @@ impl Render for ServerSettingsView {
 
         let mut community_pages = Vec::new();
         if snap.has_server_perm(Permission::UserRead)
-            || snap.has_server_perm(Permission::MemberMute)
+            || snap.has_perm_anywhere(Permission::MemberMute)
         {
             community_pages.push(self.build_members_page(view.clone()));
             visible_tabs.push(ServerSettingsTab::Members);

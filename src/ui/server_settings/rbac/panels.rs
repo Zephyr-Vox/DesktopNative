@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    accent_tag, labeled_button_loading, render_list_skeleton, render_resource_error, secondary_tag,
-    setting_select_row, warning_tag,
+    accent_tag, labeled_button_loading, localized_permission_label, render_list_skeleton,
+    render_resource_error, secondary_tag, setting_select_row, warning_tag,
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::server_settings::ServerSettingsView;
@@ -445,55 +445,53 @@ impl ServerSettingsView {
                         ),
                 ),
             )
-            .child(
-                GroupBox::new().id("rbac-cfg-matrix-box").outline().child(
-                    v_flex()
-                        .w_full()
-                        .children(roles.into_iter().enumerate().map(|(r_idx, role)| {
-                            let role_key = role.key.clone();
-                            let is_owner_row = role.key == "owner";
-                            let granted = self
-                                .rbac
-                                .config_draft
-                                .get(&role_key)
-                                .cloned()
-                                .unwrap_or_default();
+            .child(GroupBox::new().id("rbac-cfg-matrix-box").outline().child(
+                v_flex().w_full().children({
+                    let self_rank = snap.self_server_rank();
+                    let is_owner = snap.is_owner();
+                    roles.into_iter().enumerate().map(move |(r_idx, role)| {
+                        let role_key = role.key.clone();
+                        let is_owner_row = role.key == "owner";
+                        let rank_locked = role.immutable || (!is_owner && role.rank >= self_rank);
+                        let granted = self
+                            .rbac
+                            .config_draft
+                            .get(&role_key)
+                            .cloned()
+                            .unwrap_or_default();
 
-                            v_flex()
-                                .w_full()
-                                .gap_2p5()
-                                .when(r_idx > 0, |sec| {
-                                    sec.mt_4()
-                                        .pt_4()
-                                        .border_t_1()
-                                        .border_color(cx.theme().border)
-                                })
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_semibold()
-                                                .child(role.display_name.clone()),
-                                        )
-                                        .child(secondary_tag(role_key.clone()))
-                                        .when(is_owner_row, |r| r.child(warning_tag("*"))),
-                                )
-                                .when(!is_owner_row, |card| {
-                                    card.child(h_flex().flex_wrap().gap_x_4().gap_y_2().children(
-                                        allowed_perms.iter().enumerate().map(|(p_idx, &perm)| {
-                                            let checked = granted.contains(&perm);
-                                            let can_grant = snap.has_server_perm(perm);
-                                            let role_key = role_key.clone();
-                                            Checkbox::new((
-                                                "cfg-perm",
-                                                (r_idx * 100 + p_idx) as u64,
-                                            ))
+                        v_flex()
+                            .w_full()
+                            .gap_2p5()
+                            .when(r_idx > 0, |sec| {
+                                sec.mt_4()
+                                    .pt_4()
+                                    .border_t_1()
+                                    .border_color(cx.theme().border)
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(role.display_name.clone()),
+                                    )
+                                    .child(secondary_tag(role_key.clone()))
+                                    .when(is_owner_row, |r| r.child(warning_tag("*"))),
+                            )
+                            .when(!is_owner_row, |card| {
+                                card.child(h_flex().flex_wrap().gap_x_4().gap_y_2().children(
+                                    allowed_perms.iter().enumerate().map(|(p_idx, &perm)| {
+                                        let checked = granted.contains(&perm);
+                                        let can_grant = snap.has_server_perm(perm);
+                                        let role_key = role_key.clone();
+                                        Checkbox::new(("cfg-perm", (r_idx * 100 + p_idx) as u64))
                                             .checked(checked)
-                                            .disabled(!can_grant || saving_cfg)
-                                            .label(perm.as_str())
+                                            .disabled(rank_locked || !can_grant || saving_cfg)
+                                            .label(localized_permission_label(perm))
                                             .on_change(cx.listener(move |this, val, _, cx| {
                                                 let entry = this
                                                     .rbac
@@ -507,12 +505,12 @@ impl ServerSettingsView {
                                                 }
                                                 cx.notify();
                                             }))
-                                        }),
-                                    ))
-                                })
-                        })),
-                ),
-            )
+                                    }),
+                                ))
+                            })
+                    })
+                }),
+            ))
             .into_any_element()
     }
 
@@ -525,7 +523,25 @@ impl ServerSettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         store.update(cx, |s, cx| s.ensure_users(cx));
-        let Some(users) = store.read(cx).users_resource().data().cloned() else {
+        let users_res = store.read(cx).users_resource().clone();
+        if let Some(err) = users_res.error()
+            && users_res.data().is_none()
+        {
+            let retry_store = store.clone();
+            return GroupBox::new()
+                .id("owner-transfer-box")
+                .outline()
+                .child(render_resource_error(
+                    "owner-transfer-users-error",
+                    err,
+                    move |_, cx| {
+                        with_store(&retry_store, cx, |s, cx| s.retry_users(cx));
+                    },
+                    cx,
+                ))
+                .into_any_element();
+        }
+        let Some(users) = users_res.data().cloned() else {
             return GroupBox::new()
                 .id("owner-transfer-box")
                 .outline()

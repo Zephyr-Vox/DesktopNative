@@ -64,8 +64,10 @@ pub enum PendingOp {
     DeleteInvite(SnowflakeId),
     /// Creating a new custom RBAC role.
     CreateRole,
-    /// Editing or deleting a specific RBAC role by immutable key.
-    RoleMutate(String),
+    /// Updating a specific RBAC role's display name or rank by immutable key.
+    RoleUpdate(String),
+    /// Deleting a specific custom RBAC role by immutable key.
+    RoleDelete(String),
     /// Assigning a new scoped role binding.
     CreateBinding,
     /// Removing a specific scoped role binding.

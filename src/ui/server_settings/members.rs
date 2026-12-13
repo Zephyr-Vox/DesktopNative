@@ -2,22 +2,26 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    accent_tag, danger_tag, labeled_button, labeled_button_loading, render_list_skeleton,
-    render_resource_error, secondary_tag, setting_divided_row, setting_select_row, user_avatar,
+    accent_tag, danger_tag, format_relative_expiry, labeled_button, labeled_button_loading,
+    render_list_skeleton, render_resource_error, secondary_tag, setting_divided_row,
+    setting_select_row, user_avatar,
 };
-use crate::ui::dialogs::{open_confirm_dialog, open_rename_member_dialog};
+use crate::ui::dialogs::{
+    open_confirm_dialog, open_rename_member_dialog, open_reset_password_dialog,
+};
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::tokens::{modal_heading, tabular_numerals};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
+    notification::Notification,
     select::{SearchableVec, SelectEvent, SelectState},
     spinner::Spinner,
     tab::{Tab, TabBar},
@@ -33,6 +37,10 @@ use rust_i18n::t;
 pub struct MembersInvitesState {
     /// Active sub-tab inside Members (`0 = Members`, `1 = Server Mutes`).
     pub sub_tab: usize,
+    /// Search input filtering the server member management table.
+    pub search_input: Entity<InputState>,
+    /// Current case-insensitive filter query for the member management table.
+    pub search_query: String,
     /// Selected non-owner role key for new invites.
     pub invite_role_key: String,
     /// Searchable role dropdown for new invites.
@@ -43,12 +51,22 @@ pub struct MembersInvitesState {
     pub invite_uses_input: Entity<InputState>,
     /// Expiration hours input for new invites.
     pub invite_hours_input: Entity<InputState>,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl MembersInvitesState {
     /// Initializes member/invite form inputs and searchable role dropdown state.
     pub fn new(window: &mut Window, cx: &mut Context<ServerSettingsView>) -> Self {
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.members.search_placeholder").to_string())
+        });
+        let search_sub = cx.subscribe(&search_input, |this, input, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.members.search_query = input.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
         let invite_role_select = cx.new(|cx| {
             SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
         });
@@ -64,13 +82,22 @@ impl MembersInvitesState {
         );
         Self {
             sub_tab: 0,
+            search_input,
+            search_query: String::new(),
             invite_role_key: "member".to_string(),
             invite_role_select,
             invite_role_sync_key: String::new(),
             invite_uses_input: cx.new(|cx| InputState::new(window, cx).default_value("1")),
             invite_hours_input: cx.new(|cx| InputState::new(window, cx).default_value("24")),
-            _sub: sub,
+            _subs: vec![search_sub, sub],
         }
+    }
+
+    /// Updates localized input placeholders when the UI locale changes.
+    pub fn sync_placeholders(&self, window: &mut Window, cx: &mut Context<ServerSettingsView>) {
+        self.search_input.update(cx, |input, cx| {
+            input.set_placeholder(t!("app.members.search_placeholder").to_string(), window, cx);
+        });
     }
 
     // Rebuilds invite role dropdown options when server roles change.
@@ -119,7 +146,7 @@ impl ServerSettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let can_read_users = snap.has_server_perm(Permission::UserRead);
-        let can_mute = snap.has_server_perm(Permission::MemberMute);
+        let can_mute = snap.has_perm_anywhere(Permission::MemberMute);
 
         if can_read_users && can_mute {
             let active = self.members.sub_tab.min(1);
@@ -186,14 +213,42 @@ impl ServerSettingsView {
         let can_update = snap.has_server_perm(Permission::UserUpdate);
         let can_kick = snap.has_server_perm(Permission::UserKick);
         let can_delete = snap.has_server_perm(Permission::UserDelete);
+        let needle = self.members.search_query.trim().to_ascii_lowercase();
+        let filtered_users: Vec<UserDetail> = users
+            .into_iter()
+            .filter(|u| {
+                needle.is_empty()
+                    || u.nickname.to_ascii_lowercase().contains(&needle)
+                    || u.username.to_ascii_lowercase().contains(&needle)
+            })
+            .collect();
+        let role_names: std::collections::HashMap<&str, &str> = snap
+            .roles
+            .iter()
+            .map(|r| (r.key.as_str(), r.display_name.as_str()))
+            .collect();
 
-        GroupBox::new()
-            .id("members-list-box")
-            .outline()
+        v_flex()
+            .w_full()
+            .gap_3()
             .child(
-                v_flex()
-                    .w_full()
-                    .children(users.into_iter().enumerate().map(|(idx, user)| {
+                Input::new(&self.members.search_input)
+                    .cleanable(true)
+                    .prefix(Icon::new(IconName::Search).xsmall()),
+            )
+            .child(
+                GroupBox::new().id("members-list-box").outline().child(
+                    v_flex()
+                        .w_full()
+                        .when(filtered_users.is_empty(), |col| {
+                            col.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("app.server_settings.members.empty_search")),
+                            )
+                        })
+                        .children(filtered_users.into_iter().enumerate().map(|(idx, user)| {
                         let uid = user.id;
                         let current_nick = user.nickname.clone();
                         let is_self = uid == snap.self_state.id;
@@ -201,6 +256,7 @@ impl ServerSettingsView {
                         let destructive_protected = is_self || is_owner;
                         let row_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
                         let avatar_image = store.read(cx).avatar_source(user.avatar.as_deref());
+                        let member_label = format!("{} (@{})", user.nickname, user.username);
 
                         h_flex()
                             .w_full()
@@ -259,9 +315,13 @@ impl ServerSettingsView {
                                     .items_center()
                                     .flex_wrap()
                                     .gap_1p5()
-                                    .children(
-                                        user.roles.iter().map(|role| secondary_tag(role.clone())),
-                                    )
+                                    .children(user.roles.iter().map(|role_key| {
+                                        let label = role_names
+                                            .get(role_key.as_str())
+                                            .copied()
+                                            .unwrap_or(role_key.as_str());
+                                        secondary_tag(label.to_string())
+                                    }))
                                     .when(user.banned, |r| {
                                         r.child(danger_tag(t!("app.common.banned")))
                                     }),
@@ -301,7 +361,9 @@ impl ServerSettingsView {
                                                 }),
                                         )
                                     })
-                                    .when(can_update && !is_owner, |row| {
+                                    .when(can_update && !destructive_protected, |row| {
+                                        let store = store.clone();
+                                        let member_label = member_label.clone();
                                         row.child(
                                             Button::new(("usr-reset-pw", uid.raw() as u64))
                                                 .outline()
@@ -310,35 +372,50 @@ impl ServerSettingsView {
                                                 .label(t!(
                                                     "app.server_settings.members.reset_password"
                                                 ))
-                                                .on_click({
-                                                    let store = store.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.admin_reset_password(
-                                                                uid,
-                                                                "ResetPass123",
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }
+                                                .on_click(move |_, window, cx| {
+                                                    open_reset_password_dialog(
+                                                        store.clone(),
+                                                        uid,
+                                                        member_label.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }),
                                         )
                                     })
                                     .when(can_kick && !destructive_protected, |row| {
+                                        let store = store.clone();
+                                        let member_label = member_label.clone();
                                         row.child(
                                             Button::new(("usr-kick", uid.raw() as u64))
                                                 .outline()
                                                 .small()
                                                 .disabled(row_busy)
                                                 .label(t!("app.server_settings.members.kick"))
-                                                .on_click({
-                                                    let store = store.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.admin_kick_user(uid, window, cx);
-                                                        });
-                                                    }
+                                                .on_click(move |_, window, cx| {
+                                                    let store_confirm = store.clone();
+                                                    open_confirm_dialog(
+                                                        store.clone(),
+                                                        PendingOp::MemberAction(uid),
+                                                        "confirm-kick-member",
+                                                        t!("app.confirm.kick_member_title"),
+                                                        Some(member_label.clone().into()),
+                                                        t!("app.confirm.kick_member_desc"),
+                                                        t!("app.server_settings.members.kick"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.admin_kick_user(
+                                                                        uid, true, window, cx,
+                                                                    );
+                                                                },
+                                                            );
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
                                                 }),
                                         )
                                     })
@@ -446,6 +523,7 @@ impl ServerSettingsView {
                                     }),
                             )
                     })),
+                ),
             )
             .into_any_element()
     }
@@ -602,20 +680,55 @@ impl ServerSettingsView {
                                     .primary()
                                     .on_click(cx.listener(
                                         |this, _, window, cx| {
-                                            let uses = this
+                                            let uses_raw = this
                                                 .members
                                                 .invite_uses_input
                                                 .read(cx)
                                                 .value()
-                                                .parse::<u32>()
-                                                .unwrap_or(1);
-                                            let hours = this
+                                                .trim()
+                                                .to_string();
+                                            let Ok(uses) = uses_raw.parse::<u32>() else {
+                                                window.push_notification(
+                                                    Notification::error(t!(
+                                                        "app.error.invalid_input"
+                                                    )),
+                                                    cx,
+                                                );
+                                                return;
+                                            };
+                                            if uses == 0 {
+                                                window.push_notification(
+                                                    Notification::error(t!(
+                                                        "app.error.invalid_input"
+                                                    )),
+                                                    cx,
+                                                );
+                                                return;
+                                            }
+                                            let hours_raw = this
                                                 .members
                                                 .invite_hours_input
                                                 .read(cx)
                                                 .value()
-                                                .parse::<u32>()
-                                                .ok();
+                                                .trim()
+                                                .to_string();
+                                            let hours = if hours_raw.is_empty() {
+                                                None
+                                            } else {
+                                                match hours_raw.parse::<u32>() {
+                                                    Ok(0) => None,
+                                                    Ok(h) => Some(h),
+                                                    Err(_) => {
+                                                        window.push_notification(
+                                                            Notification::error(t!(
+                                                                "app.error.invalid_input"
+                                                            )),
+                                                            cx,
+                                                        );
+                                                        return;
+                                                    }
+                                                }
+                                            };
                                             let role_key = this.members.invite_role_key.clone();
                                             let store = this.store.clone();
                                             with_store(&store, cx, |s, cx| {
@@ -653,10 +766,22 @@ impl ServerSettingsView {
                         (None, None) => render_list_skeleton(3, false, cx).into_any_element(),
                         (Some(invites), _) => v_flex()
                             .w_full()
+                            .when(invites.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.server_settings.invites.empty")),
+                                )
+                            })
                             .children(invites.into_iter().enumerate().map(|(idx, inv)| {
                                 let inv_id = inv.id;
                                 let deleting =
                                     store.read(cx).is_pending(&PendingOp::DeleteInvite(inv_id));
+                                let expiry_label = format_relative_expiry(
+                                    inv.expires_at,
+                                    t!("app.server_settings.invites.never_expires").into(),
+                                );
                                 h_flex()
                                     .w_full()
                                     .gap_4()
@@ -677,7 +802,7 @@ impl ServerSettingsView {
                                     )
                                     .child(
                                         div()
-                                            .w(px(156.))
+                                            .w(px(140.))
                                             .flex_shrink_0()
                                             .text_sm()
                                             .font_features(tabular_numerals())
@@ -688,14 +813,21 @@ impl ServerSettingsView {
                                             )),
                                     )
                                     .child(
-                                        div()
+                                        h_flex()
                                             .flex_1()
                                             .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .font_features(tabular_numerals())
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("#{}", inv.id)),
+                                            .items_center()
+                                            .gap_2()
+                                            .child(secondary_tag(expiry_label))
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .font_features(tabular_numerals())
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!("#{}", inv.id)),
+                                            ),
                                     )
                                     .child(
                                         labeled_button_loading(

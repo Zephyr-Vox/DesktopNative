@@ -3,7 +3,7 @@
 use crate::app::{AppStore, PendingOp};
 use crate::ui::components::visibility_toggle_group;
 use crate::ui::dialogs::{
-    dialog_field, dialog_form, standard_dialog, standard_dialog_footer_loading,
+    dialog_field, dialog_form, standard_dialog_footer_loading, standard_dialog_loading,
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::ManagedTarget;
@@ -52,7 +52,7 @@ impl ServerSettingsView {
             let body_save = body.clone();
             let store_save = store.clone();
             let view_save = view.clone();
-            standard_dialog(dialog, title.clone(), None, body.clone()).footer(
+            standard_dialog_loading(dialog, title.clone(), None, loading, body.clone()).footer(
                 standard_dialog_footer_loading(
                     "new-group-cancel",
                     "new-group-confirm",
@@ -147,60 +147,65 @@ impl ServerSettingsView {
             let body_save = body.clone();
             let store_save = store.clone();
             let view_save = view.clone();
-            standard_dialog(dialog, title.clone(), group_desc.clone(), body.clone()).footer(
-                standard_dialog_footer_loading(
-                    "new-ch-cancel",
-                    "new-ch-confirm",
-                    t!("app.common.create"),
-                    ButtonVariant::Primary,
-                    loading,
-                    move |window, cx| {
-                        let (name, mode, temporary, visibility, capacity) = {
-                            let st = body_save.read(cx);
-                            let name = st.name_input.read(cx).value().trim().to_string();
-                            let cap = st
-                                .capacity_input
-                                .read(cx)
-                                .value()
-                                .parse::<u16>()
-                                .unwrap_or(64)
-                                .clamp(1, 256);
-                            let temp = st.mode == ChannelMode::Voice && st.temporary;
-                            (name, st.mode, temp, st.visibility, cap)
-                        };
-                        let final_name = if name.is_empty() {
-                            t!("app.server_settings.channels.new_channel").to_string()
-                        } else {
-                            name
-                        };
-                        let view_after = view_save.clone();
-                        store_save.update(cx, |s, cx| {
-                            s.create_channel(
-                                CreateChannelInput {
-                                    group_id: parent_group,
-                                    name: final_name,
-                                    mode,
-                                    temporary,
-                                    visibility,
-                                    capacity,
-                                    position: 10,
-                                    pinned: false,
-                                },
-                                window,
-                                cx,
-                                move |ch, _, cx| {
-                                    view_after.update(cx, |this, cx| {
-                                        this.channels.selected_group = ch.group_id;
-                                        this.channels.target = Some(ManagedTarget::Channel(ch.id));
-                                        this.channels.hydrated_key.clear();
-                                        cx.notify();
-                                    });
-                                },
-                            );
-                        });
-                    },
-                ),
+            standard_dialog_loading(
+                dialog,
+                title.clone(),
+                group_desc.clone(),
+                loading,
+                body.clone(),
             )
+            .footer(standard_dialog_footer_loading(
+                "new-ch-cancel",
+                "new-ch-confirm",
+                t!("app.common.create"),
+                ButtonVariant::Primary,
+                loading,
+                move |window, cx| {
+                    let (name, mode, temporary, visibility, capacity) = {
+                        let st = body_save.read(cx);
+                        let name = st.name_input.read(cx).value().trim().to_string();
+                        let cap = st
+                            .capacity_input
+                            .read(cx)
+                            .value()
+                            .parse::<u16>()
+                            .unwrap_or(64)
+                            .clamp(1, 256);
+                        let temp = st.mode == ChannelMode::Voice && st.temporary;
+                        (name, st.mode, temp, st.visibility, cap)
+                    };
+                    let final_name = if name.is_empty() {
+                        t!("app.server_settings.channels.new_channel").to_string()
+                    } else {
+                        name
+                    };
+                    let view_after = view_save.clone();
+                    store_save.update(cx, |s, cx| {
+                        s.create_channel(
+                            CreateChannelInput {
+                                group_id: parent_group,
+                                name: final_name,
+                                mode,
+                                temporary,
+                                visibility,
+                                capacity,
+                                position: 10,
+                                pinned: false,
+                            },
+                            window,
+                            cx,
+                            move |ch, _, cx| {
+                                view_after.update(cx, |this, cx| {
+                                    this.channels.selected_group = ch.group_id;
+                                    this.channels.target = Some(ManagedTarget::Channel(ch.id));
+                                    this.channels.hydrated_key.clear();
+                                    cx.notify();
+                                });
+                            },
+                        );
+                    });
+                },
+            ))
         });
     }
 }

@@ -7,7 +7,7 @@ use client_core::model::{
     MuteKind, Permission, PermissionConfigView, RoleBinding, ScopeRef, ServerMetrics,
     ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
 };
-use client_core::runtime::DebugRuntime;
+use client_core::runtime::{AdminCacheInvalidation, DebugRuntime};
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{App, Context, Window};
 use rust_i18n::t;
@@ -277,6 +277,90 @@ impl AppStore {
         for cid in channel_ids {
             self.refresh_loaded_channel_access(cid, cx);
         }
+    }
+
+    // Revalidates only the specific cached administrative collections invalidated by a live server event.
+    pub(super) fn apply_admin_invalidations(
+        &mut self,
+        targets: Vec<AdminCacheInvalidation>,
+        cx: &mut Context<Self>,
+    ) {
+        if targets.contains(&AdminCacheInvalidation::All) {
+            self.refresh_all_loaded_admin_caches(cx);
+            return;
+        }
+        let mut refreshed_users = false;
+        let mut refreshed_invites = false;
+        let mut refreshed_bindings = false;
+        let mut refreshed_mutes = false;
+        let mut refreshed_all_perms = false;
+        for target in targets {
+            match target {
+                AdminCacheInvalidation::Users if !refreshed_users => {
+                    refreshed_users = true;
+                    self.refresh_loaded_users(cx);
+                }
+                AdminCacheInvalidation::Invites if !refreshed_invites => {
+                    refreshed_invites = true;
+                    self.refresh_loaded_invites(cx);
+                }
+                AdminCacheInvalidation::Bindings if !refreshed_bindings => {
+                    refreshed_bindings = true;
+                    self.refresh_loaded_bindings(cx);
+                }
+                AdminCacheInvalidation::Mutes if !refreshed_mutes => {
+                    refreshed_mutes = true;
+                    self.refresh_loaded_mutes(cx);
+                }
+                AdminCacheInvalidation::PermissionConfig(None) if !refreshed_all_perms => {
+                    refreshed_all_perms = true;
+                    self.refresh_loaded_permission_configs(cx);
+                }
+                AdminCacheInvalidation::PermissionConfig(Some(scope)) if !refreshed_all_perms => {
+                    self.refresh_loaded_permission_config_scope(scope, cx);
+                }
+                AdminCacheInvalidation::GroupAccess(gid) => {
+                    self.refresh_loaded_group_access(gid, cx);
+                }
+                AdminCacheInvalidation::ChannelAccess(cid) => {
+                    self.refresh_loaded_channel_access(cid, cx);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Revalidates one specific scope's cached permission config in the background.
+    fn refresh_loaded_permission_config_scope(&mut self, scope: ScopeRef, cx: &mut Context<Self>) {
+        if self
+            .admin_cache
+            .perm_configs
+            .get(&scope)
+            .and_then(AsyncResource::data)
+            .is_none()
+        {
+            return;
+        }
+        let server_id = self.active_server_id.clone();
+        let generation = self.in_flight_gen;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = runtime
+                .get_permission_config(server_id.clone(), scope)
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.in_flight_gen != generation || this.active_server_id != server_id {
+                    return;
+                }
+                let next = match res {
+                    Ok(cfg) => AsyncResource::Ready(cfg),
+                    Err(err) => AsyncResource::Error(err),
+                };
+                this.admin_cache.perm_configs.insert(scope, next);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // -----------------------------------------------------------------------
@@ -763,11 +847,12 @@ impl AppStore {
         );
     }
 
-    /// Resets a user's password via admin action.
+    /// Resets a user's password via admin action, optionally closing the active modal dialog.
     pub fn admin_reset_password(
         &mut self,
         user_id: SnowflakeId,
         new_password: &str,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -783,20 +868,24 @@ impl AppStore {
                     .admin_reset_password(server_id, user_id, new_password)
                     .await
             },
-            |this, _unit, window, cx| {
+            move |this, _unit, window, cx| {
                 this.refresh_loaded_users(cx);
                 window.push_notification(
-                    Notification::success(t!("app.server_settings.members.reset_password")),
+                    Notification::success(t!("app.server_settings.members.reset_password_done")),
                     cx,
                 );
+                if close_dialog {
+                    window.close_dialog(cx);
+                }
             },
         );
     }
 
-    /// Kicks a user via admin action.
+    /// Kicks a user via admin action, optionally closing the active confirmation dialog.
     pub fn admin_kick_user(
         &mut self,
         user_id: SnowflakeId,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -807,8 +896,11 @@ impl AppStore {
             window,
             cx,
             async move { runtime.admin_kick_user(server_id, user_id).await },
-            |this, _unit, _window, cx| {
+            move |this, _unit, window, cx| {
                 this.refresh_loaded_users(cx);
+                if close_dialog {
+                    window.close_dialog(cx);
+                }
             },
         );
     }
@@ -978,10 +1070,12 @@ impl AppStore {
         );
     }
 
-    /// Updates an RBAC role, optionally closing the active modal dialog on success.
+    /// Updates an RBAC role (`If-Match` ETag protected), optionally closing the active modal dialog.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_role(
         &mut self,
         key: &str,
+        if_match: &str,
         display_name: &str,
         rank: Option<i64>,
         close_dialog: bool,
@@ -990,8 +1084,9 @@ impl AppStore {
     ) {
         let server_id = self.active_server_id.clone();
         let key = key.to_string();
+        let if_match = if_match.to_string();
         let display_name = display_name.to_string();
-        let op = PendingOp::RoleMutate(key.clone());
+        let op = PendingOp::RoleUpdate(key.clone());
         let runtime = self.runtime.clone();
         self.run_rpc_op(
             op,
@@ -999,7 +1094,7 @@ impl AppStore {
             cx,
             async move {
                 runtime
-                    .update_role(server_id, key, display_name, rank)
+                    .update_role(server_id, key, if_match, display_name, rank)
                     .await
             },
             move |_this, _role, window, cx| {
@@ -1010,23 +1105,25 @@ impl AppStore {
         );
     }
 
-    /// Deletes a custom RBAC role, optionally closing the active confirmation dialog on success.
+    /// Deletes a custom RBAC role (`If-Match` ETag protected), optionally closing the confirmation dialog.
     pub fn delete_role(
         &mut self,
         key: &str,
+        if_match: &str,
         close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let server_id = self.active_server_id.clone();
         let key = key.to_string();
-        let op = PendingOp::RoleMutate(key.clone());
+        let if_match = if_match.to_string();
+        let op = PendingOp::RoleDelete(key.clone());
         let runtime = self.runtime.clone();
         self.run_rpc_op(
             op,
             window,
             cx,
-            async move { runtime.delete_role(server_id, key).await },
+            async move { runtime.delete_role(server_id, key, if_match).await },
             move |this, _unit, window, cx| {
                 this.refresh_loaded_permission_configs(cx);
                 if close_dialog {
@@ -1325,13 +1422,15 @@ impl AppStore {
         );
     }
 
-    /// Updates a moderation mute's expiration or reason (`If-Match` ETag scoped).
+    /// Updates a moderation mute's expiration or reason (`If-Match` ETag scoped), optionally closing the active modal dialog.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_mute(
         &mut self,
         mute_id: SnowflakeId,
         if_match: &str,
         duration_minutes: Option<u64>,
         reason: &str,
+        close_dialog: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1348,8 +1447,11 @@ impl AppStore {
                     .update_mute(server_id, mute_id, if_match, duration_minutes, reason)
                     .await
             },
-            |this, _mute, _window, cx| {
+            move |this, _mute, window, cx| {
                 this.refresh_loaded_mutes(cx);
+                if close_dialog {
+                    window.close_dialog(cx);
+                }
             },
         );
     }

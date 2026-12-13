@@ -31,11 +31,13 @@ impl ServerSettingsView {
     pub(super) fn render_group_editor(
         &self,
         group: &ChannelGroup,
+        can_manage: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let gid = group.id;
         let etag = group.etag();
         let busy = self.store.read(cx).is_pending(&PendingOp::GroupMutate(gid));
+        let disabled = busy || !can_manage;
 
         v_flex()
             .flex_1()
@@ -48,13 +50,15 @@ impl ServerSettingsView {
                     .gap_3()
                     .child(setting_field_row(
                         t!("app.server_settings.channels.name"),
-                        Input::new(&self.channels.name_input).w_64().disabled(busy),
+                        Input::new(&self.channels.name_input)
+                            .w_64()
+                            .disabled(disabled),
                     ))
                     .child(setting_divided_row(
                         t!("app.server_settings.channels.position"),
                         Input::new(&self.channels.position_input)
                             .w_64()
-                            .disabled(busy),
+                            .disabled(disabled),
                         cx,
                     ))
                     .child(setting_divided_row(
@@ -64,7 +68,7 @@ impl ServerSettingsView {
                             "vis-public",
                             "vis-private",
                             self.channels.visibility,
-                            busy,
+                            disabled,
                             cx.listener(|this, vis, _, cx| {
                                 this.channels.visibility = *vis;
                                 cx.notify();
@@ -73,53 +77,57 @@ impl ServerSettingsView {
                         cx,
                     )),
             )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .items_center()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("grp-save-btn")
-                            .primary()
-                            .loading(busy)
-                            .label(t!("app.common.save"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let name = this.channels.name_input.read(cx).value().to_string();
-                                let position = this
-                                    .channels
-                                    .position_input
-                                    .read(cx)
-                                    .value()
-                                    .parse::<i32>()
-                                    .unwrap_or(0);
-                                let visibility = this.channels.visibility;
-                                let store = this.store.clone();
-                                let etag = etag.clone();
-                                with_store(&store, cx, |s, cx| {
-                                    s.update_group(
-                                        UpdateGroupInput {
-                                            group_id: gid,
-                                            if_match: etag,
-                                            name,
-                                            position,
-                                            visibility,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            })),
-                    ),
-            )
+            .when(can_manage, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .items_center()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Button::new("grp-save-btn")
+                                .primary()
+                                .loading(busy)
+                                .label(t!("app.common.save"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let name =
+                                        this.channels.name_input.read(cx).value().to_string();
+                                    let position = this
+                                        .channels
+                                        .position_input
+                                        .read(cx)
+                                        .value()
+                                        .parse::<i32>()
+                                        .unwrap_or(0);
+                                    let visibility = this.channels.visibility;
+                                    let store = this.store.clone();
+                                    let etag = etag.clone();
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_group(
+                                            UpdateGroupInput {
+                                                group_id: gid,
+                                                if_match: etag,
+                                                name,
+                                                position,
+                                                visibility,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                })),
+                        ),
+                )
+            })
     }
 
     // Renders the borderless general settings form for a selected channel with Save pinned bottom-right.
     pub(super) fn render_channel_editor(
         &self,
         channel: &Channel,
+        can_manage: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let cid = channel.id;
@@ -128,6 +136,7 @@ impl ServerSettingsView {
             .store
             .read(cx)
             .is_pending(&PendingOp::ChannelMutate(cid));
+        let disabled = busy || !can_manage;
         let moving_group = self.channels.parent_group != channel.group_id;
         let mode_label = match channel.mode {
             ChannelMode::Voice => t!("app.channel.mode_voice"),
@@ -154,7 +163,9 @@ impl ServerSettingsView {
                     )
                     .child(setting_field_row(
                         t!("app.server_settings.channels.name"),
-                        Input::new(&self.channels.name_input).w_64().disabled(busy),
+                        Input::new(&self.channels.name_input)
+                            .w_64()
+                            .disabled(disabled),
                     ))
                     .child(
                         v_flex()
@@ -168,7 +179,7 @@ impl ServerSettingsView {
                                 div().w_64().flex_shrink_0().child(searchable_select(
                                     &self.channels.parent_group_select,
                                     SETTINGS_SELECT_MENU_MAX_HEIGHT,
-                                    busy,
+                                    disabled,
                                     t!("app.common.search_group"),
                                 )),
                             ))
@@ -187,7 +198,7 @@ impl ServerSettingsView {
                             "vis-public",
                             "vis-private",
                             self.channels.visibility,
-                            busy,
+                            disabled,
                             cx.listener(|this, vis, _, cx| {
                                 this.channels.visibility = *vis;
                                 cx.notify();
@@ -200,7 +211,7 @@ impl ServerSettingsView {
                             t!("app.server_settings.channels.capacity"),
                             Input::new(&self.channels.capacity_input)
                                 .w_64()
-                                .disabled(busy),
+                                .disabled(disabled),
                             cx,
                         ))
                     })
@@ -208,14 +219,14 @@ impl ServerSettingsView {
                         t!("app.server_settings.channels.position"),
                         Input::new(&self.channels.position_input)
                             .w_64()
-                            .disabled(busy),
+                            .disabled(disabled),
                         cx,
                     ))
                     .child(setting_divided_row(
                         t!("app.common.pinned"),
                         Switch::new("ch-pinned-switch")
                             .checked(self.channels.pinned)
-                            .disabled(busy)
+                            .disabled(disabled)
                             .on_change(cx.listener(|this, val, _, cx| {
                                 this.channels.pinned = *val;
                                 cx.notify();
@@ -223,60 +234,62 @@ impl ServerSettingsView {
                         cx,
                     )),
             )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .items_center()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        Button::new("ch-save-btn")
-                            .primary()
-                            .loading(busy)
-                            .label(t!("app.common.save"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let name = this.channels.name_input.read(cx).value().to_string();
-                                let position = this
-                                    .channels
-                                    .position_input
-                                    .read(cx)
-                                    .value()
-                                    .parse::<i32>()
-                                    .unwrap_or(0);
-                                let capacity = this
-                                    .channels
-                                    .capacity_input
-                                    .read(cx)
-                                    .value()
-                                    .parse::<u16>()
-                                    .unwrap_or(256);
-                                let group_id = this.channels.parent_group;
-                                let visibility = this.channels.visibility;
-                                let pinned = this.channels.pinned;
-                                let store = this.store.clone();
-                                let etag = etag.clone();
-                                this.channels.selected_group = group_id;
-                                with_store(&store, cx, |s, cx| {
-                                    s.update_channel(
-                                        UpdateChannelInput {
-                                            channel_id: cid,
-                                            if_match: etag,
-                                            group_id,
-                                            name,
-                                            visibility,
-                                            capacity,
-                                            position,
-                                            pinned,
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            })),
-                    ),
-            )
+            .when(can_manage, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .items_center()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            Button::new("ch-save-btn")
+                                .primary()
+                                .loading(busy)
+                                .label(t!("app.common.save"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let name =
+                                        this.channels.name_input.read(cx).value().to_string();
+                                    let position = this
+                                        .channels
+                                        .position_input
+                                        .read(cx)
+                                        .value()
+                                        .parse::<i32>()
+                                        .unwrap_or(0);
+                                    let capacity = this
+                                        .channels
+                                        .capacity_input
+                                        .read(cx)
+                                        .value()
+                                        .parse::<u16>()
+                                        .unwrap_or(256);
+                                    let group_id = this.channels.parent_group;
+                                    let visibility = this.channels.visibility;
+                                    let pinned = this.channels.pinned;
+                                    let store = this.store.clone();
+                                    let etag = etag.clone();
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_channel(
+                                            UpdateChannelInput {
+                                                channel_id: cid,
+                                                if_match: etag,
+                                                group_id,
+                                                name,
+                                                visibility,
+                                                capacity,
+                                                position,
+                                                pinned,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                })),
+                        ),
+                )
+            })
     }
 
     // Renders the Private ACL allowlist manager for a group or channel.

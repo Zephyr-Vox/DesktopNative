@@ -4,9 +4,10 @@
 
 use crate::app::{PendingOp, with_store};
 use crate::ui::components::{
-    labeled_button_loading, render_list_skeleton, render_resource_error, secondary_tag,
-    setting_divided_row, setting_select_row, warning_tag,
+    format_relative_expiry, labeled_button, labeled_button_loading, render_list_skeleton,
+    render_resource_error, secondary_tag, setting_divided_row, setting_select_row, warning_tag,
 };
+use crate::ui::dialogs::{open_create_mute_dialog, open_edit_mute_dialog};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
 use client_core::model::*;
@@ -112,9 +113,6 @@ impl ServerSettingsView {
         let mutes_res = store.read(cx).mutes_resource(scope, filter).cloned();
         let mutes = mutes_res.as_ref().and_then(|res| res.data().cloned());
         let mutes_err = mutes_res.as_ref().and_then(|res| res.error().cloned());
-        let has_timed = mutes
-            .as_ref()
-            .is_some_and(|list| list.iter().any(|m| m.expires_at.is_some()));
         let users_by_id = snap.user_index();
 
         v_flex()
@@ -160,7 +158,35 @@ impl ServerSettingsView {
                                     }
                                 })),
                             cx,
-                        )),
+                        ))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_end()
+                                .pt_3()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .child(
+                                    labeled_button(
+                                        "mutes-create-btn",
+                                        IconName::Plus,
+                                        t!("app.server_settings.mutes.create_mute"),
+                                        Size::Small,
+                                    )
+                                    .primary()
+                                    .on_click({
+                                        let store = store.clone();
+                                        move |_, window, cx| {
+                                            open_create_mute_dialog(
+                                                store.clone(),
+                                                scope,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                ),
+                        ),
                 ),
             )
             .child(
@@ -200,10 +226,14 @@ impl ServerSettingsView {
                                     .get(&mute.user_id)
                                     .map(|u| u.nickname.clone())
                                     .unwrap_or_else(|| mute.user_id.to_string());
-                                let is_permanent = mute.expires_at.is_none();
-                                let reason_clone = mute.reason.clone();
+                                let expiry_label = format_relative_expiry(
+                                    mute.expires_at,
+                                    t!("app.common.permanent").into(),
+                                );
                                 let row_busy =
                                     store.read(cx).is_pending(&PendingOp::MuteMutate(mid));
+                                let mute_for_edit = mute.clone();
+                                let nick_for_edit = nick.clone();
 
                                 h_flex()
                                     .w_full()
@@ -244,64 +274,56 @@ impl ServerSettingsView {
                                     )
                                     .child(
                                         h_flex()
-                                            .w(px(188.))
+                                            .w(px(216.))
                                             .flex_shrink_0()
                                             .items_center()
                                             .gap_1p5()
                                             .child(warning_tag(mute_kind_label(mute.kind)))
-                                            .child(secondary_tag(if is_permanent {
-                                                t!("app.common.permanent").to_string()
-                                            } else {
-                                                t!("app.server_settings.mutes.timed").to_string()
-                                            })),
+                                            .child(secondary_tag(expiry_label)),
                                     )
                                     .child(
                                         h_flex()
-                                            .when(has_timed, |row| row.w(px(204.)))
                                             .flex_shrink_0()
                                             .justify_end()
                                             .items_center()
                                             .gap_2()
-                                            .when(!is_permanent && row_busy, |row| {
+                                            .when(row_busy, |row| {
                                                 row.child(
                                                     Spinner::new()
                                                         .xsmall()
                                                         .color(cx.theme().primary),
                                                 )
                                             })
-                                            .when(!is_permanent, |row| {
-                                                row.child(
-                                                    Button::new(("mute-perm", mid.raw() as u64))
-                                                        .outline()
-                                                        .small()
-                                                        .disabled(row_busy)
-                                                        .label(t!("app.common.permanent"))
-                                                        .on_click({
-                                                            let store = store.clone();
-                                                            let etag = etag.clone();
-                                                            let reason = reason_clone.clone();
-                                                            move |_, window, cx| {
-                                                                with_store(&store, cx, |s, cx| {
-                                                                    s.update_mute(
-                                                                        mid, &etag, None, &reason,
-                                                                        window, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }),
-                                                )
-                                            })
+                                            .child(
+                                                Button::new(("mute-edit", mid.raw() as u64))
+                                                    .outline()
+                                                    .small()
+                                                    .disabled(row_busy)
+                                                    .label(t!("app.common.edit"))
+                                                    .on_click({
+                                                        let store = store.clone();
+                                                        move |_, window, cx| {
+                                                            open_edit_mute_dialog(
+                                                                store.clone(),
+                                                                mute_for_edit.clone(),
+                                                                nick_for_edit.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    }),
+                                            )
                                             .child(
                                                 labeled_button_loading(
                                                     ("mute-del", mid.raw() as u64),
                                                     IconName::Mic,
                                                     t!("app.server_settings.mutes.unmute"),
                                                     Size::Small,
-                                                    is_permanent && row_busy,
+                                                    false,
                                                 )
                                                 .danger()
                                                 .outline()
-                                                .disabled(!is_permanent && row_busy)
+                                                .disabled(row_busy)
                                                 .on_click({
                                                     let store = store.clone();
                                                     let etag = etag.clone();

@@ -37,6 +37,7 @@ app:
     owner_already_exists: "此服务器已完成激活，请直接使用已有账号登录"
     registration_disabled: "此服务器当前已关闭新账号注册"
     avatar_too_large: "所选头像图片超出允许的最大大小限制"
+    payload_too_large: "提交的数据体积超出了服务器允许的最大限制"
     rate_limited: "请求过于频繁，请稍候片刻再试"
     not_connected: "当前未连接到服务器，请等待重连后再试"
     network: "无法连接到服务器"
