@@ -3,8 +3,10 @@
 use crate::app::{AppStore, PendingOp};
 use crate::audio::SoundCue;
 use client_core::model::{
-    AudioDeviceEntry, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
-    MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
+    AudioDeviceEntry, DesktopAudioSourceEntry, DesktopAudioSourceKind, DesktopQuickSource,
+    LocalAudioSettings, LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID,
+    ServerSnapshot, SnowflakeId, desktop_executable_matches, infer_desktop_source_kind,
+    normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -56,6 +58,9 @@ impl AppStore {
         windows: Vec<DesktopAudioSourceEntry>,
         cx: &mut Context<Self>,
     ) {
+        if self.running_audio_windows == windows {
+            return;
+        }
         self.running_audio_windows = windows;
         if let Some(active) = self.local_audio.desktop_source.as_deref() {
             let exists_primary = self
@@ -213,6 +218,92 @@ impl AppStore {
             ));
         self.persist_settings();
         cx.notify();
+    }
+
+    /// Pins a software executable into the primary desktop audio quick-pick list (ignoring empty
+    /// or duplicate executables). Returns `true` when the entry was added.
+    pub fn add_desktop_quick_source(
+        &mut self,
+        executable: impl AsRef<str>,
+        label: impl AsRef<str>,
+        kind: Option<DesktopAudioSourceKind>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let exe = normalize_quick_source_executable(executable.as_ref());
+        if exe.is_empty()
+            || self
+                .local_audio
+                .desktop_quick_sources
+                .iter()
+                .any(|item| desktop_executable_matches(&item.executable, &exe))
+        {
+            return false;
+        }
+        let resolved_kind = kind.unwrap_or_else(|| infer_desktop_source_kind(&exe));
+        let clean_label = label.as_ref().trim().to_owned();
+        let entry = DesktopQuickSource {
+            executable: exe,
+            label: clean_label,
+            kind: resolved_kind,
+        };
+        self.update_local_audio(|a| a.desktop_quick_sources.push(entry), cx);
+        true
+    }
+
+    /// Removes `executable` from the primary desktop audio quick-pick list.
+    pub fn remove_desktop_quick_source(&mut self, executable: &str, cx: &mut Context<Self>) {
+        if !self
+            .local_audio
+            .desktop_quick_sources
+            .iter()
+            .any(|item| desktop_executable_matches(&item.executable, executable))
+        {
+            return;
+        }
+        self.update_local_audio(
+            |a| {
+                a.desktop_quick_sources
+                    .retain(|item| !desktop_executable_matches(&item.executable, executable));
+            },
+            cx,
+        );
+    }
+
+    /// Reorders `executable` within the primary desktop audio quick-pick list by `delta` (`-1` or `1`).
+    pub fn move_desktop_quick_source(
+        &mut self,
+        executable: &str,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(idx) = self
+            .local_audio
+            .desktop_quick_sources
+            .iter()
+            .position(|item| desktop_executable_matches(&item.executable, executable))
+        else {
+            return;
+        };
+        let len = self.local_audio.desktop_quick_sources.len();
+        let target = idx as isize + delta;
+        if target < 0 || target >= len as isize || target as usize == idx {
+            return;
+        }
+        let target_idx = target as usize;
+        self.update_local_audio(
+            |a| {
+                a.desktop_quick_sources.swap(idx, target_idx);
+            },
+            cx,
+        );
+    }
+
+    /// Restores the default primary desktop audio software preset list.
+    pub fn reset_desktop_quick_sources(&mut self, cx: &mut Context<Self>) {
+        self.update_local_audio(
+            |a| a.desktop_quick_sources = DesktopQuickSource::default_presets(),
+            cx,
+        );
     }
 
     /// Adjusts local per-user audio mix settings for `user_id` on the active server and forwards

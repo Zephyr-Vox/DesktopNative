@@ -55,6 +55,13 @@ app:
     source_game_audio: "Game Window Audio"
     source_browser_audio: "Browser Audio"
     source_music_player: "Music Player"
+    source_not_running: "Not running"
+    no_other_sources: "No other running apps"
+    preset_cloudmusic: "NetEase Cloud Music"
+    preset_qqmusic: "QQ Music"
+    preset_kugou: "KuGou Music"
+    preset_kwmusic: "KuWo Music"
+    preset_spotify: "Spotify"
     stop_sharing: "Stop Sharing"
   presence:
     title: "Online Status"

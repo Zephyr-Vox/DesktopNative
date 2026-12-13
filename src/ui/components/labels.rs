@@ -4,6 +4,7 @@
 use crate::platform::TraySupport;
 use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
+    DesktopQuickSource,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -35,6 +36,24 @@ pub fn desktop_source_label(source: &DesktopAudioSourceEntry) -> SharedString {
         DesktopAudioSourceKind::Browser => t!("app.voice.source_browser_audio").into(),
         DesktopAudioSourceKind::MusicPlayer => t!("app.voice.source_music_player").into(),
         DesktopAudioSourceKind::ApplicationWindow => source.raw_name.clone().into(),
+    }
+}
+
+/// Returns the display label for a user-configured quick-pick desktop software preset.
+pub fn desktop_quick_source_label(preset: &DesktopQuickSource) -> SharedString {
+    let custom = preset.label.trim();
+    if !custom.is_empty() {
+        return custom.to_owned().into();
+    }
+    let lower = preset.executable.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
+        "cloudmusic" => t!("app.voice.preset_cloudmusic").into(),
+        "qqmusic" => t!("app.voice.preset_qqmusic").into(),
+        "kugou" => t!("app.voice.preset_kugou").into(),
+        "kwmusic" => t!("app.voice.preset_kwmusic").into(),
+        "spotify" => t!("app.voice.preset_spotify").into(),
+        _ => stem.to_owned().into(),
     }
 }
 

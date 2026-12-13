@@ -2,7 +2,7 @@
 //! application preferences (`settings.json`).
 
 use client_core::model::{ActivityPrivacy, ClientSettings, ServerCard};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -128,50 +128,50 @@ pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String
     }
 }
 
-/// Loads `servers.json` from `path`, creating an empty default registry with a fresh `device_id`
-/// if the file does not exist yet or cannot be parsed.
-pub fn load_registry(path: &Path) -> PersistedRegistry {
+// Reads and deserializes a JSON state file, returning `None` when absent or invalid.
+fn load_json_file<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => match serde_json::from_str::<PersistedRegistry>(&raw) {
-            Ok(mut reg) => {
-                reg.version = REGISTRY_VERSION;
-                if reg.device_id.trim().is_empty() {
-                    reg.device_id = generate_device_id();
-                }
-                reg
-            }
+        Ok(raw) => match serde_json::from_str::<T>(&raw) {
+            Ok(parsed) => Some(parsed),
             Err(err) => {
                 tracing::warn!(
                     target: "client_runtime::persistence",
                     path = %path.display(),
                     %err,
-                    "failed to parse servers.json; starting with clean registry"
+                    "failed to parse {label}; using defaults"
                 );
-                PersistedRegistry {
-                    version: REGISTRY_VERSION,
-                    device_id: generate_device_id(),
-                    servers: Vec::new(),
-                }
+                None
             }
         },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PersistedRegistry {
-            version: REGISTRY_VERSION,
-            device_id: generate_device_id(),
-            servers: Vec::new(),
-        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             tracing::warn!(
                 target: "client_runtime::persistence",
                 path = %path.display(),
                 %err,
-                "failed to read servers.json; starting with clean registry"
+                "failed to read {label}; using defaults"
             );
-            PersistedRegistry {
-                version: REGISTRY_VERSION,
-                device_id: generate_device_id(),
-                servers: Vec::new(),
-            }
+            None
         }
+    }
+}
+
+/// Loads `servers.json` from `path`, creating an empty default registry with a fresh `device_id`
+/// if the file does not exist yet or cannot be parsed.
+pub fn load_registry(path: &Path) -> PersistedRegistry {
+    match load_json_file::<PersistedRegistry>(path, "servers.json") {
+        Some(mut reg) => {
+            reg.version = REGISTRY_VERSION;
+            if reg.device_id.trim().is_empty() {
+                reg.device_id = generate_device_id();
+            }
+            reg
+        }
+        None => PersistedRegistry {
+            version: REGISTRY_VERSION,
+            device_id: generate_device_id(),
+            servers: Vec::new(),
+        },
     }
 }
 
@@ -184,30 +184,9 @@ pub fn save_registry(path: &Path, registry: &PersistedRegistry) -> Result<(), St
 
 /// Loads `settings.json` from `path`, returning sanitized defaults if missing or corrupt.
 pub fn load_settings(path: &Path) -> ClientSettings {
-    let mut settings = match std::fs::read_to_string(path) {
-        Ok(raw) => match serde_json::from_str::<PersistedSettings>(&raw) {
-            Ok(envelope) => envelope.settings,
-            Err(err) => {
-                tracing::warn!(
-                    target: "client_runtime::persistence",
-                    path = %path.display(),
-                    %err,
-                    "failed to parse settings.json; starting with defaults"
-                );
-                ClientSettings::default()
-            }
-        },
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ClientSettings::default(),
-        Err(err) => {
-            tracing::warn!(
-                target: "client_runtime::persistence",
-                path = %path.display(),
-                %err,
-                "failed to read settings.json; starting with defaults"
-            );
-            ClientSettings::default()
-        }
-    };
+    let mut settings = load_json_file::<PersistedSettings>(path, "settings.json")
+        .map(|envelope| envelope.settings)
+        .unwrap_or_default();
     settings.sanitize();
     settings
 }
@@ -383,6 +362,8 @@ mod tests {
 
     #[test]
     fn settings_store_persists_flushes_and_reloads_cleanly() {
+        use client_core::model::{DesktopAudioSourceKind, DesktopQuickSource};
+
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -397,6 +378,11 @@ mod tests {
         settings.close_window_behavior = CloseWindowBehavior::Quit;
         settings.audio.ptt_hotkey = "F14".into();
         settings.audio.output_volume = 75.0;
+        settings.audio.desktop_quick_sources = vec![DesktopQuickSource {
+            executable: "obs64.exe".into(),
+            label: "OBS Studio".into(),
+            kind: DesktopAudioSourceKind::ApplicationWindow,
+        }];
         settings.set_user_audio(
             "srv-1",
             SnowflakeId::new(100),

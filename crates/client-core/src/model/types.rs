@@ -1003,6 +1003,9 @@ impl AudioDeviceEntry {
     }
 }
 
+/// Canonical identifier representing full system audio output loopback capture.
+pub const SYSTEM_LOOPBACK_SOURCE_ID: &str = "system_loopback";
+
 /// Semantic category for a selectable desktop audio capture source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DesktopAudioSourceKind {
@@ -1021,56 +1024,101 @@ pub enum DesktopAudioSourceKind {
 /// Client-local desktop audio capture target pushed by the Desktop OS Adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopAudioSourceEntry {
-    /// Stable capture target identifier (e.g. `"system_loopback"` or `"win:spotify"`).
+    /// Stable capture target identifier (e.g. `"system_loopback"` or `"winproc:12345"`).
     pub id: String,
     /// Semantic kind determining icon and whether the display label is localized.
     pub kind: DesktopAudioSourceKind,
     /// Raw OS window/process title (used when `kind == DesktopAudioSourceKind::ApplicationWindow`).
     pub raw_name: String,
+    /// Normalized lowercase executable filename (e.g. `"cloudmusic.exe"`), used to match quick
+    /// sources and filter them out of the "Other Sources" fallback submenu.
+    #[serde(default)]
+    pub process_name: String,
+    /// Whether this target currently holds an active OS audio playback session.
+    #[serde(default)]
+    pub has_active_audio: bool,
 }
 
 impl DesktopAudioSourceEntry {
-    /// Returns the primary quick-pick desktop audio capture sources.
+    /// Returns the canonical full-system audio loopback entry.
+    pub fn system_loopback() -> Self {
+        Self {
+            id: SYSTEM_LOOPBACK_SOURCE_ID.to_string(),
+            kind: DesktopAudioSourceKind::SystemLoopback,
+            raw_name: String::new(),
+            process_name: String::new(),
+            has_active_audio: false,
+        }
+    }
+
+    /// Creates a running OS application window entry.
+    pub fn application_window(
+        id: impl Into<String>,
+        raw_name: impl Into<String>,
+        process_name: impl Into<String>,
+        has_active_audio: bool,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            kind: DesktopAudioSourceKind::ApplicationWindow,
+            raw_name: raw_name.into(),
+            process_name: normalize_quick_source_executable(&process_name.into()),
+            has_active_audio,
+        }
+    }
+
+    /// Returns the primary quick-pick system desktop audio capture sources.
     pub fn default_primary_sources() -> Vec<Self> {
-        vec![
-            Self {
-                id: "system_loopback".to_string(),
-                kind: DesktopAudioSourceKind::SystemLoopback,
-                raw_name: String::new(),
-            },
-            Self {
-                id: "game_window".to_string(),
-                kind: DesktopAudioSourceKind::GameWindow,
-                raw_name: String::new(),
-            },
-            Self {
-                id: "browser_audio".to_string(),
-                kind: DesktopAudioSourceKind::Browser,
-                raw_name: String::new(),
-            },
-            Self {
-                id: "music_player".to_string(),
-                kind: DesktopAudioSourceKind::MusicPlayer,
-                raw_name: String::new(),
-            },
-        ]
+        vec![Self::system_loopback()]
     }
 
     /// Returns the Stage-1 seed list of running application windows for process loopback capture.
     pub fn default_running_windows() -> Vec<Self> {
         [
-            ("win:cs2", "Counter-Strike 2"),
-            ("win:gtav", "Grand Theft Auto V"),
-            ("win:spotify", "Spotify"),
-            ("win:firefox", "Firefox"),
-            ("win:zephyrvox", "ZephyrVox"),
-            ("win:terminal", "Terminal"),
+            ("win:cs2", "Counter-Strike 2", "cs2.exe", true),
+            ("win:gtav", "Grand Theft Auto V", "gta5.exe", false),
+            ("win:spotify", "Spotify", "spotify.exe", true),
+            ("win:firefox", "Firefox", "firefox.exe", false),
+            ("win:terminal", "Terminal", "windowsterminal.exe", false),
         ]
         .into_iter()
-        .map(|(id, title)| Self {
-            id: id.to_string(),
-            kind: DesktopAudioSourceKind::ApplicationWindow,
-            raw_name: title.to_string(),
+        .map(|(id, title, exe, active)| Self::application_window(id, title, exe, active))
+        .collect()
+    }
+}
+
+/// User-configurable common software entry pinned to the primary desktop audio source menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopQuickSource {
+    /// Normalized lowercase executable filename matched against running processes (e.g. `"cloudmusic.exe"`).
+    pub executable: String,
+    /// Custom display label (`""` lets the UI localize built-in presets dynamically).
+    #[serde(default)]
+    pub label: String,
+    /// Category icon displayed in the primary menu and settings editor.
+    #[serde(default = "default_quick_source_kind")]
+    pub kind: DesktopAudioSourceKind,
+}
+
+const fn default_quick_source_kind() -> DesktopAudioSourceKind {
+    DesktopAudioSourceKind::ApplicationWindow
+}
+
+impl DesktopQuickSource {
+    /// Returns the default common software quick-pick list pinned to the primary menu.
+    pub fn default_presets() -> Vec<Self> {
+        [
+            ("cloudmusic.exe", DesktopAudioSourceKind::MusicPlayer),
+            ("qqmusic.exe", DesktopAudioSourceKind::MusicPlayer),
+            ("kugou.exe", DesktopAudioSourceKind::MusicPlayer),
+            ("kwmusic.exe", DesktopAudioSourceKind::MusicPlayer),
+            ("spotify.exe", DesktopAudioSourceKind::MusicPlayer),
+        ]
+        .into_iter()
+        .map(|(exe, kind)| Self {
+            executable: exe.to_string(),
+            label: String::new(),
+            kind,
         })
         .collect()
     }
@@ -1081,6 +1129,117 @@ pub const MAX_AUDIO_VOLUME_PERCENT: f32 = 150.0;
 
 /// Maximum adjustable percentage for the local desktop audio sharing capture slider.
 pub const MAX_DESKTOP_AUDIO_VOLUME_PERCENT: f32 = 100.0;
+
+/// Normalizes a user-entered executable path or filename (e.g. `"C:\...\obs64.exe"` -> `"obs64.exe"`).
+pub fn normalize_quick_source_executable(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let basename = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed).trim();
+    if basename.is_empty() {
+        return String::new();
+    }
+    let lower = basename.to_ascii_lowercase();
+    #[cfg(target_os = "windows")]
+    if !lower.contains('.') {
+        return format!("{lower}.exe");
+    }
+    lower
+}
+
+/// Infers the semantic source icon category for a process executable name.
+pub fn infer_desktop_source_kind(executable: &str) -> DesktopAudioSourceKind {
+    let exe = normalize_quick_source_executable(executable);
+    let stem = exe.strip_suffix(".exe").unwrap_or(&exe);
+    match stem {
+        "chrome" | "msedge" | "firefox" | "brave" | "opera" | "vivaldi" | "arc" | "waterfox"
+        | "librewolf" | "floorp" | "360se" | "360chrome" | "qqbrowser" | "sogouexplorer" => {
+            DesktopAudioSourceKind::Browser
+        }
+        "cloudmusic" | "qqmusic" | "kugou" | "kwmusic" | "sodamusic" | "lx-music-desktop"
+        | "yesplaymusic" | "hyplayer" | "listen1" | "musicfox" | "spotify" | "applemusic"
+        | "itunes" | "foobar2000" | "musicbee" | "aimp" | "vlc" | "mpv" | "potplayermini64"
+        | "potplayermini" | "tidal" | "qobuz" | "deezer" | "amazonmusic" | "winamp"
+        | "bilibili" => DesktopAudioSourceKind::MusicPlayer,
+        _ => DesktopAudioSourceKind::ApplicationWindow,
+    }
+}
+
+/// Normalizes, trims labels, and deduplicates persisted [`DesktopQuickSource`] entries in place.
+pub fn sanitize_desktop_quick_sources(sources: &mut Vec<DesktopQuickSource>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut normalized = Vec::with_capacity(sources.len());
+    for mut item in std::mem::take(sources) {
+        let exe = normalize_quick_source_executable(&item.executable);
+        if exe.is_empty() || !seen.insert(exe.clone()) {
+            continue;
+        }
+        item.executable = exe;
+        item.label = item.label.trim().to_owned();
+        normalized.push(item);
+    }
+    *sources = normalized;
+}
+
+/// Returns `true` when `process_name` matches a configured quick-source `executable`.
+pub fn desktop_executable_matches(process_name: &str, executable: &str) -> bool {
+    let proc_norm = process_name.trim().to_ascii_lowercase();
+    let exe_norm = executable.trim().to_ascii_lowercase();
+    if proc_norm.is_empty() || exe_norm.is_empty() {
+        return false;
+    }
+    if proc_norm == exe_norm {
+        return true;
+    }
+    let proc_stem = proc_norm.strip_suffix(".exe").unwrap_or(&proc_norm);
+    let exe_stem = exe_norm.strip_suffix(".exe").unwrap_or(&exe_norm);
+    !proc_stem.is_empty() && proc_stem == exe_stem
+}
+
+/// Finds the best currently running window matching `preset`, keeping `active_source` stable
+/// when multiple instances share the same executable and prioritizing active audio sessions.
+pub fn resolve_quick_source_window<'a>(
+    preset: &DesktopQuickSource,
+    running_windows: &'a [DesktopAudioSourceEntry],
+    active_source: Option<&str>,
+) -> Option<&'a DesktopAudioSourceEntry> {
+    let mut best_active: Option<&'a DesktopAudioSourceEntry> = None;
+    let mut best_any: Option<&'a DesktopAudioSourceEntry> = None;
+
+    for win in running_windows {
+        if !desktop_executable_matches(&win.process_name, &preset.executable) {
+            continue;
+        }
+        if active_source == Some(win.id.as_str()) {
+            return Some(win);
+        }
+        if win.has_active_audio && best_active.is_none() {
+            best_active = Some(win);
+        }
+        if best_any.is_none() {
+            best_any = Some(win);
+        }
+    }
+
+    best_active.or(best_any)
+}
+
+/// Filters `running_windows` down to fallback sources not already pinned in `presets`.
+pub fn filter_fallback_desktop_windows<'a>(
+    running_windows: &'a [DesktopAudioSourceEntry],
+    presets: &[DesktopQuickSource],
+) -> Vec<&'a DesktopAudioSourceEntry> {
+    running_windows
+        .iter()
+        .filter(|win| {
+            win.kind != DesktopAudioSourceKind::SystemLoopback
+                && !presets
+                    .iter()
+                    .any(|preset| desktop_executable_matches(&win.process_name, &preset.executable))
+        })
+        .collect()
+}
 
 /// Client-local audio preferences (never sent to the server).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1093,6 +1252,9 @@ pub struct LocalAudioSettings {
     /// Currently shared desktop audio capture source ID (`None` when not sharing).
     #[serde(skip)]
     pub desktop_source: Option<String>,
+    /// User-configurable common software quick-pick list pinned to the primary desktop audio menu.
+    #[serde(default = "DesktopQuickSource::default_presets")]
+    pub desktop_quick_sources: Vec<DesktopQuickSource>,
     /// Local microphone capture gain in percent (`0.0..=150.0`).
     pub input_volume: f32,
     /// Local speaker/headphone playback volume in percent (`0.0..=150.0`).
@@ -1146,6 +1308,7 @@ impl Default for LocalAudioSettings {
             input_device: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
             output_device: SYSTEM_DEFAULT_DEVICE_ID.to_string(),
             desktop_source: None,
+            desktop_quick_sources: DesktopQuickSource::default_presets(),
             input_volume: 100.0,
             output_volume: 100.0,
             desktop_volume: 100.0,
@@ -1540,6 +1703,61 @@ mod tests {
             sources
                 .iter()
                 .any(|s| s.kind == DesktopAudioSourceKind::SystemLoopback)
+        );
+    }
+
+    #[test]
+    fn quick_sources_match_running_windows_and_exclude_from_fallback() {
+        let presets = DesktopQuickSource::default_presets();
+        assert!(
+            presets.iter().any(|p| p.executable == "cloudmusic.exe"
+                && p.kind == DesktopAudioSourceKind::MusicPlayer)
+        );
+
+        let spotify_idle = DesktopAudioSourceEntry::application_window(
+            "winproc:100",
+            "Spotify",
+            "spotify.exe",
+            false,
+        );
+        let spotify_active = DesktopAudioSourceEntry::application_window(
+            "winproc:200",
+            "Spotify",
+            "spotify.exe",
+            true,
+        );
+        let obs = DesktopAudioSourceEntry::application_window(
+            "winproc:300",
+            "OBS Studio",
+            "obs64.exe",
+            false,
+        );
+        let windows = vec![spotify_idle, spotify_active, obs];
+
+        let spotify_preset = presets
+            .iter()
+            .find(|p| p.executable == "spotify.exe")
+            .expect("spotify preset");
+        assert_eq!(
+            resolve_quick_source_window(spotify_preset, &windows, None).map(|w| w.id.as_str()),
+            Some("winproc:200")
+        );
+        assert_eq!(
+            resolve_quick_source_window(spotify_preset, &windows, Some("winproc:100"))
+                .map(|w| w.id.as_str()),
+            Some("winproc:100")
+        );
+
+        let fallback = filter_fallback_desktop_windows(&windows, &presets);
+        let fallback_ids: Vec<&str> = fallback.iter().map(|w| w.id.as_str()).collect();
+        assert_eq!(fallback_ids, vec!["winproc:300"]);
+        assert_eq!(
+            normalize_quick_source_executable("  \"C:\\Apps\\OBS\\obs64.exe\" "),
+            "obs64.exe"
+        );
+        assert_eq!(
+            infer_desktop_source_kind("chrome.exe"),
+            DesktopAudioSourceKind::Browser
         );
     }
 

@@ -135,6 +135,7 @@ impl ClientSettings {
         if self.audio.output_device.trim().is_empty() {
             self.audio.output_device = crate::model::SYSTEM_DEFAULT_DEVICE_ID.to_owned();
         }
+        crate::model::sanitize_desktop_quick_sources(&mut self.audio.desktop_quick_sources);
         for server_map in self.user_audio.values_mut() {
             server_map.retain(|_, mix| {
                 mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);
@@ -164,6 +165,8 @@ mod tests {
 
     #[test]
     fn settings_json_round_trip_skips_ephemeral_desktop_capture_state() {
+        use crate::model::{DesktopAudioSourceKind, DesktopQuickSource};
+
         let mut settings = ClientSettings {
             theme: ThemePreference::Light,
             locale: Some("zh-CN".into()),
@@ -178,6 +181,18 @@ mod tests {
         settings.audio.mute_state = LocalVoiceMuteState::SelfMuted;
         settings.audio.desktop_source = Some("system_loopback".into());
         settings.audio.local_desktop_audio_sharing = true;
+        settings.audio.desktop_quick_sources = vec![
+            DesktopQuickSource {
+                executable: "  \"C:\\Apps\\OBS\\obs64.exe\" ".into(),
+                label: " OBS Studio ".into(),
+                kind: DesktopAudioSourceKind::ApplicationWindow,
+            },
+            DesktopQuickSource {
+                executable: "obs64.exe".into(),
+                label: "Duplicate".into(),
+                kind: DesktopAudioSourceKind::ApplicationWindow,
+            },
+        ];
         settings.set_user_audio(
             "srv-abc",
             SnowflakeId::new(42),
@@ -207,6 +222,14 @@ mod tests {
         assert_eq!(decoded.audio.mute_state, LocalVoiceMuteState::SelfMuted);
         assert_eq!(decoded.audio.desktop_source, None);
         assert!(!decoded.audio.local_desktop_audio_sharing);
+        assert_eq!(
+            decoded.audio.desktop_quick_sources,
+            vec![DesktopQuickSource {
+                executable: "obs64.exe".into(),
+                label: "OBS Studio".into(),
+                kind: DesktopAudioSourceKind::ApplicationWindow,
+            }]
+        );
         assert_eq!(
             decoded.user_audio_for("srv-abc", SnowflakeId::new(42)),
             LocalUserAudio {

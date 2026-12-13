@@ -144,6 +144,7 @@ impl SdkRuntime {
             persist_lock: StdMutex::new(()),
             published_activity: RwLock::new(None),
             activity_cmd_tx: StdMutex::new(None),
+            running_audio_windows: RwLock::new(Vec::new()),
         });
 
         // Hydrate persisted servers synchronously so `initial_servers()` has zero cold-start delay,
@@ -218,7 +219,7 @@ impl SdkRuntime {
                 .spawn(shared_clone.bootstrap_persisted_slot(slot));
         }
 
-        // Start OS platform capability listeners (all are no-op stubs until OS agents fill them in).
+        // Start OS platform capability listeners.
         start_platform_bridges(&shared);
 
         let runtime: RuntimeHandle = Arc::new(Self {
@@ -286,21 +287,56 @@ impl Drop for SdkRuntime {
 fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
     // 1. Desktop audio window enumeration -> GPUI shell.
     {
+        // Subscribe before capturing the baseline snapshot so window churn during startup is never dropped.
         let (tx, mut rx) = event_channel();
-        match shared.platform.desktop_capture.start_watcher(tx) {
-            Ok(()) => {
-                let event_tx = shared.event_tx.clone();
-                shared.tokio.spawn(async move {
-                    while let Some(windows) = rx.recv().await {
-                        event_tx.send(RuntimeEvent::RunningAudioWindowsChanged(windows));
-                    }
-                });
+        let watcher_active = match shared.platform.desktop_capture.start_watcher(tx) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::debug!(
+                    target: "client_runtime::platform",
+                    %err,
+                    "desktop capture watcher inactive"
+                );
+                false
             }
-            Err(err) => tracing::debug!(
-                target: "client_runtime::platform",
-                %err,
-                "desktop capture watcher inactive"
-            ),
+        };
+
+        let initial_windows = shared
+            .platform
+            .desktop_capture
+            .list_running_windows()
+            .unwrap_or_default();
+        *shared
+            .running_audio_windows
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = initial_windows;
+
+        if watcher_active {
+            let weak_shared = Arc::downgrade(shared);
+            shared.tokio.spawn(async move {
+                while let Some(windows) = rx.recv().await {
+                    let Some(shared) = weak_shared.upgrade() else {
+                        break;
+                    };
+                    let changed = {
+                        let mut guard = shared
+                            .running_audio_windows
+                            .write()
+                            .unwrap_or_else(|e| e.into_inner());
+                        if *guard == windows {
+                            false
+                        } else {
+                            *guard = windows.clone();
+                            true
+                        }
+                    };
+                    if changed {
+                        shared
+                            .event_tx
+                            .send(RuntimeEvent::RunningAudioWindowsChanged(windows));
+                    }
+                }
+            });
         }
     }
 
