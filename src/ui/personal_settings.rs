@@ -18,7 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, ThemeMode,
     checkbox::Checkbox,
-    group_box::{GroupBox, GroupBoxVariant, GroupBoxVariants as _},
+    group_box::GroupBoxVariant,
     h_flex,
     setting::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
@@ -399,126 +399,103 @@ impl AppSettingsView {
                                                     .child(desc.clone()),
                                             ),
                                     )
-                                    .child(
-                                        GroupBox::new()
-                                            .id("quick-sources-list-box")
-                                            .outline()
-                                            .child(
-                                                v_flex().w_full().children(
-                                                    catalog.into_iter().enumerate().map(
-                                                        |(idx, preset)| {
-                                                            let checked = enabled_presets
-                                                                .iter()
-                                                                .any(|item| {
-                                                                    desktop_executable_matches(
-                                                                        &item.executable,
-                                                                        &preset.executable,
-                                                                    )
-                                                                });
-                                                            let is_running =
-                                                                resolve_quick_source_window(
-                                                                    &preset,
-                                                                    running_windows,
-                                                                    None,
-                                                                )
-                                                                .is_some();
-                                                            let label =
-                                                                desktop_quick_source_label(&preset);
-                                                            let icon =
-                                                                desktop_source_icon(preset.kind);
-                                                            let store_toggle = store_render.clone();
-                                                            let preset_toggle = preset.clone();
+                                    .child(v_flex().w_full().children(
+                                        catalog.into_iter().enumerate().map(|(idx, preset)| {
+                                            let checked = enabled_presets.iter().any(|item| {
+                                                desktop_executable_matches(
+                                                    &item.executable,
+                                                    &preset.executable,
+                                                )
+                                            });
+                                            let is_running = resolve_quick_source_window(
+                                                &preset,
+                                                running_windows,
+                                                None,
+                                            )
+                                            .is_some();
+                                            let label = desktop_quick_source_label(&preset);
+                                            let icon = desktop_source_icon(preset.kind);
+                                            let store_toggle = store_render.clone();
+                                            let preset_toggle = preset.clone();
 
-                                                            h_flex()
-                                                                .id(("quick-src-cfg-row", idx))
-                                                                .w_full()
-                                                                .gap_2()
-                                                                .items_center()
-                                                                .justify_between()
-                                                                .when(idx > 0, |row| {
-                                                                    row.mt_2()
-                                                                        .pt_2()
-                                                                        .border_t_1()
-                                                                        .border_color(
-                                                                            cx.theme().border,
-                                                                        )
-                                                                })
-                                                                .child(
-                                                                    h_flex()
-                                                                        .flex_1()
-                                                                        .min_w_0()
-                                                                        .items_center()
-                                                                        .gap_2()
-                                                                        .child(
-                                                                            Icon::new(icon)
-                                                                                .small()
-                                                                                .flex_shrink_0()
-                                                                                .text_color(
-                                                                                    cx.theme()
-                                                                                        .muted_foreground,
-                                                                                ),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .truncate()
-                                                                                .text_sm()
-                                                                                .child(label),
-                                                                        )
-                                                                        .when(is_running, |row| {
-                                                                            row.child(
-                                                                                h_flex()
-                                                                                    .flex_shrink_0()
-                                                                                    .items_center()
-                                                                                    .gap_1()
-                                                                                    .child(status_dot(
-                                                                                        cx.theme().success,
-                                                                                        px(6.),
-                                                                                    ))
-                                                                                    .child(
-                                                                                        div()
-                                                                                            .text_xs()
-                                                                                            .text_color(
-                                                                                                cx.theme().success,
-                                                                                            )
-                                                                                            .child(t!(
-                                                                                                "app.personal_settings.quick_sources_running_badge"
-                                                                                            )),
-                                                                                    ),
+                                            h_flex()
+                                                .id(("quick-src-cfg-row", idx))
+                                                .w_full()
+                                                .gap_2()
+                                                .items_center()
+                                                .justify_between()
+                                                .when(idx > 0, |row| {
+                                                    row.mt_2()
+                                                        .pt_2()
+                                                        .border_t_1()
+                                                        .border_color(cx.theme().border)
+                                                })
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(
+                                                            Icon::new(icon)
+                                                                .small()
+                                                                .flex_shrink_0()
+                                                                .text_color(
+                                                                    cx.theme().muted_foreground,
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .truncate()
+                                                                .text_sm()
+                                                                .child(label),
+                                                        )
+                                                        .when(is_running, |row| {
+                                                            row.child(
+                                                                h_flex()
+                                                                    .flex_shrink_0()
+                                                                    .items_center()
+                                                                    .gap_1()
+                                                                    .child(status_dot(
+                                                                        cx.theme().success,
+                                                                        px(6.),
+                                                                    ))
+                                                                    .child(
+                                                                        div()
+                                                                            .text_xs()
+                                                                            .text_color(
+                                                                                cx.theme().success,
                                                                             )
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    div().flex_shrink_0().child(
-                                                                        Checkbox::new((
-                                                                            "quick-src-check",
-                                                                            idx,
-                                                                        ))
-                                                                        .checked(checked)
-                                                                        .on_change(
-                                                                            move |val, _, cx| {
-                                                                                let preset_toggle =
-                                                                                    preset_toggle
-                                                                                        .clone();
-                                                                                with_store(
-                                                                                    &store_toggle,
-                                                                                    cx,
-                                                                                    |s, cx| {
-                                                                                        s.set_desktop_quick_source_enabled(
-                                                                                            preset_toggle,
-                                                                                            *val,
-                                                                                            cx,
-                                                                                        );
-                                                                                    },
-                                                                                );
-                                                                            },
-                                                                        ),
+                                                                            .child(t!(
+                                                                                "app.personal_settings.quick_sources_running_badge"
+                                                                            )),
                                                                     ),
-                                                                )
-                                                        },
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div().flex_shrink_0().child(
+                                                        Checkbox::new(("quick-src-check", idx))
+                                                            .checked(checked)
+                                                            .on_change(move |val, _, cx| {
+                                                                let preset_toggle =
+                                                                    preset_toggle.clone();
+                                                                with_store(
+                                                                    &store_toggle,
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.set_desktop_quick_source_enabled(
+                                                                            preset_toggle,
+                                                                            *val,
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            }),
                                                     ),
-                                                ),
-                                            ),
-                                    )
+                                                )
+                                        }),
+                                    ))
                             }
                         })
                         .on_reset(
