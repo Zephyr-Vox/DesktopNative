@@ -1366,6 +1366,7 @@ fn handle_client_event(
                 st.fail_status_waiters(AppError::NotConnected);
             }
             if will_reconnect {
+                shared.set_initial_syncing(slot, false);
                 let changed = {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.profile.connection != ServerConnectionState::Reconnecting {
@@ -1454,13 +1455,31 @@ fn handle_client_event(
                     sdk::CloseReason::Replaced => {
                         clear_snapshot = true;
                         Some(ServerConnectionState::Offline {
-                            reason: "connection replaced".to_owned(),
+                            reason: "connection_replaced".to_owned(),
                         })
                     }
-                    other => {
+                    sdk::CloseReason::TlsInvalidCertificate => {
                         clear_snapshot = true;
                         Some(ServerConnectionState::Offline {
-                            reason: format!("{other:?}"),
+                            reason: "tls_invalid_certificate".to_owned(),
+                        })
+                    }
+                    sdk::CloseReason::ProtocolError(detail) => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: detail.clone(),
+                        })
+                    }
+                    sdk::CloseReason::SessionLimitExceeded => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: "session_limit_exceeded".to_owned(),
+                        })
+                    }
+                    sdk::CloseReason::ReconnectExhausted => {
+                        clear_snapshot = true;
+                        Some(ServerConnectionState::Offline {
+                            reason: String::new(),
                         })
                     }
                 };

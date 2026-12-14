@@ -977,15 +977,23 @@ impl AppStore {
         if self.preview_workspace_skeleton {
             return true;
         }
+        // When initial cold-start sync drops into background reconnecting before any snapshot has
+        // ever loaded, show the interactive reconnecting recovery card instead of an endless blank
+        // skeleton so the user can retry immediately, edit connection settings, or remove the server.
+        let reconnecting_without_snapshot = self.snapshot.is_none()
+            && self
+                .active_server()
+                .is_some_and(|srv| srv.connection == ServerConnectionState::Reconnecting);
+        if reconnecting_without_snapshot {
+            return false;
+        }
         let is_syncing_active =
             self.initial_syncing_server.as_deref() == Some(self.active_server_id.as_str());
         let connecting_without_snapshot = self.snapshot.is_none()
             && self.active_server().is_some_and(|srv| {
                 matches!(
                     srv.connection,
-                    ServerConnectionState::Ready
-                        | ServerConnectionState::Syncing
-                        | ServerConnectionState::Reconnecting
+                    ServerConnectionState::Ready | ServerConnectionState::Syncing
                 )
             });
         is_syncing_active || connecting_without_snapshot

@@ -17,6 +17,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    spinner::Spinner,
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
@@ -692,10 +693,12 @@ impl OnboardingView {
             .read(cx)
             .is_pending(&PendingOp::RemoveServer(profile.id.clone()));
         let endpoint = format!("{}:{}", profile.card.host, profile.card.port);
-        let detail = if reason.trim().is_empty() {
-            t!("app.onboarding.offline_desc").to_string()
-        } else {
-            format!("{} ({})", t!("app.onboarding.offline_desc"), reason.trim())
+        let detail = match reason.trim() {
+            "" => t!("app.onboarding.offline_desc").to_string(),
+            "connection_replaced" => t!("app.onboarding.offline_reason_replaced").to_string(),
+            "tls_invalid_certificate" => t!("app.onboarding.offline_reason_tls_invalid").to_string(),
+            "session_limit_exceeded" => t!("app.onboarding.offline_reason_session_limit").to_string(),
+            other => format!("{} ({other})", t!("app.onboarding.offline_desc")),
         };
 
         modal_card(MODAL_WIDTH_SM, cx)
@@ -738,6 +741,74 @@ impl OnboardingView {
                     }),
             )
             .child(self.render_recovery_actions("offline-remove-srv", profile, reconnecting, cx))
+    }
+
+    // Renders an interactive recovery card when cold-start sync drops into background reconnecting
+    // before any server snapshot has been received.
+    fn render_reconnecting(
+        &self,
+        profile: &ServerProfile,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let reconnecting = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::ReconnectServer(profile.id.clone()));
+        let removing = self
+            .store
+            .read(cx)
+            .is_pending(&PendingOp::RemoveServer(profile.id.clone()));
+        let endpoint = format!("{}:{}", profile.card.host, profile.card.port);
+
+        modal_card(MODAL_WIDTH_SM, cx)
+            .border_color(cx.theme().warning)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Spinner::new().small().color(cx.theme().warning))
+                            .child(modal_heading(t!("app.onboarding.reconnecting_title"))),
+                    )
+                    .child(secondary_tag(profile.display_name.clone()).flex_shrink_0()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(endpoint),
+            )
+            .child(Alert::warning(
+                "reconnecting-cold-alert",
+                t!("app.onboarding.reconnecting_desc").to_string(),
+            ))
+            .child(
+                Button::new("reconnecting-retry-btn")
+                    .primary()
+                    .w_full()
+                    .loading(reconnecting)
+                    .disabled(removing)
+                    .label(t!("app.onboarding.retry_connection"))
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, window, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.reconnect_active_server(window, cx);
+                            });
+                        }
+                    }),
+            )
+            .child(self.render_recovery_actions(
+                "reconnecting-remove-srv",
+                profile,
+                reconnecting,
+                cx,
+            ))
     }
 
     // Renders the first-owner activation form when `activation_required == true`.
@@ -899,6 +970,9 @@ impl Render for OnboardingView {
                     .into_any_element(),
                 ServerConnectionState::Offline { reason } => {
                     self.render_offline(&profile, reason, cx).into_any_element()
+                }
+                ServerConnectionState::Reconnecting => {
+                    self.render_reconnecting(&profile, cx).into_any_element()
                 }
                 ServerConnectionState::ActivationRequired => {
                     self.render_activation(&profile, cx).into_any_element()
