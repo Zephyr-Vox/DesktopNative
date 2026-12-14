@@ -110,6 +110,8 @@ impl ClientSettings {
     pub fn sanitize(&mut self) {
         self.audio.desktop_source = None;
         self.audio.local_desktop_audio_sharing = false;
+        // AI noise suppression is temporarily disabled until a real neural denoiser backend lands.
+        self.audio.ai_noise_suppression = false;
         self.audio.input_volume = clamp_finite(
             self.audio.input_volume,
             0.0,

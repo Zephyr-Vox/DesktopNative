@@ -271,7 +271,7 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
     let initial_audio = LocalAudioSettings {
         input_mode: LocalInputMode::PushToTalk,
         aec_enabled: false,
-        ns_enabled: false,
+        noise_suppression: client_core::model::LocalNoiseSuppressionLevel::Off,
         agc_enabled: false,
         ..LocalAudioSettings::default()
     };
@@ -280,7 +280,7 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
     runtime.send_audio_command(LocalAudioCommand::UpdateAudioSettings(LocalAudioSettings {
         input_mode: LocalInputMode::PushToTalk,
         aec_enabled: false,
-        ns_enabled: false,
+        noise_suppression: client_core::model::LocalNoiseSuppressionLevel::Off,
         agc_enabled: false,
         ..LocalAudioSettings::default()
     }));
@@ -578,7 +578,7 @@ async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
         input_mode: LocalInputMode::Vad,
         vad_threshold: -36.0,
         aec_enabled: false,
-        ns_enabled: true,
+        noise_suppression: client_core::model::LocalNoiseSuppressionLevel::Moderate,
         agc_enabled: false,
         ..LocalAudioSettings::default()
     };

@@ -910,6 +910,57 @@ pub enum LocalInputMode {
     PushToTalk,
 }
 
+/// Classical background noise suppression strength (WebRTC APM / Sonora NS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalNoiseSuppressionLevel {
+    /// Background noise suppression disabled.
+    Off,
+    /// Light suppression preserving maximum vocal naturalness.
+    Low,
+    /// Balanced suppression for typical ambient desk and fan noise (default).
+    #[default]
+    Moderate,
+    /// Strong suppression for noisier environments.
+    High,
+    /// Maximum classical suppression for heavy stationary background noise.
+    VeryHigh,
+}
+
+impl LocalNoiseSuppressionLevel {
+    /// All selectable levels ordered from off to strongest suppression.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Low,
+        Self::Moderate,
+        Self::High,
+        Self::VeryHigh,
+    ];
+
+    /// Stable string key used by settings dropdowns and serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Moderate => "moderate",
+            Self::High => "high",
+            Self::VeryHigh => "very_high",
+        }
+    }
+
+    /// Parses a string key back into a [`LocalNoiseSuppressionLevel`], defaulting to [`Self::Moderate`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key {
+            "off" => Self::Off,
+            "low" => Self::Low,
+            "moderate" => Self::Moderate,
+            "high" => Self::High,
+            "very_high" => Self::VeryHigh,
+            _ => Self::Moderate,
+        }
+    }
+}
+
 /// Client-local microphone and speaker mute state machine.
 ///
 /// Encoding mute/deafen combinations as four legal states makes the invalid `(mic on, speaker off)`
@@ -1380,13 +1431,13 @@ pub struct LocalAudioSettings {
     pub opus_ptime_ms: u16,
     /// Whether to lower frame rate automatically on `CongestionLevel::Overloaded`.
     pub auto_overload_downgrade: bool,
-    /// Neural/AI background noise cancellation toggle.
+    /// Neural/AI background noise cancellation toggle (temporarily disabled until neural backend lands).
     pub ai_noise_suppression: bool,
     /// Acoustic echo cancellation toggle.
     pub aec_enabled: bool,
-    /// Noise suppression toggle.
-    pub ns_enabled: bool,
-    /// Automatic gain control toggle.
+    /// Background noise suppression strength (`Off`, `Low`, `Moderate`, `High`, `VeryHigh`).
+    pub noise_suppression: LocalNoiseSuppressionLevel,
+    /// Automatic gain control toggle (enables AGC2 adaptive digital gain + limiter).
     pub agc_enabled: bool,
     /// Coupled microphone/speaker mute state machine.
     pub mute_state: LocalVoiceMuteState,
@@ -1426,7 +1477,7 @@ impl Default for LocalAudioSettings {
             auto_overload_downgrade: true,
             ai_noise_suppression: false,
             aec_enabled: true,
-            ns_enabled: true,
+            noise_suppression: LocalNoiseSuppressionLevel::Moderate,
             agc_enabled: true,
             mute_state: LocalVoiceMuteState::Live,
             local_desktop_audio_sharing: false,
@@ -1961,6 +2012,20 @@ mod tests {
         assert_eq!(
             normalize_vad_threshold_dbfs(f32::INFINITY),
             DEFAULT_VAD_THRESHOLD_DBFS
+        );
+    }
+
+    #[test]
+    fn noise_suppression_level_round_trips_keys_and_defaults_to_moderate() {
+        for level in LocalNoiseSuppressionLevel::ALL {
+            assert_eq!(
+                LocalNoiseSuppressionLevel::from_str_key(level.as_str()),
+                level
+            );
+        }
+        assert_eq!(
+            LocalNoiseSuppressionLevel::from_str_key("unknown"),
+            LocalNoiseSuppressionLevel::Moderate
         );
     }
 }

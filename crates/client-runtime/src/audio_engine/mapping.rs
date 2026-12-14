@@ -6,8 +6,9 @@ use audiokit_engine::{
 };
 use audiokit_processing_sonora::NoiseSuppressionMode;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, SYSTEM_DEFAULT_DEVICE_ID, SYSTEM_LOOPBACK_SOURCE_ID,
-    SnowflakeId, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, normalize_vad_threshold_dbfs,
+    LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel, SYSTEM_DEFAULT_DEVICE_ID,
+    SYSTEM_LOOPBACK_SOURCE_ID, SnowflakeId, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS,
+    normalize_vad_threshold_dbfs,
 };
 use zephyrvox_sdk::StreamTypeId;
 
@@ -89,12 +90,12 @@ pub fn map_settings(
         LocalInputMode::Vad => vad_threshold_to_input_mode(local.vad_threshold),
     };
 
-    let noise_suppression = if local.ai_noise_suppression {
-        NoiseSuppressionMode::VeryHigh
-    } else if local.ns_enabled {
-        NoiseSuppressionMode::Moderate
-    } else {
-        NoiseSuppressionMode::Off
+    let noise_suppression = match local.noise_suppression {
+        LocalNoiseSuppressionLevel::Off => NoiseSuppressionMode::Off,
+        LocalNoiseSuppressionLevel::Low => NoiseSuppressionMode::Low,
+        LocalNoiseSuppressionLevel::Moderate => NoiseSuppressionMode::Moderate,
+        LocalNoiseSuppressionLevel::High => NoiseSuppressionMode::High,
+        LocalNoiseSuppressionLevel::VeryHigh => NoiseSuppressionMode::VeryHigh,
     };
 
     EngineAudioSettings {
@@ -116,7 +117,7 @@ pub fn map_settings(
             noise_suppression,
             high_pass_filter: true,
             agc_enabled: local.agc_enabled,
-            adaptive_gain: false,
+            adaptive_gain: local.agc_enabled,
         },
         max_payload_bytes: max_payload_bytes.clamp(64, 4000),
         ..EngineAudioSettings::default()
@@ -249,7 +250,7 @@ mod tests {
             auto_overload_downgrade: true,
             ai_noise_suppression: false,
             aec_enabled: true,
-            ns_enabled: true,
+            noise_suppression: LocalNoiseSuppressionLevel::Moderate,
             agc_enabled: false,
             mute_state: LocalVoiceMuteState::SelfMuted,
             ..LocalAudioSettings::default()
@@ -268,7 +269,36 @@ mod tests {
         assert!(mapped.dsp.aec_enabled);
         assert_eq!(mapped.dsp.noise_suppression, NoiseSuppressionMode::Moderate);
         assert!(!mapped.dsp.agc_enabled);
+        assert!(!mapped.dsp.adaptive_gain);
         assert!(mapped.validate().is_ok());
+
+        // Enabling AGC turns on full WebRTC AGC2 (both gain controller and adaptive digital gain).
+        local.agc_enabled = true;
+        let with_agc = map_settings(&local, false, false, 1180);
+        assert!(with_agc.dsp.agc_enabled);
+        assert!(with_agc.dsp.adaptive_gain);
+        assert!(with_agc.validate().is_ok());
+        local.agc_enabled = false;
+
+        // Every background noise suppression level maps 1:1 to Sonora's NS modes.
+        for (level, expected_mode) in [
+            (LocalNoiseSuppressionLevel::Off, NoiseSuppressionMode::Off),
+            (LocalNoiseSuppressionLevel::Low, NoiseSuppressionMode::Low),
+            (
+                LocalNoiseSuppressionLevel::Moderate,
+                NoiseSuppressionMode::Moderate,
+            ),
+            (LocalNoiseSuppressionLevel::High, NoiseSuppressionMode::High),
+            (
+                LocalNoiseSuppressionLevel::VeryHigh,
+                NoiseSuppressionMode::VeryHigh,
+            ),
+        ] {
+            local.noise_suppression = level;
+            let ns_mapped = map_settings(&local, false, false, 1180);
+            assert_eq!(ns_mapped.dsp.noise_suppression, expected_mode);
+        }
+        local.noise_suppression = LocalNoiseSuppressionLevel::Moderate;
 
         // Higher dBFS threshold requires louder speech and higher RNN confidence to trigger.
         let sensitive = vad_threshold_to_input_mode(-60.0);
@@ -294,8 +324,8 @@ mod tests {
             _ => panic!("expected VoiceActivity modes"),
         }
 
-        // Overload steps ptime up one tier when enabled, and AI NS selects VeryHigh.
-        local.ai_noise_suppression = true;
+        // Overload steps ptime up one tier when enabled, and NS VeryHigh maps cleanly.
+        local.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
         local.input_mode = LocalInputMode::PushToTalk;
         let overloaded = map_settings(&local, true, true, 1200);
         assert_eq!(overloaded.opus_ptime, PacketDuration::Ms40);

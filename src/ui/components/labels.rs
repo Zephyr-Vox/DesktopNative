@@ -4,7 +4,7 @@
 use crate::platform::TraySupport;
 use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
-    DesktopQuickSource, Permission,
+    DesktopQuickSource, LocalNoiseSuppressionLevel, Permission,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -16,6 +16,36 @@ pub fn close_hide_action_label(tray_support: TraySupport) -> SharedString {
     match tray_support {
         TraySupport::NativeTray => t!("app.close_dialog.hide_to_tray").into(),
         TraySupport::MinimizeFallback => t!("app.close_dialog.minimize_to_taskbar").into(),
+    }
+}
+
+/// Returns the localized full display label for a background noise suppression level.
+pub fn noise_suppression_label(level: LocalNoiseSuppressionLevel) -> SharedString {
+    match level {
+        LocalNoiseSuppressionLevel::Off => t!("app.personal_settings.ns_level_off").into(),
+        LocalNoiseSuppressionLevel::Low => t!("app.personal_settings.ns_level_low").into(),
+        LocalNoiseSuppressionLevel::Moderate => {
+            t!("app.personal_settings.ns_level_moderate").into()
+        }
+        LocalNoiseSuppressionLevel::High => t!("app.personal_settings.ns_level_high").into(),
+        LocalNoiseSuppressionLevel::VeryHigh => {
+            t!("app.personal_settings.ns_level_very_high").into()
+        }
+    }
+}
+
+/// Returns the compact localized label for a background noise suppression level inside narrow flyouts.
+pub fn noise_suppression_short_label(level: LocalNoiseSuppressionLevel) -> SharedString {
+    match level {
+        LocalNoiseSuppressionLevel::Off => t!("app.personal_settings.ns_level_off_short").into(),
+        LocalNoiseSuppressionLevel::Low => t!("app.personal_settings.ns_level_low_short").into(),
+        LocalNoiseSuppressionLevel::Moderate => {
+            t!("app.personal_settings.ns_level_moderate_short").into()
+        }
+        LocalNoiseSuppressionLevel::High => t!("app.personal_settings.ns_level_high_short").into(),
+        LocalNoiseSuppressionLevel::VeryHigh => {
+            t!("app.personal_settings.ns_level_very_high_short").into()
+        }
     }
 }
 

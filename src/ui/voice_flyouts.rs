@@ -6,17 +6,18 @@ use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_st
 use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
     IconLabel, audio_device_label, desktop_quick_source_label, desktop_source_icon,
-    desktop_source_label, status_dot, volume_slider_header,
+    desktop_source_label, noise_suppression_label, noise_suppression_short_label, status_dot,
+    volume_slider_header,
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use client_core::model::{
-    DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT,
-    MAX_DESKTOP_AUDIO_VOLUME_PERCENT, VoiceStats, filter_fallback_desktop_windows,
-    resolve_quick_source_window,
+    DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalInputMode, LocalNoiseSuppressionLevel,
+    MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, VoiceStats,
+    filter_fallback_desktop_windows, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
@@ -1079,19 +1080,8 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
                         .child(
                             Switch::new("flyout-ai-ns-switch")
                                 .small()
-                                .checked(audio.ai_noise_suppression)
-                                .on_change({
-                                    let store = store.clone();
-                                    move |checked, _, cx| {
-                                        let enabled = *checked;
-                                        with_store(&store, cx, |s, cx| {
-                                            s.update_local_audio(
-                                                |a| a.ai_noise_suppression = enabled,
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
+                                .checked(false)
+                                .disabled(true),
                         ),
                 )
                 .child(
@@ -1134,19 +1124,10 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
                         }
                     },
                 ))
-                .child(render_audio_proc_switch_row(
-                    "flyout-ns-switch",
-                    t!("app.personal_settings.ns_label"),
-                    audio.ns_enabled,
-                    {
-                        let store = store.clone();
-                        move |checked, _, cx| {
-                            let enabled = *checked;
-                            with_store(&store, cx, |s, cx| {
-                                s.update_local_audio(|a| a.ns_enabled = enabled, cx);
-                            });
-                        }
-                    },
+                .child(render_noise_suppression_level_picker(
+                    audio.noise_suppression,
+                    store,
+                    cx,
                 )),
         )
         .child(flyout_divider(cx))
@@ -1156,6 +1137,85 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
             cx,
         ))
         .into_any_element()
+}
+
+// Renders the 5-tier background noise suppression segmented selector inside the audio flyout.
+fn render_noise_suppression_level_picker(
+    selected: LocalNoiseSuppressionLevel,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .px_2()
+        .py_1()
+        .gap_1p5()
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .min_w_0()
+                        .line_height(px(16.))
+                        .truncate()
+                        .text_xs()
+                        .child(t!("app.personal_settings.ns_label")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .line_height(px(16.))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(noise_suppression_label(selected)),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .p(px(2.))
+                .gap(px(2.))
+                .rounded_md()
+                .bg(cx.theme().secondary)
+                .children(LocalNoiseSuppressionLevel::ALL.into_iter().enumerate().map(
+                    |(idx, level)| {
+                        let is_active = level == selected;
+                        let store = store.clone();
+                        div()
+                            .id(("flyout-ns-level", idx))
+                            .flex_1()
+                            .h(px(22.))
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_xs()
+                            .line_height(px(14.))
+                            .when(is_active, |el| {
+                                el.bg(cx.theme().background)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .font_medium()
+                                    .text_color(cx.theme().foreground)
+                            })
+                            .when(!is_active, |el| {
+                                el.text_color(cx.theme().muted_foreground)
+                                    .hover(|s| s.text_color(cx.theme().foreground))
+                            })
+                            .on_click(move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.update_local_audio(|a| a.noise_suppression = level, cx);
+                                });
+                            })
+                            .child(noise_suppression_short_label(level))
+                    },
+                )),
+        )
 }
 
 // Renders one 32px switch row inside the audio enhancement flyout.
