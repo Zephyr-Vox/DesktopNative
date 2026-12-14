@@ -576,7 +576,7 @@ async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
     let host = Arc::new(VirtualAudioHost::new());
     let vad_audio = LocalAudioSettings {
         input_mode: LocalInputMode::Vad,
-        vad_threshold: 42.0,
+        vad_threshold: -36.0,
         aec_enabled: false,
         ns_enabled: true,
         agc_enabled: false,

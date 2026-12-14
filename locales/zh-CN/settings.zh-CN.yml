@@ -46,7 +46,7 @@ app:
     input_mode: "讲话模式"
     mode_vad: "语音自动激活"
     mode_ptt: "按键说话"
-    vad_threshold: "语音触发灵敏度"
+    vad_threshold: "语音触发阈值"
     input_level_label: "实时输入电平"
     input_level_standby_hint: "加入语音频道后可实时监测麦克风输入电平"
     ptt_hotkey: "按键说话快捷键"

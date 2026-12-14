@@ -875,21 +875,29 @@ impl SoundCue {
     }
 }
 
-/// Minimum dBFS represented on the Settings real-time microphone input meter.
+/// Minimum dBFS represented on the Settings real-time microphone input meter and VAD threshold slider.
 pub const VAD_METER_MIN_DBFS: f32 = -65.0;
 
-/// Maximum dBFS represented on the Settings real-time microphone input meter.
+/// Maximum dBFS represented on the Settings real-time microphone input meter and VAD threshold slider.
 pub const VAD_METER_MAX_DBFS: f32 = -5.0;
 
-/// Converts the UI VAD sensitivity percentage (`0.0..=100.0`, higher = more sensitive) into
-/// the RMS activation threshold in dBFS (`-15.0` at `0%` down to `-65.0` at `100%`).
-pub fn vad_sensitivity_to_enter_dbfs(sensitivity: f32) -> f32 {
-    let clamped = if sensitivity.is_finite() {
-        sensitivity.clamp(0.0, 100.0)
+/// Default voice activity activation threshold in dBFS (`-36.0 dB`).
+pub const DEFAULT_VAD_THRESHOLD_DBFS: f32 = -36.0;
+
+/// Normalizes a persisted or UI VAD activation threshold into dBFS (`-65.0..=-5.0`).
+///
+/// Legacy `settings.json` files stored a non-negative `0.0..=100.0` sensitivity percentage
+/// (`-15.0 - 0.50 * sensitivity`); values `>= 0.0` are seamlessly migrated to their equivalent
+/// negative dBFS activation threshold while negative values are clamped directly into range.
+pub fn normalize_vad_threshold_dbfs(value: f32) -> f32 {
+    if !value.is_finite() {
+        return DEFAULT_VAD_THRESHOLD_DBFS;
+    }
+    if value >= 0.0 {
+        (-15.0 - 0.50 * value.clamp(0.0, 100.0)).clamp(VAD_METER_MIN_DBFS, VAD_METER_MAX_DBFS)
     } else {
-        42.0
-    };
-    (-15.0 - 0.50 * clamped).clamp(-65.0, -15.0)
+        value.clamp(VAD_METER_MIN_DBFS, VAD_METER_MAX_DBFS)
+    }
 }
 
 /// Client-local input activation mode.
@@ -1360,7 +1368,7 @@ pub struct LocalAudioSettings {
     pub desktop_volume: f32,
     /// Active microphone capture mode.
     pub input_mode: LocalInputMode,
-    /// VAD activation threshold (`0.0..=100.0`).
+    /// VAD activation threshold in dBFS (`-65.0..=-5.0`, higher = stricter).
     pub vad_threshold: f32,
     /// Configured push-to-talk hotkey label.
     pub ptt_hotkey: String,
@@ -1410,7 +1418,7 @@ impl Default for LocalAudioSettings {
             output_volume: 100.0,
             desktop_volume: 100.0,
             input_mode: LocalInputMode::Vad,
-            vad_threshold: 42.0,
+            vad_threshold: DEFAULT_VAD_THRESHOLD_DBFS,
             ptt_hotkey: "V".to_string(),
             mute_hotkey: "Ctrl+Shift+M".to_string(),
             deafen_hotkey: "Ctrl+Shift+D".to_string(),
@@ -1930,6 +1938,29 @@ mod tests {
         assert_eq!(
             CloseWindowBehavior::from_str_key("unknown"),
             CloseWindowBehavior::Ask
+        );
+    }
+
+    #[test]
+    fn vad_threshold_normalization_clamps_dbfs_and_migrates_legacy_sensitivity() {
+        // Direct negative dBFS values clamp cleanly into [VAD_METER_MIN_DBFS, VAD_METER_MAX_DBFS].
+        assert_eq!(normalize_vad_threshold_dbfs(-36.0), -36.0);
+        assert_eq!(normalize_vad_threshold_dbfs(-90.0), VAD_METER_MIN_DBFS);
+        assert_eq!(normalize_vad_threshold_dbfs(-1.0), VAD_METER_MAX_DBFS);
+
+        // Non-negative legacy sensitivity percentages migrate to their exact prior dBFS threshold.
+        assert_eq!(normalize_vad_threshold_dbfs(42.0), -36.0);
+        assert_eq!(normalize_vad_threshold_dbfs(0.0), -15.0);
+        assert_eq!(normalize_vad_threshold_dbfs(100.0), -65.0);
+
+        // Non-finite inputs fall back to default.
+        assert_eq!(
+            normalize_vad_threshold_dbfs(f32::NAN),
+            DEFAULT_VAD_THRESHOLD_DBFS
+        );
+        assert_eq!(
+            normalize_vad_threshold_dbfs(f32::INFINITY),
+            DEFAULT_VAD_THRESHOLD_DBFS
         );
     }
 }

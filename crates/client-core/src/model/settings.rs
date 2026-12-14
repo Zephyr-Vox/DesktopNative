@@ -128,7 +128,8 @@ impl ClientSettings {
             MAX_DESKTOP_AUDIO_VOLUME_PERCENT,
             100.0,
         );
-        self.audio.vad_threshold = clamp_finite(self.audio.vad_threshold, 0.0, 100.0, 42.0);
+        self.audio.vad_threshold =
+            crate::model::normalize_vad_threshold_dbfs(self.audio.vad_threshold);
         if !matches!(self.audio.opus_ptime_ms, 10 | 20 | 40 | 60) {
             self.audio.opus_ptime_ms = 20;
         }

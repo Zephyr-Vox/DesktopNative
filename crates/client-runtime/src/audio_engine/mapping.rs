@@ -7,7 +7,7 @@ use audiokit_engine::{
 use audiokit_processing_sonora::NoiseSuppressionMode;
 use client_core::model::{
     LocalAudioSettings, LocalInputMode, SYSTEM_DEFAULT_DEVICE_ID, SYSTEM_LOOPBACK_SOURCE_ID,
-    SnowflakeId, vad_sensitivity_to_enter_dbfs,
+    SnowflakeId, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, normalize_vad_threshold_dbfs,
 };
 use zephyrvox_sdk::StreamTypeId;
 
@@ -41,19 +41,16 @@ pub fn percent_to_gain(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, MAX_LOCAL_GAIN)
 }
 
-/// Maps UI voice sensitivity (`0.0..=100.0`, higher = more sensitive) into hybrid energy +
-/// WebRTC RNN-VAD thresholds.
-pub fn vad_sensitivity_to_input_mode(sensitivity: f32) -> InputMode {
-    let clamped = if sensitivity.is_finite() {
-        sensitivity.clamp(0.0, 100.0)
-    } else {
-        42.0
-    };
-    let enter_dbfs = vad_sensitivity_to_enter_dbfs(clamped);
+/// Maps the UI voice activation threshold (`-65.0..=-5.0` dBFS, higher = stricter) into hybrid
+/// energy + WebRTC RNN-VAD thresholds.
+pub fn vad_threshold_to_input_mode(threshold_dbfs: f32) -> InputMode {
+    let enter_dbfs = normalize_vad_threshold_dbfs(threshold_dbfs);
     let exit_dbfs = (enter_dbfs - VAD_HYSTERESIS_DB).max(-100.0);
-    // Scale RNN speech probability from 0.90 (0% strictest) down to 0.65 (100% most sensitive),
-    // landing near 0.80 at the 42% default to suppress stationary fan/room floor noise.
-    let speech_probability_threshold = (0.90 - 0.0025 * clamped).clamp(0.65, 0.90);
+    // Scale RNN speech probability from 0.65 (-65 dBFS easiest) up to 0.90 (-5 dBFS strictest),
+    // landing near 0.77 at the -36 dBFS default to suppress stationary fan/room floor noise.
+    let span = (VAD_METER_MAX_DBFS - VAD_METER_MIN_DBFS).max(1.0);
+    let strictness = ((enter_dbfs - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0);
+    let speech_probability_threshold = (0.65 + 0.25 * strictness).clamp(0.65, 0.90);
     InputMode::VoiceActivity {
         enter_dbfs,
         exit_dbfs,
@@ -89,7 +86,7 @@ pub fn map_settings(
 ) -> EngineAudioSettings {
     let input_mode = match local.input_mode {
         LocalInputMode::PushToTalk => InputMode::PushToTalk { active: ptt_active },
-        LocalInputMode::Vad => vad_sensitivity_to_input_mode(local.vad_threshold),
+        LocalInputMode::Vad => vad_threshold_to_input_mode(local.vad_threshold),
     };
 
     let noise_suppression = if local.ai_noise_suppression {
@@ -247,7 +244,7 @@ mod tests {
             output_volume: 80.0,
             desktop_volume: 50.0,
             input_mode: LocalInputMode::Vad,
-            vad_threshold: 42.0,
+            vad_threshold: -36.0,
             opus_ptime_ms: 20,
             auto_overload_downgrade: true,
             ai_noise_suppression: false,
@@ -273,23 +270,26 @@ mod tests {
         assert!(!mapped.dsp.agc_enabled);
         assert!(mapped.validate().is_ok());
 
-        // Higher sensitivity produces a lower activation threshold in dBFS.
-        let sensitive = vad_sensitivity_to_input_mode(90.0);
-        let strict = vad_sensitivity_to_input_mode(10.0);
+        // Higher dBFS threshold requires louder speech and higher RNN confidence to trigger.
+        let sensitive = vad_threshold_to_input_mode(-60.0);
+        let strict = vad_threshold_to_input_mode(-15.0);
         match (sensitive, strict) {
             (
                 InputMode::VoiceActivity {
                     enter_dbfs: s_enter,
                     exit_dbfs: s_exit,
+                    speech_probability_threshold: s_prob,
                     ..
                 },
                 InputMode::VoiceActivity {
                     enter_dbfs: l_enter,
+                    speech_probability_threshold: l_prob,
                     ..
                 },
             ) => {
                 assert!(s_enter < l_enter);
                 assert!(s_exit < s_enter);
+                assert!(s_prob < l_prob);
             }
             _ => panic!("expected VoiceActivity modes"),
         }

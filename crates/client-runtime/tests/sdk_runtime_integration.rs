@@ -824,7 +824,7 @@ async fn client_settings_persist_across_runtime_restarts() {
     expected.audio.output_volume = 80.0;
     expected.audio.desktop_volume = 65.0;
     expected.audio.input_mode = LocalInputMode::PushToTalk;
-    expected.audio.vad_threshold = 55.0;
+    expected.audio.vad_threshold = -42.0;
     expected.audio.ptt_hotkey = "F13".to_owned();
     expected.audio.mute_hotkey = "Ctrl+Alt+M".to_owned();
     expected.audio.deafen_hotkey = "Ctrl+Alt+D".to_owned();

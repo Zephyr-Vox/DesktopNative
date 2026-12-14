@@ -13,7 +13,7 @@ use crate::ui::tokens::{
 use client_core::model::{
     CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
     MAX_AUDIO_VOLUME_PERCENT, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
-    resolve_quick_source_window, vad_sensitivity_to_enter_dbfs,
+    normalize_vad_threshold_dbfs, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -68,10 +68,10 @@ impl AppSettingsView {
         });
         let vad_slider = cx.new(|_| {
             SliderState::new()
-                .min(0.0)
-                .max(100.0)
+                .min(VAD_METER_MIN_DBFS)
+                .max(VAD_METER_MAX_DBFS)
                 .step(1.0)
-                .default_value(local_audio.vad_threshold)
+                .default_value(normalize_vad_threshold_dbfs(local_audio.vad_threshold))
         });
         let input_vol_sub = cx.subscribe(&input_vol_slider, {
             let store = store.clone();
@@ -250,20 +250,28 @@ impl AppSettingsView {
                         let store = store.clone();
                         let vad_slider = vad_slider.clone();
                         move |_, _, cx| {
-                            let val = store.read(cx).local_audio().vad_threshold;
+                            let val = normalize_vad_threshold_dbfs(
+                                store.read(cx).local_audio().vad_threshold,
+                            );
                             h_flex()
                                 .w_64()
                                 .items_center()
-                                .gap_3()
-                                .child(div().flex_1().child(Slider::new(&vad_slider).horizontal()))
+                                .gap_2()
                                 .child(
                                     div()
-                                        .w(px(38.))
+                                        .w(px(204.))
+                                        .flex_shrink_0()
+                                        .child(Slider::new(&vad_slider).horizontal()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(44.))
                                         .text_right()
                                         .text_xs()
                                         .font_features(tabular_numerals())
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(format!("{}%", val.round() as i32)),
+                                        .child(format!("{} dB", val.round() as i32)),
                                 )
                         }
                     })
@@ -343,7 +351,7 @@ impl AppSettingsView {
                             .map(|db| ((db - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0))
                             .unwrap_or(0.0);
                         let threshold_ratio = if audio.input_mode == LocalInputMode::Vad {
-                            let enter_db = vad_sensitivity_to_enter_dbfs(audio.vad_threshold);
+                            let enter_db = normalize_vad_threshold_dbfs(audio.vad_threshold);
                             Some(((enter_db - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0))
                         } else {
                             None
@@ -1238,10 +1246,10 @@ impl Render for AppSettingsView {
                 s.set_value(local_audio.output_volume, window, cx)
             });
         }
-        if (self.vad_slider.read(cx).value().end() - local_audio.vad_threshold).abs() > 0.5 {
-            self.vad_slider.update(cx, |s, cx| {
-                s.set_value(local_audio.vad_threshold, window, cx)
-            });
+        let normalized_vad = normalize_vad_threshold_dbfs(local_audio.vad_threshold);
+        if (self.vad_slider.read(cx).value().end() - normalized_vad).abs() > 0.5 {
+            self.vad_slider
+                .update(cx, |s, cx| s.set_value(normalized_vad, window, cx));
         }
 
         let requested_tab = match self.store.read(cx).active_overlay() {
