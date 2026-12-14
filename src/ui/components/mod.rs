@@ -14,8 +14,9 @@ pub mod skeletons;
 
 pub use avatar::{SpeakingRing, avatar_with_status, server_monogram, user_avatar};
 pub use badges::{
-    accent_tag, auth_revoked_message, compact_role_tag, danger_tag, presence_color, presence_label,
-    secondary_tag, status_dot, success_tag, warning_tag,
+    VoiceMemberMuteIcons, accent_tag, auth_revoked_message, compact_role_tag, danger_tag,
+    presence_color, presence_label, secondary_tag, status_dot, success_tag,
+    voice_member_mute_icons, warning_tag,
 };
 pub use buttons::{
     IconLabel, context_menu_button, context_menu_button_loading, icon_label_button, labeled_button,

@@ -1,9 +1,11 @@
 //! High-contrast semantic status tags, presence color/label helpers, and auth revocation copy.
 
 use client_core::model::{AuthRevokedReason, PresenceStatus};
-use gpui_kit::component::{ActiveTheme as _, ColorName, tag::Tag};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, ColorName, Icon, Sizable as _, h_flex, tag::Tag};
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
+    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -108,4 +110,148 @@ pub fn compact_role_tag(role_key: &str, display_name: impl Into<SharedString>) -
         .px_1p5()
         .py(px(1.))
         .child(display_name.into())
+}
+
+/// Visual tone for a voice channel participant's microphone or speaker mute icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoiceMuteTone {
+    /// Local client-side mute overriding a remote participant's audio (`danger` red).
+    LocalMuted,
+    /// Voluntary self-mute/deafen or server moderation mute (high-contrast `Amber`).
+    RemoteOrServerMuted,
+}
+
+/// Resolved microphone and speaker mute icons for one voice channel participant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VoiceMemberMuteIcons {
+    /// Microphone muted indicator (`LocalMuted` red takes precedence over `RemoteOrServerMuted`).
+    pub mic: Option<VoiceMuteTone>,
+    /// Speaker deafened indicator (`RemoteOrServerMuted` when the member has deafened).
+    pub speaker: Option<VoiceMuteTone>,
+}
+
+impl VoiceMemberMuteIcons {
+    /// Resolves microphone and speaker mute indicators from member voice state and local overrides.
+    ///
+    /// Both `mic` and `speaker` may be active simultaneously (e.g. muted and deafened). When a
+    /// remote participant is locally muted (`local_mic_muted`), the microphone icon is promoted to
+    /// [`VoiceMuteTone::LocalMuted`] (red) with higher priority than voluntary self-mute or server
+    /// moderation mute ([`VoiceMuteTone::RemoteOrServerMuted`]).
+    pub const fn resolve(
+        is_self: bool,
+        member_muted: bool,
+        member_deafened: bool,
+        local_mic_muted: bool,
+    ) -> Self {
+        let mic = if !is_self && local_mic_muted {
+            Some(VoiceMuteTone::LocalMuted)
+        } else if member_muted {
+            Some(VoiceMuteTone::RemoteOrServerMuted)
+        } else {
+            None
+        };
+        let speaker = if member_deafened {
+            Some(VoiceMuteTone::RemoteOrServerMuted)
+        } else {
+            None
+        };
+        Self { mic, speaker }
+    }
+}
+
+// Returns the high-contrast theme color for a `VoiceMuteTone` across Light and Dark modes.
+fn voice_mute_tone_color(tone: VoiceMuteTone, cx: &App) -> Hsla {
+    match tone {
+        VoiceMuteTone::LocalMuted => cx.theme().danger,
+        VoiceMuteTone::RemoteOrServerMuted => {
+            if cx.theme().is_dark() {
+                ColorName::Amber.scale(400)
+            } else {
+                ColorName::Amber.scale(600)
+            }
+        }
+    }
+}
+
+/// Renders the compact `[MicOff] [VolumeOff]` status icon cluster for a voice channel participant.
+///
+/// Returns `None` when neither icon is active so callers do not insert empty spacing wrappers.
+pub fn voice_member_mute_icons(icons: VoiceMemberMuteIcons, cx: &App) -> Option<impl IntoElement> {
+    if icons.mic.is_none() && icons.speaker.is_none() {
+        return None;
+    }
+    Some(
+        h_flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .when_some(icons.mic, |row, tone| {
+                row.child(
+                    Icon::new(IconName::MicOff)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(voice_mute_tone_color(tone, cx)),
+                )
+            })
+            .when_some(icons.speaker, |row, tone| {
+                row.child(
+                    Icon::new(IconName::VolumeOff)
+                        .xsmall()
+                        .flex_shrink_0()
+                        .text_color(voice_mute_tone_color(tone, cx)),
+                )
+            }),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VoiceMemberMuteIcons, VoiceMuteTone};
+
+    #[test]
+    fn self_muted_and_deafened_shows_both_amber_icons() {
+        assert_eq!(
+            VoiceMemberMuteIcons::resolve(true, true, true, true),
+            VoiceMemberMuteIcons {
+                mic: Some(VoiceMuteTone::RemoteOrServerMuted),
+                speaker: Some(VoiceMuteTone::RemoteOrServerMuted),
+            }
+        );
+    }
+
+    #[test]
+    fn remote_local_mute_takes_red_priority_over_self_or_server_mute() {
+        assert_eq!(
+            VoiceMemberMuteIcons::resolve(false, true, true, true),
+            VoiceMemberMuteIcons {
+                mic: Some(VoiceMuteTone::LocalMuted),
+                speaker: Some(VoiceMuteTone::RemoteOrServerMuted),
+            }
+        );
+        assert_eq!(
+            VoiceMemberMuteIcons::resolve(false, false, false, true),
+            VoiceMemberMuteIcons {
+                mic: Some(VoiceMuteTone::LocalMuted),
+                speaker: None,
+            }
+        );
+    }
+
+    #[test]
+    fn remote_voluntary_or_server_mute_shows_amber_and_unmuted_shows_none() {
+        assert_eq!(
+            VoiceMemberMuteIcons::resolve(false, true, false, false),
+            VoiceMemberMuteIcons {
+                mic: Some(VoiceMuteTone::RemoteOrServerMuted),
+                speaker: None,
+            }
+        );
+        assert_eq!(
+            VoiceMemberMuteIcons::resolve(false, false, false, false),
+            VoiceMemberMuteIcons {
+                mic: None,
+                speaker: None,
+            }
+        );
+    }
 }

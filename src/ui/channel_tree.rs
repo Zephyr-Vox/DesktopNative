@@ -6,9 +6,9 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, SpeakingRing, avatar_with_status, compact_role_tag, context_menu_button,
-    context_menu_button_loading, format_activity_text, presence_color, presence_label, status_dot,
-    success_tag, warning_tag,
+    IconLabel, SpeakingRing, VoiceMemberMuteIcons, avatar_with_status, compact_role_tag,
+    context_menu_button, context_menu_button_loading, format_activity_text, presence_color,
+    presence_label, status_dot, success_tag, voice_member_mute_icons, warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
@@ -499,6 +499,12 @@ fn render_channel_block(
                             SpeakingRing::Active
                         };
                         let desktop_muted = !is_self && mix.is_desktop_muted();
+                        let mute_icons = VoiceMemberMuteIcons::resolve(
+                            is_self,
+                            member_muted,
+                            member_deafened,
+                            mix.is_mic_muted(),
+                        );
 
                         // Keep the local user's row persistently highlighted with the same
                         // `sidebar_accent` surface used for active channels and row hover.
@@ -591,29 +597,8 @@ fn render_channel_block(
                                     ),
                                 )
                             })
-                            .when(member_deafened, |row| {
-                                row.child(
-                                    Icon::new(IconName::VolumeOff)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
-                            })
-                            .when(!member_deafened && member_muted, |row| {
-                                row.child(
-                                    Icon::new(IconName::MicOff)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
-                            })
-                            .when(!is_self && mix.is_mic_muted(), |row| {
-                                row.child(
-                                    Icon::new(IconName::VolumeX)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
+                            .when_some(voice_member_mute_icons(mute_icons, cx), |row, icons| {
+                                row.child(icons)
                             })
                     })),
             )

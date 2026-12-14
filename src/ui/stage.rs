@@ -6,8 +6,8 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, SpeakingRing, accent_tag, avatar_with_status, danger_tag, labeled_button_loading,
-    secondary_tag, signal_status_button,
+    IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status, danger_tag,
+    labeled_button_loading, secondary_tag, signal_status_button, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -380,6 +380,12 @@ fn render_voice_stage(
                     SpeakingRing::Active
                 };
                 let desktop_muted = !is_self && mix.is_desktop_muted();
+                let mute_icons = VoiceMemberMuteIcons::resolve(
+                    is_self,
+                    member_muted,
+                    member_deafened,
+                    mix.is_mic_muted(),
+                );
 
                 v_flex()
                     .id(("voice-card", uid.raw() as u64))
@@ -477,29 +483,8 @@ fn render_voice_stage(
                                     .font_semibold()
                                     .child(nick),
                             )
-                            .when(member_deafened, |this| {
-                                this.child(
-                                    Icon::new(IconName::VolumeOff)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
-                            })
-                            .when(!member_deafened && member_muted, |this| {
-                                this.child(
-                                    Icon::new(IconName::MicOff)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
-                            })
-                            .when(!is_self && mix.is_mic_muted(), |this| {
-                                this.child(
-                                    Icon::new(IconName::VolumeX)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().danger),
-                                )
+                            .when_some(voice_member_mute_icons(mute_icons, cx), |this, icons| {
+                                this.child(icons)
                             }),
                     )
             });
