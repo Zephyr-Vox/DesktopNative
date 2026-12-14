@@ -40,6 +40,8 @@ impl AppStore {
         self.snapshot = (!server_id.is_empty())
             .then(|| self.runtime.initial_snapshot(&server_id))
             .flatten();
+        self.voice_exit_cue =
+            crate::app::voice::VoiceExitCueTracker::from_snapshot(self.snapshot.as_deref());
         self.selected_channel_id = self
             .snapshot
             .as_ref()

@@ -4,7 +4,8 @@ use crate::app::{AppStore, PendingOp};
 use client_core::model::{
     AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAudioSettings,
     LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot,
-    SnowflakeId, SoundCue, desktop_executable_matches, normalize_quick_source_executable,
+    SnowflakeId, SoundCue, VoiceConnectionStage, desktop_executable_matches,
+    normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -396,6 +397,7 @@ impl AppStore {
             .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
         let server_id = self.active_server_id.clone();
         let runtime = self.runtime.clone();
+        self.voice_exit_cue.clear_suppression();
 
         self.run_rpc_op(
             PendingOp::VoiceJoin(channel_id),
@@ -436,6 +438,13 @@ impl AppStore {
             cx,
             async move { runtime.leave_voice_channel(server_id).await },
             move |this, _val, _window, _cx| {
+                let current_local = this
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
+                let should_play_leave_cue = this
+                    .voice_exit_cue
+                    .on_manual_leave_ok(left_channel_id, current_local);
                 this.local_voice_validating = false;
                 this.pending_join_cue_channel = None;
                 this.local_audio.local_desktop_audio_sharing = false;
@@ -446,8 +455,174 @@ impl AppStore {
                     this.selected_channel_id = None;
                 }
                 this.sync_tray_voice_state();
-                this.play_cue(SoundCue::ChannelLeave);
+                if should_play_leave_cue {
+                    this.play_cue(SoundCue::ChannelLeave);
+                }
             },
         );
+    }
+}
+
+/// Tracks whether the active server's local voice session reached [`VoiceConnectionStage::Connected`]
+/// so involuntary voice exits (server kick, voice drop, session takeover, or revocation) play
+/// [`SoundCue::ChannelLeave`] once, while failed pre-connect joins and manual leaves never double-play.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct VoiceExitCueTracker {
+    connected_channel: Option<SnowflakeId>,
+    suppress_next_exit_for: Option<SnowflakeId>,
+}
+
+impl VoiceExitCueTracker {
+    /// Initializes tracker state from an existing server snapshot.
+    pub(super) fn from_snapshot(snapshot: Option<&ServerSnapshot>) -> Self {
+        let connected_channel = snapshot.and_then(|snap| {
+            (snap.voice_stage == VoiceConnectionStage::Connected)
+                .then(|| snap.local_voice_channel_id())
+                .flatten()
+        });
+        Self {
+            connected_channel,
+            suppress_next_exit_for: None,
+        }
+    }
+
+    /// Clears all tracked voice exit state across server switches or session resets.
+    pub(super) fn reset(&mut self) {
+        self.connected_channel = None;
+        self.suppress_next_exit_for = None;
+    }
+
+    /// Clears any pending manual-leave suppression when starting a new join attempt.
+    pub(super) fn clear_suppression(&mut self) {
+        self.suppress_next_exit_for = None;
+    }
+
+    /// Records a completed user-initiated leave and returns `true` when the leave chime should play.
+    ///
+    /// If the cached snapshot still reports `left_channel` as held locally (i.e. `SnapshotUpdated`
+    /// has not been applied yet), remembers `left_channel` to suppress the upcoming snapshot exit.
+    pub(super) fn on_manual_leave_ok(
+        &mut self,
+        left_channel: Option<SnowflakeId>,
+        current_local_channel: Option<SnowflakeId>,
+    ) -> bool {
+        self.connected_channel = None;
+        let Some(left) = left_channel else {
+            self.suppress_next_exit_for = None;
+            return false;
+        };
+        if current_local_channel == Some(left) {
+            self.suppress_next_exit_for = Some(left);
+        } else {
+            self.suppress_next_exit_for = None;
+        }
+        true
+    }
+
+    /// Reconciles one `SnapshotUpdated` transition and returns `true` when an involuntary exit
+    /// from an established voice session should play [`SoundCue::ChannelLeave`].
+    pub(super) fn on_snapshot_updated(
+        &mut self,
+        next_local_channel: Option<SnowflakeId>,
+        next_stage: VoiceConnectionStage,
+        intentional_exit_pending: bool,
+    ) -> bool {
+        if let Some(channel_id) = next_local_channel {
+            if next_stage == VoiceConnectionStage::Connected {
+                self.connected_channel = Some(channel_id);
+                if self.suppress_next_exit_for != Some(channel_id) {
+                    self.suppress_next_exit_for = None;
+                }
+            }
+            return false;
+        }
+
+        let exited_connected = self.connected_channel.take();
+        let suppressed = self.suppress_next_exit_for.take();
+        if intentional_exit_pending {
+            return false;
+        }
+        match exited_connected {
+            Some(channel_id) => suppressed != Some(channel_id),
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VoiceExitCueTracker;
+    use client_core::model::{SnowflakeId, VoiceConnectionStage};
+
+    const CH_A: SnowflakeId = SnowflakeId(101);
+    const CH_B: SnowflakeId = SnowflakeId(202);
+
+    #[test]
+    fn involuntary_exit_after_connected_plays_leave_cue_once() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(
+            Some(CH_A),
+            VoiceConnectionStage::ValidatingPath,
+            false
+        ));
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        // Even if transport transiently degrades before authority clears, leaving still chimes once.
+        assert!(!tracker.on_snapshot_updated(
+            Some(CH_A),
+            VoiceConnectionStage::ValidatingPath,
+            false
+        ));
+        assert!(tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+    }
+
+    #[test]
+    fn failed_pre_connect_join_never_plays_leave_cue() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(
+            Some(CH_A),
+            VoiceConnectionStage::ValidatingPath,
+            false
+        ));
+        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+    }
+
+    #[test]
+    fn manual_leave_plays_once_when_snapshot_arrives_before_rpc_completion() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        // SnapshotUpdated clears voice while PendingOp::VoiceLeave is still in flight.
+        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, true));
+        // RPC on_ok then fires once and does not arm a stale suppression.
+        assert!(tracker.on_manual_leave_ok(Some(CH_A), None));
+        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+    }
+
+    #[test]
+    fn manual_leave_plays_once_when_rpc_completes_before_snapshot_update() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        // RPC on_ok fires while snapshot still shows CH_A locally.
+        assert!(tracker.on_manual_leave_ok(Some(CH_A), Some(CH_A)));
+        // Even an interleaved buffered Connected snapshot before None must not double-chime.
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+    }
+
+    #[test]
+    fn rejoin_after_manual_leave_clears_suppression_and_chimes_on_later_drop() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        assert!(tracker.on_manual_leave_ok(Some(CH_A), Some(CH_A)));
+        tracker.clear_suppression();
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        assert!(tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+    }
+
+    #[test]
+    fn channel_switch_does_not_play_leave_cue() {
+        let mut tracker = VoiceExitCueTracker::default();
+        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        assert!(!tracker.on_snapshot_updated(Some(CH_B), VoiceConnectionStage::Connected, false));
     }
 }

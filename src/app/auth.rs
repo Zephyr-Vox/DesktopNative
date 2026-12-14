@@ -47,6 +47,7 @@ impl AppStore {
                     this.selected_channel_id = None;
                     this.local_voice_validating = false;
                     this.pending_join_cue_channel = None;
+                    this.voice_exit_cue.reset();
                     this.local_audio.local_desktop_audio_sharing = false;
                     this.local_audio.desktop_source = None;
                     this.runtime

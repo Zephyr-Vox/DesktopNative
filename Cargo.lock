@@ -8568,7 +8568,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -9679,7 +9679,7 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 [[package]]
 name = "zephyrvox-http"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -9697,7 +9697,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-realtime"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -9714,7 +9714,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-sdk"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "base64 0.23.1",
  "thiserror 2.0.21",
@@ -9729,7 +9729,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-testkit"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "bytes",
  "serde",
@@ -9746,7 +9746,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-types"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "bytes",
  "serde",
@@ -9758,7 +9758,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-voice"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -9775,7 +9775,7 @@ dependencies = [
 [[package]]
 name = "zephyrvox-wire"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#9a73596f5d042a9c7a68270c8b87ac86e8889e87"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#17e746d2c290a122ceb1ce0e4756cdae00f34fe5"
 dependencies = [
  "rustls",
  "serde",
