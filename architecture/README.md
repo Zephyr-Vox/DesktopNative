@@ -7,6 +7,7 @@
 | 文档 | 职责 |
 |---|---|
 | [首期技术架构决策](first-phase-technology.md) | 第一阶段（UI + Mock 调试期）已固定技术栈、单包模块边界、Mock 调试设计及延后至二/三阶段的待定选型清单 |
+| [运行时与音频管线架构](runtime-and-audio-pipeline.md) | 多 crate Workspace 边界、`zephyrvox-sdk` 运行时与 `AudioKit` 双工语音/桌面音频/提示音集成方案及测试分层 |
 
 ## 维护边界
 
