@@ -444,6 +444,27 @@ impl AppStore {
                     self.active_overlay = ActiveOverlay::None;
                 }
 
+                // Enforce active server moderation mutes locally: immediately stop desktop audio
+                // sharing or active Push-to-Talk if a server mute covers the local voice channel.
+                if self.is_self_server_muted_desktop()
+                    && self.local_audio.local_desktop_audio_sharing
+                {
+                    self.local_audio.local_desktop_audio_sharing = false;
+                    self.local_audio.desktop_source = None;
+                    self.runtime.send_audio_command(
+                        client_core::runtime::LocalAudioCommand::StopDesktopAudio,
+                    );
+                    if self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio) {
+                        self.clear_capsule_flyout_state();
+                    }
+                }
+                if self.is_self_server_muted_voice() && self.ptt_active {
+                    self.ptt_active = false;
+                    self.runtime.send_audio_command(
+                        client_core::runtime::LocalAudioCommand::SetPushToTalkActive(false),
+                    );
+                }
+
                 self.prefetch_snapshot_avatars(cx);
                 if self
                     .snapshot
@@ -563,7 +584,7 @@ impl AppStore {
             HotkeyEvent::ToggleMute => self.toggle_local_mic(cx),
             HotkeyEvent::ToggleDeafen => self.toggle_local_deafen(cx),
             HotkeyEvent::PushToTalkPressed => {
-                if !self.ptt_active {
+                if !self.ptt_active && !self.is_self_server_muted_voice() {
                     self.ptt_active = true;
                     self.runtime.send_audio_command(
                         client_core::runtime::LocalAudioCommand::SetPushToTalkActive(true),

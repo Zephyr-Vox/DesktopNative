@@ -86,9 +86,28 @@ impl AppStore {
         cx.notify();
     }
 
+    /// Returns `true` when the local user is currently in a voice channel and muted for voice
+    /// (`MuteKind::Voice`) by server moderation.
+    pub fn is_self_server_muted_voice(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.is_self_server_muted_voice())
+    }
+
+    /// Returns `true` when the local user is currently in a voice channel and muted for desktop
+    /// audio (`MuteKind::DesktopAudio`) by server moderation.
+    pub fn is_self_server_muted_desktop(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.is_self_server_muted_desktop())
+    }
+
     /// Toggles local microphone mute via the 4-state voice mute matrix (opening the mic
     /// automatically undeafens speakers) and forwards the updated audio state to the runtime.
     pub fn toggle_local_mic(&mut self, cx: &mut Context<Self>) {
+        if self.is_self_server_muted_voice() {
+            return;
+        }
         self.local_audio.mute_state = self.local_audio.mute_state.toggle_mic();
         self.runtime
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
@@ -187,6 +206,9 @@ impl AppStore {
 
     /// Starts or switches local desktop audio capture (UDP stream type 2) to `source`.
     pub fn start_local_desktop_audio(&mut self, source: impl Into<String>, cx: &mut Context<Self>) {
+        if self.is_self_server_muted_desktop() {
+            return;
+        }
         let source_id = source.into();
         self.local_audio.desktop_source = Some(source_id.clone());
         self.local_audio.local_desktop_audio_sharing = true;

@@ -566,26 +566,36 @@ fn build_main_tls_server() -> MockServer {
             user_id: alice,
             channel_id: ch_main_hall,
             joined_at: base_ts + 60_000,
+            muted: false,
+            deafened: false,
         },
         VoiceMembership {
             user_id: bob,
             channel_id: ch_main_hall,
             joined_at: base_ts + 61_000,
+            muted: false,
+            deafened: false,
         },
         VoiceMembership {
             user_id: carol,
             channel_id: ch_main_hall,
             joined_at: base_ts + 62_000,
+            muted: true,
+            deafened: false,
         },
         VoiceMembership {
             user_id: eve,
             channel_id: ch_squad,
             joined_at: base_ts + 63_000,
+            muted: true,
+            deafened: true,
         },
         VoiceMembership {
             user_id: grace,
             channel_id: ch_ops,
             joined_at: base_ts + 64_000,
+            muted: false,
+            deafened: false,
         },
     ];
 

@@ -309,7 +309,73 @@ pub fn spawn_server_presence_sync(
                     SyncStep::WaitSnapshot => break,
                     SyncStep::AlreadySynced(waiters) => {
                         resolve_waiters(waiters, &Ok(()));
-                        break;
+                        match next_voice_state_step(&slot_for_task, my_gen, &client) {
+                            VoiceStateSyncStep::Stop => return,
+                            VoiceStateSyncStep::Done => break,
+                            VoiceStateSyncStep::Send {
+                                self_muted,
+                                self_deafened,
+                            } => match client.set_voice_state(self_muted, self_deafened).await {
+                                Ok(ack) => {
+                                    let mut st = slot_for_task
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if st.client_gen != my_gen {
+                                        return;
+                                    }
+                                    st.last_synced_voice_self_state =
+                                        Some((ack.self_muted, ack.self_deafened));
+                                    drop(st);
+                                    shared.refresh_slot_snapshot(&slot_for_task, false);
+                                }
+                                Err(err) => {
+                                    let mapped = sdk_error_to_app_error(&err);
+                                    let terminal_for_voice = matches!(
+                                        mapped,
+                                        AppError::NotFound
+                                            | AppError::InvalidInput
+                                            | AppError::Forbidden
+                                            | AppError::InvalidCredentials
+                                            | AppError::Banned
+                                    );
+                                    if terminal_for_voice {
+                                        let mut st = slot_for_task
+                                            .state
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        if st.client_gen != my_gen {
+                                            return;
+                                        }
+                                        st.last_synced_voice_self_state =
+                                            Some((self_muted, self_deafened));
+                                        break;
+                                    }
+                                    tracing::debug!(
+                                        target: "client_runtime::voice",
+                                        server_id = %slot_for_task.id,
+                                        %err,
+                                        "voice.state.set failed; will retry on live connection"
+                                    );
+                                    {
+                                        let mut st = slot_for_task
+                                            .state
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        if st.client_gen != my_gen {
+                                            return;
+                                        }
+                                        st.last_synced_voice_self_state = None;
+                                    }
+                                    if client.connection_status()
+                                        != zephyrvox_sdk::ConnectionStatus::Live
+                                    {
+                                        break;
+                                    }
+                                    tokio::time::sleep(PRESENCE_RETRY_DELAY).await;
+                                }
+                            },
+                        }
                     }
                     SyncStep::Send { target, waiters } => {
                         let sdk_presence = core_presence_to_sdk(target.status, target.activity.clone());
@@ -381,6 +447,42 @@ pub fn spawn_server_presence_sync(
             }
         }
     })
+}
+
+enum VoiceStateSyncStep {
+    Send {
+        self_muted: bool,
+        self_deafened: bool,
+    },
+    Done,
+    Stop,
+}
+
+fn next_voice_state_step(
+    slot: &ServerSlot,
+    my_gen: u64,
+    client: &zephyrvox_sdk::Client,
+) -> VoiceStateSyncStep {
+    let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+    if st.client_gen != my_gen {
+        return VoiceStateSyncStep::Stop;
+    }
+    if client.connection_status() != zephyrvox_sdk::ConnectionStatus::Live
+        || client.voice_session().is_none()
+    {
+        return VoiceStateSyncStep::Done;
+    }
+    let Some((muted, deafened)) = st.desired_voice_self_state else {
+        return VoiceStateSyncStep::Done;
+    };
+    let normalized = (muted || deafened, deafened);
+    if st.last_synced_voice_self_state == Some(normalized) {
+        return VoiceStateSyncStep::Done;
+    }
+    VoiceStateSyncStep::Send {
+        self_muted: normalized.0,
+        self_deafened: normalized.1,
+    }
 }
 
 fn next_sync_step(

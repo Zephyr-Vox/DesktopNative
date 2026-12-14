@@ -128,6 +128,8 @@ impl SdkRuntime {
             });
         let settings = SettingsStore::load(settings_path);
         settings.spawn_writer(&tokio_handle);
+        let initial_audio = settings.snapshot().audio;
+        let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
 
         let shared = Arc::new(RuntimeShared {
@@ -149,6 +151,7 @@ impl SdkRuntime {
             activity_cmd_tx: StdMutex::new(None),
             running_audio_windows: RwLock::new(Vec::new()),
             voice_owner_server_id: StdMutex::new(None),
+            audio_self_state: StdMutex::new(initial_audio_self_state),
             shutdown_started: AtomicBool::new(false),
         });
 
@@ -206,6 +209,8 @@ impl SdkRuntime {
                         desired_status: None,
                         status_ack_waiters: Vec::new(),
                         last_synced_projection: None,
+                        desired_voice_self_state: None,
+                        last_synced_voice_self_state: None,
                         cold_start_orphan_checked: false,
                         server_clock_offset_ms: 0,
                     }),

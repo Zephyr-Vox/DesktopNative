@@ -610,6 +610,8 @@ pub fn sdk_state_to_snapshot(
                 user_id: sdk_snowflake_to_core(m.user_id),
                 channel_id: sdk_snowflake_to_core(m.channel_id),
                 joined_at: m.joined_at,
+                muted: m.muted,
+                deafened: m.deafened,
             })
             .collect(),
         voice_stats: last_voice_stats.clone(),

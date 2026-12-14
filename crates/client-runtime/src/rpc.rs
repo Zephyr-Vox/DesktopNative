@@ -302,7 +302,28 @@ impl ClientRuntime for SdkRuntime {
     fn send_audio_command(&self, command: LocalAudioCommand) {
         match command {
             LocalAudioCommand::UpdateAudioSettings(settings) => {
+                let next_self_state = (settings.is_mic_muted(), settings.is_deafened());
+                {
+                    let mut guard = self
+                        .shared
+                        .audio_self_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *guard = next_self_state;
+                }
                 self.shared.audio.apply_settings(settings);
+                if let Some(owner_sid) = self.shared.voice_owner_server_id()
+                    && let Ok(slot) = self.shared.slot(&owner_sid)
+                {
+                    let should_notify = {
+                        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.desired_voice_self_state = Some(next_self_state);
+                        st.last_synced_voice_self_state != Some(next_self_state)
+                    };
+                    if should_notify {
+                        slot.presence_notify.notify_one();
+                    }
+                }
             }
             LocalAudioCommand::UpdateUserAudio {
                 server_id: _,
@@ -393,6 +414,8 @@ impl ClientRuntime for SdkRuntime {
                     desired_status: None,
                     status_ack_waiters: Vec::new(),
                     last_synced_projection: None,
+                    desired_voice_self_state: None,
+                    last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
                     server_clock_offset_ms: 0,
                 }),
@@ -688,6 +711,8 @@ impl ClientRuntime for SdkRuntime {
                 st.profile.connection = ServerConnectionState::Unauthenticated;
                 st.desired_status = None;
                 st.last_synced_projection = None;
+                st.desired_voice_self_state = None;
+                st.last_synced_voice_self_state = None;
                 st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
@@ -781,13 +806,11 @@ impl ClientRuntime for SdkRuntime {
                     .is_some_and(|snap| snap.other_device_owns_voice())
             };
 
-            let session = match client
-                .join_voice(
-                    cid,
-                    sdk::VoiceJoinOptions::new().with_force_new(should_force),
-                )
-                .await
-            {
+            let (self_muted, self_deafened) = shared.current_audio_self_state();
+            let join_opts = sdk::VoiceJoinOptions::new()
+                .with_force_new(should_force)
+                .with_self_state(self_muted, self_deafened);
+            let session = match client.join_voice(cid, join_opts).await {
                 Ok(sess) => sess,
                 Err(err)
                     if !should_force
@@ -796,8 +819,14 @@ impl ClientRuntime for SdkRuntime {
                             Some(sdk::ErrorCode::VoiceTakeoverRequired)
                         ) =>
                 {
+                    let (retry_muted, retry_deafened) = shared.current_audio_self_state();
                     client
-                        .join_voice(cid, sdk::VoiceJoinOptions::new().with_force_new(true))
+                        .join_voice(
+                            cid,
+                            sdk::VoiceJoinOptions::new()
+                                .with_force_new(true)
+                                .with_self_state(retry_muted, retry_deafened),
+                        )
                         .await
                         .map_err(|retry_err| sdk_error_to_app_error(&retry_err))?
                 }
@@ -812,6 +841,16 @@ impl ClientRuntime for SdkRuntime {
             );
             shared.attach_voice_session_for(&server_id, session);
             shared.set_voice_path_validating(&slot, validating);
+            let latest_self_state = shared.current_audio_self_state();
+            let needs_reconcile = {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.desired_voice_self_state = Some(latest_self_state);
+                st.last_synced_voice_self_state = Some((self_muted, self_deafened));
+                latest_self_state != (self_muted, self_deafened)
+            };
+            if needs_reconcile {
+                slot.presence_notify.notify_one();
+            }
             shared.refresh_slot_snapshot(&slot, false);
             shared.emit_telemetry_if_active(&slot);
             Ok(())

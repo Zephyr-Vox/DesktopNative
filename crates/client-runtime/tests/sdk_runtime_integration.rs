@@ -2155,3 +2155,148 @@ async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() 
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn voice_state_syncs_on_join_toggle_and_projects_remote_member_updates() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("voice-state-sync");
+    let sid = sdk::VoiceSessionId::parse_hex("dddddddddddddddddddddddddddddddd").expect("sid");
+    let mut udp = MockUdpVoicePeer::bind(sid, None)
+        .await
+        .expect("bind mock udp peer");
+    let udp_port = udp.local_addr().port();
+    let (srv, mut ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8747?v=1",
+        udp_port,
+        1001,
+        "alice",
+        2001,
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    )
+    .await;
+    while channels.events.try_recv().is_some() {}
+
+    // Pre-mute locally before joining voice so `voice.join` carries `self_muted: true`.
+    let mut audio_cfg = runtime.initial_settings().audio;
+    audio_cfg.mute_state = client_core::model::LocalVoiceMuteState::SelfMuted;
+    runtime.send_audio_command(
+        client_core::runtime::LocalAudioCommand::UpdateAudioSettings(audio_cfg.clone()),
+    );
+
+    let join_responder = tokio::spawn(async move {
+        let mut saw_join_muted = false;
+        while let Ok(Some(Ok(frame))) =
+            tokio::time::timeout(Duration::from_secs(3), ws_handle.recv_json()).await
+        {
+            if frame["type"] == "voice.join" {
+                assert_eq!(frame["data"]["self_muted"], true);
+                assert_eq!(frame["data"]["self_deafened"], false);
+                saw_join_muted = true;
+                let req_id = frame["request_id"].as_str().expect("req id");
+                ws_handle.send_json(&json!({
+                    "type": "command.ok",
+                    "request_id": req_id,
+                    "data": {
+                        "command_type": "voice.join",
+                        "action": "created",
+                        "voice_session_id": sid.to_hex(),
+                        "channel_id": "2001",
+                        "encrypted": false,
+                        "max_payload": 1158,
+                        "expires_at": 9_999_999_999_i64
+                    }
+                }));
+                break;
+            }
+        }
+        assert!(saw_join_muted, "expected voice.join with self_muted=true");
+        ws_handle
+    });
+
+    let udp_task = tokio::spawn(async move {
+        let _ = udp.complete_handshake().await;
+        udp
+    });
+    runtime
+        .join_voice_channel(srv.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let mut ws_handle = join_responder.await.expect("join responder");
+    let _udp = udp_task.await.expect("udp handshake");
+
+    // Toggle deafen locally -> runtime reconciles via WS `voice.state.set`.
+    audio_cfg.mute_state = client_core::model::LocalVoiceMuteState::DeafenedKeepMuted;
+    runtime.send_audio_command(
+        client_core::runtime::LocalAudioCommand::UpdateAudioSettings(audio_cfg),
+    );
+
+    let state_req = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let frame = ws_handle
+                .recv_json()
+                .await
+                .expect("expected WS frame")
+                .expect("valid json frame");
+            if frame["type"] == "voice.state.set" {
+                break frame;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for voice.state.set");
+    assert_eq!(state_req["data"]["self_muted"], true);
+    assert_eq!(state_req["data"]["self_deafened"], true);
+    ws_handle.send_json(&json!({
+        "type": "command.ok",
+        "request_id": state_req["request_id"].as_str().expect("req id"),
+        "data": {
+            "command_type": "voice.state.set",
+            "self_muted": true,
+            "self_deafened": true
+        }
+    }));
+
+    // Incoming `channel.member.updated` for remote user 1002 updates snapshot's VoiceMembership.
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let bob_id = sdk::Snowflake::new(1002).expect("bob");
+    ws_handle.send_state_event(&sdk::StateEvent {
+        geid: sdk::Geid::new(30),
+        cursor: None,
+        scope: sdk::Scope::Channel { id: cid },
+        causation_id: None,
+        server_time: 3_000_000,
+        kind: sdk::StateEventKind::ChannelMemberUpdated(sdk::VoiceMembership {
+            user_id: bob_id,
+            channel_id: cid,
+            joined_at: 2_999_000,
+            muted: true,
+            deafened: true,
+        }),
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let Some(ev) = channels.events.recv().await else {
+                panic!("event channel closed waiting for member update");
+            };
+            if let RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: Some(snap),
+            } = ev
+                && server_id == srv.id
+                && let Some(member) = snap.voice_membership(SnowflakeId::new(1002))
+                && member.muted
+                && member.deafened
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("snapshot projected remote muted/deafened state");
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}

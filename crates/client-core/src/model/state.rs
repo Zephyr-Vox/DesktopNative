@@ -1,8 +1,8 @@
 //! Pure state query and projection helpers derived from [`ServerSnapshot`].
 
 use crate::model::{
-    ActiveMute, Channel, ChannelGroup, ChannelMode, Permission, PresenceStatus, Role, ScopeRef,
-    ScopeType, ServerSnapshot, SnowflakeId, UserSummary, VoiceMembership,
+    ActiveMute, Channel, ChannelGroup, ChannelMode, MuteKind, Permission, PresenceStatus, Role,
+    ScopeRef, ScopeType, ServerSnapshot, SnowflakeId, UserSummary, VoiceMembership,
 };
 use std::collections::HashMap;
 
@@ -249,11 +249,35 @@ impl ServerSnapshot {
 
     /// Returns the voice channel ID that `user_id` is currently occupying, if visible.
     pub fn user_voice_channel(&self, user_id: SnowflakeId) -> Option<&Channel> {
-        let membership = self
-            .voice_memberships
-            .iter()
-            .find(|member| member.user_id == user_id)?;
+        let membership = self.voice_membership(user_id)?;
         self.channel_by_id(membership.channel_id)
+    }
+
+    /// Returns the voice membership record for `user_id`, if currently in a visible voice channel.
+    pub fn voice_membership(&self, user_id: SnowflakeId) -> Option<&VoiceMembership> {
+        self.voice_memberships
+            .iter()
+            .find(|member| member.user_id == user_id)
+    }
+
+    /// Returns `true` when the local user is in a voice channel and actively muted for voice
+    /// (`MuteKind::Voice`) by server moderation at server, parent-group, or channel scope.
+    pub fn is_self_server_muted_voice(&self) -> bool {
+        self.local_voice_channel_id().is_some_and(|ch_id| {
+            self.active_mutes_for_channel(ch_id)
+                .into_iter()
+                .any(|m| m.kind == MuteKind::Voice)
+        })
+    }
+
+    /// Returns `true` when the local user is in a voice channel and actively muted for desktop
+    /// audio (`MuteKind::DesktopAudio`) by server moderation.
+    pub fn is_self_server_muted_desktop(&self) -> bool {
+        self.local_voice_channel_id().is_some_and(|ch_id| {
+            self.active_mutes_for_channel(ch_id)
+                .into_iter()
+                .any(|m| m.kind == MuteKind::DesktopAudio)
+        })
     }
 
     /// Returns `true` if this desktop client currently owns the user's voice session (including
@@ -438,11 +462,15 @@ mod tests {
                     channel_id: c1,
                     user_id: u2,
                     joined_at: 200,
+                    muted: true,
+                    deafened: false,
                 },
                 VoiceMembership {
                     channel_id: c1,
                     user_id: u1,
                     joined_at: 100,
+                    muted: false,
+                    deafened: false,
                 },
             ],
             voice_stats: VoiceStats::default(),

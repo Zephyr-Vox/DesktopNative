@@ -69,6 +69,8 @@ pub struct RuntimeShared {
     pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
     /// Server ID currently owning [`Self::audio`]'s attached `VoiceSession`, if any.
     pub voice_owner_server_id: StdMutex<Option<String>>,
+    /// Latest client-local `(self_muted, self_deafened)` flags synchronized from `LocalAudioSettings`.
+    pub audio_self_state: StdMutex<(bool, bool)>,
     /// Guard ensuring [`Self::shutdown_async`] executes at most once.
     pub shutdown_started: AtomicBool,
 }
@@ -126,6 +128,10 @@ pub struct ServerSlotState {
     pub status_ack_waiters: Vec<oneshot::Sender<Result<(), AppError>>>,
     /// Last presence payload confirmed by `command.ok` (or matched to initial snapshot) on this WS session.
     pub last_synced_projection: Option<UserPresence>,
+    /// Desired voluntary `(self_muted, self_deafened)` state to synchronize while in voice on this server.
+    pub desired_voice_self_state: Option<(bool, bool)>,
+    /// Last voluntary `(self_muted, self_deafened)` tuple confirmed by `voice.join` or `voice.state.set`.
+    pub last_synced_voice_self_state: Option<(bool, bool)>,
     /// Whether the initial snapshot has been inspected for orphaned detached voice authority
     /// left behind by a previous crashed process on this same `device_id`.
     pub cold_start_orphan_checked: bool,
@@ -425,6 +431,14 @@ impl RuntimeShared {
     }
 
     /// Detaches [`Self::audio`]'s active voice session ONLY if `server_id` currently owns it.
+    /// Returns the latest client-local `(self_muted, self_deafened)` audio state.
+    pub fn current_audio_self_state(&self) -> (bool, bool) {
+        *self
+            .audio_self_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn detach_voice_session_for(&self, server_id: &str) {
         let was_owner = {
             let mut guard = self
@@ -439,6 +453,7 @@ impl RuntimeShared {
             }
         };
         if was_owner {
+            self.audio.set_server_mute_state(false, false);
             self.audio.attach_voice_session(None);
         }
     }
@@ -609,6 +624,21 @@ impl RuntimeShared {
             projected
         };
 
+        if self.voice_owner_server_id().as_deref() == Some(slot.id.as_str()) {
+            let (voice_muted, desktop_muted) = projected_opt
+                .as_ref()
+                .map(|snap| {
+                    (
+                        snap.is_self_server_muted_voice(),
+                        snap.is_self_server_muted_desktop(),
+                    )
+                })
+                .unwrap_or((false, false));
+            self.audio.set_server_mute_state(voice_muted, desktop_muted);
+            if desktop_muted {
+                self.audio.stop_desktop_capture();
+            }
+        }
         for channel_id in revoked_channels {
             self.event_tx.send(RuntimeEvent::ChannelVisibilityRevoked {
                 server_id: slot.id.clone(),
@@ -983,6 +1013,8 @@ impl RuntimeShared {
             st.voice_path_validating = false;
             st.last_synced_projection = None;
             st.desired_status = None;
+            st.desired_voice_self_state = None;
+            st.last_synced_voice_self_state = None;
             st.cold_start_orphan_checked = false;
             st.server_clock_offset_ms = 0;
 
@@ -1177,9 +1209,7 @@ fn handle_client_event(
             }
         }
         sdk::ClientEvent::Voice(voice_ev) => match voice_ev {
-            sdk::VoiceEvent::Joined { session, .. }
-            | sdk::VoiceEvent::Moved { session, .. }
-            | sdk::VoiceEvent::Attached { session, .. } => {
+            sdk::VoiceEvent::Joined { session, .. } | sdk::VoiceEvent::Moved { session, .. } => {
                 let validating = matches!(
                     session.status(),
                     sdk::VoiceStatus::Connecting
@@ -1191,11 +1221,32 @@ fn handle_client_event(
                 shared.refresh_slot_snapshot(slot, false);
                 shared.emit_telemetry_if_active(slot);
             }
+            sdk::VoiceEvent::Attached { session, .. } => {
+                let validating = matches!(
+                    session.status(),
+                    sdk::VoiceStatus::Connecting
+                        | sdk::VoiceStatus::ValidatingPath
+                        | sdk::VoiceStatus::Migrating
+                );
+                shared.attach_voice_session_for(&slot.id, session);
+                shared.set_voice_path_validating(slot, validating);
+                let latest = shared.current_audio_self_state();
+                {
+                    let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.desired_voice_self_state = Some(latest);
+                    st.last_synced_voice_self_state = None;
+                }
+                slot.presence_notify.notify_one();
+                shared.refresh_slot_snapshot(slot, false);
+                shared.emit_telemetry_if_active(slot);
+            }
             sdk::VoiceEvent::Left { .. } | sdk::VoiceEvent::Revoked { .. } => {
                 shared.detach_voice_session_for(&slot.id);
                 {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.last_voice_stats = VoiceStats::default();
+                    st.desired_voice_self_state = None;
+                    st.last_synced_voice_self_state = None;
                 }
                 shared.set_voice_path_validating(slot, false);
                 shared.refresh_slot_snapshot(slot, false);
@@ -1229,6 +1280,7 @@ fn handle_client_event(
                     return;
                 }
                 st.last_synced_projection = None;
+                st.last_synced_voice_self_state = None;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             if will_reconnect {
@@ -1260,6 +1312,8 @@ fn handle_client_event(
                 st.last_voice_stats = VoiceStats::default();
                 st.last_synced_projection = None;
                 st.desired_status = None;
+                st.desired_voice_self_state = None;
+                st.last_synced_voice_self_state = None;
                 st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
@@ -1281,6 +1335,7 @@ fn handle_client_event(
                     return;
                 }
                 st.last_synced_projection = None;
+                st.last_synced_voice_self_state = None;
                 st.fail_status_waiters(AppError::NotConnected);
                 let next_conn = match &close_reason {
                     sdk::CloseReason::TlsPinMismatch { expected, actual } => {
@@ -1337,6 +1392,8 @@ fn handle_client_event(
                     st.snapshot = None;
                     st.known_channel_ids.clear();
                     st.last_voice_stats = VoiceStats::default();
+                    st.desired_voice_self_state = None;
+                    st.last_synced_voice_self_state = None;
                 }
             }
             shared.set_initial_syncing(slot, false);

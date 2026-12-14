@@ -295,11 +295,14 @@ pub fn render_member_context_menu(
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio().clone();
     let mix = store_ref.user_audio(uid);
+    let self_server_voice_muted = is_self && snap.is_self_server_muted_voice();
     let is_ptt_speaking = is_self
         && local_audio.input_mode == LocalInputMode::PushToTalk
         && store_ref.is_ptt_active()
-        && !local_audio.is_mic_muted();
+        && !local_audio.is_mic_muted()
+        && !self_server_voice_muted;
     let speaking = same_local_voice
+        && !self_server_voice_muted
         && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid) || is_ptt_speaking);
     let speaking_ring = if !speaking {
         SpeakingRing::None

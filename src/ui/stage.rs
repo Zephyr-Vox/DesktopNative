@@ -345,16 +345,32 @@ fn render_voice_stage(
                     user.and_then(|u| u.avatar.as_deref())
                 };
                 let avatar_image = store_ref.avatar_source(avatar_name);
+                let self_server_voice_muted = is_self && snap.is_self_server_muted_voice();
+                let self_server_desktop_muted = is_self && snap.is_self_server_muted_desktop();
+                let member_deafened = if is_self {
+                    local_audio.is_deafened()
+                } else {
+                    membership.deafened
+                };
+                let member_muted = if is_self {
+                    local_audio.is_mic_muted() || self_server_voice_muted
+                } else {
+                    membership.muted
+                };
                 let speaking = local_joined
+                    && !member_muted
                     && (telemetry.is_speaking(active_sid, uid)
                         || (is_self
                             && !local_audio.is_mic_muted()
+                            && !self_server_voice_muted
                             && local_audio.input_mode
                                 == client_core::model::LocalInputMode::PushToTalk
                             && store_ref.is_ptt_active()));
                 let desktop = local_joined
                     && (telemetry.has_desktop_audio(active_sid, uid)
-                        || (is_self && local_audio.local_desktop_audio_sharing));
+                        || (is_self
+                            && local_audio.local_desktop_audio_sharing
+                            && !self_server_desktop_muted));
                 let mix = store_ref.user_audio(uid);
                 let speaking_ring = if !speaking {
                     SpeakingRing::None
@@ -461,6 +477,22 @@ fn render_voice_stage(
                                     .font_semibold()
                                     .child(nick),
                             )
+                            .when(member_deafened, |this| {
+                                this.child(
+                                    Icon::new(IconName::VolumeOff)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().danger),
+                                )
+                            })
+                            .when(!member_deafened && member_muted, |this| {
+                                this.child(
+                                    Icon::new(IconName::MicOff)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().danger),
+                                )
+                            })
                             .when(!is_self && mix.is_mic_muted(), |this| {
                                 this.child(
                                     Icon::new(IconName::VolumeX)
@@ -686,33 +718,41 @@ fn render_floating_voice_capsule(
                         .flex_shrink_0()
                         .bg(cx.theme().border),
                 )
-                .child(render_capsule_hover_slot(
-                    "capsule-mic-slot",
-                    CapsuleFlyout::Mic,
-                    Anchor::BottomLeft,
-                    store,
-                    Button::new("capsule-mic")
-                        .map(|btn| {
-                            if local_audio.is_mic_muted() {
-                                btn.danger()
+                .child({
+                    let server_muted_voice = snap.is_self_server_muted_voice();
+                    let effective_mic_muted = local_audio.is_mic_muted() || server_muted_voice;
+                    render_capsule_hover_slot(
+                        "capsule-mic-slot",
+                        CapsuleFlyout::Mic,
+                        Anchor::BottomLeft,
+                        store,
+                        Button::new("capsule-mic")
+                            .disabled(server_muted_voice)
+                            .when(server_muted_voice, |btn| {
+                                btn.tooltip(t!("app.voice.self_muted_voice"))
+                            })
+                            .map(|btn| {
+                                if effective_mic_muted {
+                                    btn.danger()
+                                } else {
+                                    btn.secondary()
+                                }
+                            })
+                            .icon(Icon::new(if effective_mic_muted {
+                                IconName::MicOff
                             } else {
-                                btn.secondary()
-                            }
-                        })
-                        .icon(Icon::new(if local_audio.is_mic_muted() {
-                            IconName::MicOff
-                        } else {
-                            IconName::Mic
-                        }))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
-                            }
-                        }),
-                    mic_flyout,
-                    cx,
-                ))
+                                IconName::Mic
+                            }))
+                            .on_click({
+                                let store = store.clone();
+                                move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
+                                }
+                            }),
+                        mic_flyout,
+                        cx,
+                    )
+                })
                 .child(render_capsule_hover_slot(
                     "capsule-speaker-slot",
                     CapsuleFlyout::Speaker,
@@ -763,33 +803,46 @@ fn render_floating_voice_capsule(
                     audio_proc_flyout,
                     cx,
                 ))
-                .child(render_capsule_click_slot(
-                    "capsule-desktop-slot",
-                    CapsuleFlyout::DesktopAudio,
-                    Anchor::BottomLeft,
-                    store,
-                    Button::new("capsule-desktop-audio")
-                        .map(|btn| {
-                            if local_audio.local_desktop_audio_sharing {
-                                btn.primary()
+                .child({
+                    let server_muted_desktop = snap.is_self_server_muted_desktop();
+                    let sharing_desktop =
+                        local_audio.local_desktop_audio_sharing && !server_muted_desktop;
+                    render_capsule_click_slot(
+                        "capsule-desktop-slot",
+                        CapsuleFlyout::DesktopAudio,
+                        Anchor::BottomLeft,
+                        store,
+                        Button::new("capsule-desktop-audio")
+                            .disabled(server_muted_desktop)
+                            .when(server_muted_desktop, |btn| {
+                                btn.tooltip(t!("app.voice.self_muted_desktop"))
+                            })
+                            .map(|btn| {
+                                if server_muted_desktop {
+                                    btn.danger()
+                                } else if sharing_desktop {
+                                    btn.primary()
+                                } else {
+                                    btn.secondary()
+                                }
+                            })
+                            .icon(Icon::new(if sharing_desktop {
+                                IconName::Monitor
                             } else {
-                                btn.secondary()
-                            }
-                        })
-                        .icon(Icon::new(if local_audio.local_desktop_audio_sharing {
-                            IconName::Monitor
-                        } else {
-                            IconName::MonitorOff
-                        }))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| s.toggle_desktop_audio_flyout(cx));
-                            }
-                        }),
-                    desktop_flyout,
-                    cx,
-                ))
+                                IconName::MonitorOff
+                            }))
+                            .on_click({
+                                let store = store.clone();
+                                move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.toggle_desktop_audio_flyout(cx)
+                                    });
+                                }
+                            }),
+                        desktop_flyout,
+                        cx,
+                    )
+                })
                 .child(render_capsule_hover_slot(
                     "capsule-signal-slot",
                     CapsuleFlyout::Signal,

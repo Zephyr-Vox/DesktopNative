@@ -373,25 +373,29 @@ pub fn render_mic_flyout(
                 )),
         )
         .child(flyout_divider(cx))
-        .child(render_volume_slider_section(
-            "flyout-mic-mute-toggle",
-            t!("app.voice.input_volume"),
-            audio.input_volume,
-            &input_slider,
-            if audio.is_mic_muted() {
-                IconName::MicOff
-            } else {
-                IconName::Mic
-            },
-            audio.is_mic_muted(),
-            {
-                let store = store.clone();
-                move |_, _, cx| {
-                    with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
-                }
-            },
-            cx,
-        ))
+        .child({
+            let server_muted_voice = store.read(cx).is_self_server_muted_voice();
+            let effective_mic_muted = audio.is_mic_muted() || server_muted_voice;
+            render_volume_slider_section(
+                "flyout-mic-mute-toggle",
+                t!("app.voice.input_volume"),
+                audio.input_volume,
+                &input_slider,
+                if effective_mic_muted {
+                    IconName::MicOff
+                } else {
+                    IconName::Mic
+                },
+                effective_mic_muted,
+                {
+                    let store = store.clone();
+                    move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
+                    }
+                },
+                cx,
+            )
+        })
         .into_any_element()
 }
 

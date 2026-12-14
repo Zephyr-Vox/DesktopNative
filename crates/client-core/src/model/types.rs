@@ -560,6 +560,12 @@ pub struct VoiceMembership {
     pub channel_id: SnowflakeId,
     /// Join timestamp in Unix milliseconds.
     pub joined_at: i64,
+    /// Public effective microphone muted state (voluntary self-mute or active server voice mute).
+    #[serde(default)]
+    pub muted: bool,
+    /// Voluntary speaker deafened state.
+    #[serde(default)]
+    pub deafened: bool,
 }
 
 /// Authoritative voice ownership tuple for the current authenticated user.

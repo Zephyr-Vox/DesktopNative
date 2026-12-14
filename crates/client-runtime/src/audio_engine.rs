@@ -35,6 +35,12 @@ pub trait AudioEngine: Send + Sync + 'static {
         let _ = active;
     }
 
+    /// Applies server-side moderation mute enforcement for the currently attached voice channel
+    /// (`voice_muted` blocks mic capture/send; `desktop_muted` blocks desktop audio capture/send).
+    fn set_server_mute_state(&self, voice_muted: bool, desktop_muted: bool) {
+        let _ = (voice_muted, desktop_muted);
+    }
+
     /// Releases hardware audio streams cleanly during application shutdown.
     fn shutdown(&self);
 }
@@ -103,6 +109,15 @@ impl AudioEngine for StubAudioEngine {
             target: "client_runtime::audio",
             active,
             "push-to-talk state updated (AudioKit stub)"
+        );
+    }
+
+    fn set_server_mute_state(&self, voice_muted: bool, desktop_muted: bool) {
+        tracing::debug!(
+            target: "client_runtime::audio",
+            voice_muted,
+            desktop_muted,
+            "server moderation mute state updated (AudioKit stub)"
         );
     }
 

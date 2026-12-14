@@ -463,16 +463,33 @@ fn render_channel_block(
                             user.and_then(|u| u.avatar.as_deref())
                         };
                         let avatar_image = store_ref.avatar_source(avatar_name);
+                        let self_server_voice_muted = is_self && snap.is_self_server_muted_voice();
+                        let self_server_desktop_muted =
+                            is_self && snap.is_self_server_muted_desktop();
+                        let member_deafened = if is_self {
+                            local_audio.is_deafened()
+                        } else {
+                            membership.deafened
+                        };
+                        let member_muted = if is_self {
+                            local_audio.is_mic_muted() || self_server_voice_muted
+                        } else {
+                            membership.muted
+                        };
                         let speaking = local_joined
+                            && !member_muted
                             && (telemetry.is_speaking(active_sid, uid)
                                 || (is_self
                                     && !local_audio.is_mic_muted()
+                                    && !self_server_voice_muted
                                     && local_audio.input_mode
                                         == client_core::model::LocalInputMode::PushToTalk
                                     && store_ref.is_ptt_active()));
                         let desktop_audio = local_joined
                             && (telemetry.has_desktop_audio(active_sid, uid)
-                                || (is_self && local_audio.local_desktop_audio_sharing));
+                                || (is_self
+                                    && local_audio.local_desktop_audio_sharing
+                                    && !self_server_desktop_muted));
                         let mix = store_ref.user_audio(uid);
                         let speaking_ring = if !speaking {
                             SpeakingRing::None
@@ -572,6 +589,22 @@ fn render_channel_block(
                                             cx.theme().primary
                                         },
                                     ),
+                                )
+                            })
+                            .when(member_deafened, |row| {
+                                row.child(
+                                    Icon::new(IconName::VolumeOff)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().danger),
+                                )
+                            })
+                            .when(!member_deafened && member_muted, |row| {
+                                row.child(
+                                    Icon::new(IconName::MicOff)
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(cx.theme().danger),
                                 )
                             })
                             .when(!is_self && mix.is_mic_muted(), |row| {

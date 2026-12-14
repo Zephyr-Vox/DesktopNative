@@ -751,6 +751,8 @@ impl ClientBackend for MockBackend {
             user_id: actor,
             channel_id,
             joined_at: 1_796_800_300_000 + (srv.tick_counter as i64) * 1_000,
+            muted: false,
+            deafened: false,
         });
         srv.voice_authority = Some(VoiceAuthority {
             channel_id,
@@ -2059,6 +2061,8 @@ impl DebugControls for MockBackend {
             user_id: actor,
             channel_id: voice_channel,
             joined_at: 1_796_800_999_000,
+            muted: false,
+            deafened: false,
         });
         srv.voice_authority = Some(VoiceAuthority {
             channel_id: voice_channel,
