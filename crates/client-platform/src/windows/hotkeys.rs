@@ -16,19 +16,21 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_HOME,
-    VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_NUMPAD0,
-    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RCONTROL, VK_RETURN, VK_RIGHT,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB, VK_UP,
+    GetAsyncKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE,
+    VK_F1, VK_HOME, VK_INSERT, VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
+    VK_NEXT, VK_NUMPAD0, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7,
+    VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PAUSE, VK_PRIOR, VK_RCONTROL,
+    VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SNAPSHOT, VK_SPACE,
+    VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_UP, MSG,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
-    WH_KEYBOARD_LL, WM_APP, WM_QUIT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, KillTimer, LLKHF_UP,
+    MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+    TranslateMessage, WH_KEYBOARD_LL, WM_APP, WM_QUIT, WM_TIMER,
 };
 
 const WM_APP_RELOAD_BINDINGS: u32 = WM_APP + 10;
+const PTT_WATCHDOG_MS: u32 = 100;
 
 const MOD_CTRL: u8 = 1 << 0;
 const MOD_SHIFT: u8 = 1 << 1;
@@ -136,6 +138,24 @@ impl HotkeyMatcher {
     // Updates compiled bindings and releases PTT immediately if the held keys no longer match.
     fn set_bindings(&mut self, bindings: CompiledBindings) -> Option<HotkeyEvent> {
         self.bindings = bindings;
+        if self.ptt_active && !self.is_ptt_satisfied() {
+            self.ptt_active = false;
+            return Some(HotkeyEvent::PushToTalkReleased);
+        }
+        None
+    }
+
+    // Reconciles cached key-down flags against actual OS physical key state so a missed
+    // `WM_KEYUP` across elevated/UAC/secure-desktop windows can never strand PTT active.
+    fn reconcile_physical_state(
+        &mut self,
+        mut is_physically_down: impl FnMut(u16) -> bool,
+    ) -> Option<HotkeyEvent> {
+        for (idx, pressed) in self.pressed_vks.iter_mut().enumerate() {
+            if *pressed && !is_physically_down(idx as u16) {
+                *pressed = false;
+            }
+        }
         if self.ptt_active && !self.is_ptt_satisfied() {
             self.ptt_active = false;
             return Some(HotkeyEvent::PushToTalkReleased);
@@ -386,9 +406,29 @@ struct HookThreadState {
     shared: Arc<HotkeyShared>,
     matcher: HotkeyMatcher,
     event_tx: EventSender<HotkeyEvent>,
+    ptt_watchdog_timer: usize,
 }
 
 impl HookThreadState {
+    fn sync_watchdog_timer(&mut self) {
+        if self.matcher.ptt_active && self.ptt_watchdog_timer == 0 {
+            // SAFETY: Creates a thread-owned timer pumped by this thread's `GetMessageW` loop.
+            self.ptt_watchdog_timer = unsafe { SetTimer(None, 0, PTT_WATCHDOG_MS, None) };
+        } else if !self.matcher.ptt_active && self.ptt_watchdog_timer != 0 {
+            // SAFETY: Stops the active thread timer previously created by `SetTimer`.
+            let _ = unsafe { KillTimer(None, self.ptt_watchdog_timer) };
+            self.ptt_watchdog_timer = 0;
+        }
+    }
+
+    fn stop_watchdog_timer(&mut self) {
+        if self.ptt_watchdog_timer != 0 {
+            // SAFETY: Stops the active thread timer before tearing down the hook thread.
+            let _ = unsafe { KillTimer(None, self.ptt_watchdog_timer) };
+            self.ptt_watchdog_timer = 0;
+        }
+    }
+
     fn sync_bindings_if_dirty(&mut self) {
         if self.shared.dirty.swap(false, Ordering::AcqRel) {
             let compiled = *self
@@ -399,7 +439,19 @@ impl HookThreadState {
             if let Some(release_event) = self.matcher.set_bindings(compiled) {
                 let _ = self.event_tx.send(release_event);
             }
+            self.sync_watchdog_timer();
         }
+    }
+
+    fn reconcile_ptt_watchdog(&mut self) {
+        if let Some(release_event) = self.matcher.reconcile_physical_state(|vk| {
+            // SAFETY: Queries instantaneous physical key state without mutating thread state;
+            // the high bit (`< 0` in `i16`) indicates the key is physically pressed.
+            unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+        }) {
+            let _ = self.event_tx.send(release_event);
+        }
+        self.sync_watchdog_timer();
     }
 }
 
@@ -435,6 +487,7 @@ fn run_hotkey_thread(
             shared: Arc::clone(&shared),
             matcher: HotkeyMatcher::new(initial_bindings),
             event_tx,
+            ptt_watchdog_timer: 0,
         });
     });
 
@@ -475,6 +528,14 @@ fn run_hotkey_thread(
             });
             continue;
         }
+        if msg.message == WM_TIMER {
+            HOOK_THREAD_STATE.with(|slot| {
+                if let Some(state) = slot.borrow_mut().as_mut() {
+                    state.reconcile_ptt_watchdog();
+                }
+            });
+            continue;
+        }
         // SAFETY: Dispatches any standard window/hook messages received on this thread.
         unsafe {
             let _ = TranslateMessage(&msg);
@@ -485,6 +546,9 @@ fn run_hotkey_thread(
     // Unhook before clearing thread-local state so no hook callback runs without state.
     drop(hook);
     HOOK_THREAD_STATE.with(|slot| {
+        if let Some(state) = slot.borrow_mut().as_mut() {
+            state.stop_watchdog_timer();
+        }
         *slot.borrow_mut() = None;
     });
 }
@@ -510,6 +574,7 @@ unsafe extern "system" fn ll_keyboard_hook_proc(
                     for event in state.matcher.handle_key(vk, is_down) {
                         let _ = state.event_tx.send(event);
                     }
+                    state.sync_watchdog_timer();
                 }
             });
         }
@@ -767,6 +832,38 @@ mod tests {
         assert_eq!(
             matcher.set_bindings(CompiledBindings::default()),
             Some(HotkeyEvent::PushToTalkReleased)
+        );
+    }
+
+    #[test]
+    fn matcher_reconciles_missed_keyup_against_physical_key_state() {
+        let compiled = CompiledBindings::compile(&HotkeyBindings {
+            ptt: "V".to_string(),
+            mute: String::new(),
+            deafen: String::new(),
+        })
+        .unwrap();
+        let mut matcher = HotkeyMatcher::new(compiled);
+
+        assert_eq!(
+            matcher.handle_key(b'V' as u16, true),
+            vec![HotkeyEvent::PushToTalkPressed]
+        );
+        // While physically held, reconciliation keeps PTT active.
+        assert_eq!(
+            matcher.reconcile_physical_state(|vk| vk == b'V' as u16),
+            None
+        );
+        // Once OS reports key is physically up (missed `WM_KEYUP` across UAC/elevated window),
+        // reconciliation clears cached state and emits `PushToTalkReleased`.
+        assert_eq!(
+            matcher.reconcile_physical_state(|_| false),
+            Some(HotkeyEvent::PushToTalkReleased)
+        );
+        // Subsequent fresh press works cleanly without a stuck repeat-suppression flag.
+        assert_eq!(
+            matcher.handle_key(b'V' as u16, true),
+            vec![HotkeyEvent::PushToTalkPressed]
         );
     }
 

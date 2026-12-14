@@ -12,7 +12,8 @@ use crate::ui::tokens::{
 };
 use client_core::model::{
     CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
-    MAX_AUDIO_VOLUME_PERCENT, desktop_executable_matches, resolve_quick_source_window,
+    MAX_AUDIO_VOLUME_PERCENT, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
+    resolve_quick_source_window, vad_sensitivity_to_enter_dbfs,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -106,6 +107,15 @@ impl AppSettingsView {
             }
         });
         let settings_sub = cx.observe(&settings_state, |_, _, cx| cx.notify());
+        let telemetry = store.read(cx).telemetry().clone();
+        let telemetry_sub = cx.observe(&telemetry, |this, _, cx| {
+            if matches!(
+                this.store.read(cx).active_overlay(),
+                ActiveOverlay::AppSettings(AppSettingsTab::Audio)
+            ) {
+                cx.notify();
+            }
+        });
         let store_sub = cx.observe(&store, |this, store, cx| {
             if !matches!(
                 store.read(cx).active_overlay(),
@@ -128,6 +138,7 @@ impl AppSettingsView {
                 output_vol_sub,
                 vad_sub,
                 settings_sub,
+                telemetry_sub,
                 store_sub,
             ],
         }
@@ -294,6 +305,110 @@ impl AppSettingsView {
                 |a, val| a.ptt_hotkey = val,
             ));
         }
+
+        capture_group = capture_group.item(
+            SettingItem::new(
+                t!("app.personal_settings.input_level_label").to_string(),
+                SettingField::render({
+                    let store = store.clone();
+                    move |_, _, cx| {
+                        let store_ref = store.read(cx);
+                        let audio = store_ref.local_audio();
+                        let active_sid = store_ref.active_server_id();
+                        let snap = store_ref.snapshot();
+                        let local_joined = snap.and_then(|s| s.local_voice_channel_id()).is_some();
+                        let self_uid = snap.map(|s| s.self_state.id);
+                        let telemetry = store_ref.telemetry().read(cx);
+                        let input_dbfs = telemetry.local_input_dbfs();
+                        let local_speaking = local_joined
+                            && !audio.is_mic_muted()
+                            && !store_ref.is_self_server_muted_voice()
+                            && self_uid.is_some_and(|uid| telemetry.is_speaking(active_sid, uid));
+
+                        if !local_joined && input_dbfs.is_none() {
+                            return div()
+                                .w_64()
+                                .text_right()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    t!("app.personal_settings.input_level_standby_hint")
+                                        .to_string(),
+                                )
+                                .into_any_element();
+                        }
+
+                        let span = (VAD_METER_MAX_DBFS - VAD_METER_MIN_DBFS).max(1.0);
+                        let level_ratio = input_dbfs
+                            .map(|db| ((db - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        let threshold_ratio = if audio.input_mode == LocalInputMode::Vad {
+                            let enter_db = vad_sensitivity_to_enter_dbfs(audio.vad_threshold);
+                            Some(((enter_db - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0))
+                        } else {
+                            None
+                        };
+                        let bar_w_px = 204.0_f32;
+                        let fill_w = px((level_ratio * bar_w_px).round());
+                        let level_label = input_dbfs
+                            .map(|db| format!("{:.0} dB", db.clamp(-99.0, 0.0)))
+                            .unwrap_or_else(|| "-- dB".to_string());
+
+                        h_flex()
+                            .w_64()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .w(px(bar_w_px))
+                                    .h(px(10.))
+                                    .rounded_full()
+                                    .bg(cx.theme().secondary)
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .overflow_hidden()
+                                    .child(div().h_full().w(fill_w).rounded_full().bg(
+                                        if local_speaking {
+                                            cx.theme().success
+                                        } else {
+                                            cx.theme().primary.opacity(0.65)
+                                        },
+                                    ))
+                                    .when_some(threshold_ratio, |track, ratio| {
+                                        let left_px = (ratio * (bar_w_px - 2.0)).round();
+                                        track.child(
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left(px(left_px))
+                                                .w(px(2.))
+                                                .bg(cx.theme().foreground),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .w(px(44.))
+                                    .text_right()
+                                    .text_xs()
+                                    .font_features(tabular_numerals())
+                                    .text_color(if local_speaking {
+                                        cx.theme().success
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(level_label),
+                            )
+                            .into_any_element()
+                    }
+                }),
+            )
+            .id("audio-input-level"),
+        );
 
         let opus_title: SharedString = t!("app.personal_settings.opus_ptime").into();
         let opus_desc: SharedString = t!("app.personal_settings.opus_ptime_desc").into();

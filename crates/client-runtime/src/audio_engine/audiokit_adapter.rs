@@ -13,20 +13,38 @@ use audiokit_engine::{
     EngineTelemetry, InboundPacket, NativeAudioHost, OutboundPacket,
 };
 use bytes::Bytes;
-use client_core::model::{LocalAudioSettings, LocalUserAudio, SnowflakeId, SoundCue};
+use client_core::model::{
+    LocalAudioSettings, LocalInputMode, LocalUserAudio, SnowflakeId, SoundCue,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use zephyrvox_sdk::{OutboundMedia, StreamTypeId, VoiceSession};
 
+// Minimum dB delta required before forwarding a new local input level sample to UI telemetry.
+const INPUT_METER_DELTA_DB: f32 = 0.8;
+
+fn encode_opt_dbfs(value: Option<f32>) -> u32 {
+    match value {
+        Some(v) if v.is_finite() => v.to_bits(),
+        _ => f32::NAN.to_bits(),
+    }
+}
+
+fn decode_opt_dbfs(bits: u32) -> Option<f32> {
+    let v = f32::from_bits(bits);
+    v.is_finite().then_some(v)
+}
+
 // Shared nonblocking state accessed from AudioKit's worker thread callbacks.
 struct BridgeShared {
     active_session: RwLock<Option<VoiceSession>>,
     callback: RwLock<Option<Arc<dyn AudioRuntimeCallback>>>,
     last_local_speaking: AtomicBool,
+    last_local_input_dbfs_bits: AtomicU32,
 }
 
 impl BridgeShared {
@@ -35,18 +53,29 @@ impl BridgeShared {
             active_session: RwLock::new(None),
             callback: RwLock::new(None),
             last_local_speaking: AtomicBool::new(false),
+            last_local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
         }
     }
 
     fn clear_local_speaking(&self) {
-        if self.last_local_speaking.swap(false, Ordering::AcqRel)
+        let speaking_changed = self.last_local_speaking.swap(false, Ordering::AcqRel);
+        let prev_dbfs = decode_opt_dbfs(
+            self.last_local_input_dbfs_bits
+                .swap(f32::NAN.to_bits(), Ordering::AcqRel),
+        );
+        if (speaking_changed || prev_dbfs.is_some())
             && let Some(cb) = self
                 .callback
                 .read()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         {
-            cb.on_local_speaking_changed(false);
+            if speaking_changed {
+                cb.on_local_speaking_changed(false);
+            }
+            if prev_dbfs.is_some() {
+                cb.on_local_input_level_changed(None);
+            }
         }
     }
 }
@@ -90,11 +119,43 @@ impl EngineEventSink for AudioKitSink {
 
     fn on_telemetry(&self, telemetry: EngineTelemetry) {
         let speaking = telemetry.local_speaking && !telemetry.server_voice_muted;
-        let prev = self
+        let prev_speaking = self
             .shared
             .last_local_speaking
             .swap(speaking, Ordering::AcqRel);
-        if prev != speaking
+        let speaking_changed = prev_speaking != speaking;
+        if speaking_changed {
+            tracing::debug!(
+                target: "client_runtime::audio",
+                speaking,
+                input_dbfs = ?telemetry.local_input_dbfs,
+                speech_prob = ?telemetry.local_speech_probability,
+                "local speaking state changed"
+            );
+        }
+
+        let next_dbfs = if telemetry.server_voice_muted {
+            None
+        } else {
+            telemetry.local_input_dbfs.filter(|v| v.is_finite())
+        };
+        let prev_dbfs = decode_opt_dbfs(
+            self.shared
+                .last_local_input_dbfs_bits
+                .load(Ordering::Acquire),
+        );
+        let level_changed = match (prev_dbfs, next_dbfs) {
+            (None, None) => false,
+            (Some(a), Some(b)) => (a - b).abs() >= INPUT_METER_DELTA_DB,
+            _ => true,
+        };
+        if level_changed {
+            self.shared
+                .last_local_input_dbfs_bits
+                .store(encode_opt_dbfs(next_dbfs), Ordering::Release);
+        }
+
+        if (speaking_changed || level_changed)
             && let Some(cb) = self
                 .shared
                 .callback
@@ -102,7 +163,12 @@ impl EngineEventSink for AudioKitSink {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         {
-            cb.on_local_speaking_changed(speaking);
+            if speaking_changed {
+                cb.on_local_speaking_changed(speaking);
+            }
+            if level_changed {
+                cb.on_local_input_level_changed(next_dbfs);
+            }
         }
     }
 
@@ -308,7 +374,22 @@ impl AudioEngine for AudioKitEngine {
 
     fn apply_settings(&self, settings: LocalAudioSettings) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mode_changed = st.local_settings.input_mode != settings.input_mode;
+        if mode_changed
+            || settings.input_mode != LocalInputMode::PushToTalk
+            || settings.is_mic_muted()
+        {
+            st.ptt_active = false;
+        }
         st.local_settings = settings;
+        tracing::debug!(
+            target: "client_runtime::audio",
+            input_mode = ?st.local_settings.input_mode,
+            mic_muted = st.local_settings.is_mic_muted(),
+            ptt_active = st.ptt_active,
+            vad_threshold = st.local_settings.vad_threshold,
+            "applying updated audio settings to AudioKit"
+        );
         self.push_settings(&st);
     }
 
@@ -469,11 +550,20 @@ impl AudioEngine for AudioKitEngine {
 
     fn set_ptt_active(&self, active: bool) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.ptt_active == active {
+        let effective = active
+            && st.local_settings.input_mode == LocalInputMode::PushToTalk
+            && !st.local_settings.is_mic_muted();
+        if st.ptt_active == effective {
             return;
         }
-        st.ptt_active = active;
-        self.send_cmd(EngineCommand::SetPttActive(active));
+        st.ptt_active = effective;
+        tracing::debug!(
+            target: "client_runtime::audio",
+            requested = active,
+            effective,
+            "updating AudioKit Push-to-Talk state"
+        );
+        self.send_cmd(EngineCommand::SetPttActive(effective));
     }
 
     fn set_server_mute_state(&self, voice_muted: bool, desktop_muted: bool) {

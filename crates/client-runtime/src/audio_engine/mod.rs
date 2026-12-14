@@ -24,6 +24,12 @@ pub trait AudioRuntimeCallback: Send + Sync + 'static {
     /// Notifies the runtime when the local microphone transmission gate flips speaking state.
     fn on_local_speaking_changed(&self, speaking: bool);
 
+    /// Notifies the runtime when the filtered local microphone input level (in dBFS) changes
+    /// significantly or clears to `None` on detach/loss.
+    fn on_local_input_level_changed(&self, input_dbfs: Option<f32>) {
+        let _ = input_dbfs;
+    }
+
     /// Notifies the runtime when local desktop audio capture stops (explicitly, on failed start,
     /// or because the target process exited).
     fn on_desktop_capture_ended(&self, reason: Option<String>);

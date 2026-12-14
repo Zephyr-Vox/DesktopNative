@@ -45,9 +45,9 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 ### 2.3 设置映射、多服务器隔离与事件闭环
 
 - **设备与桌面源映射**：`"default"` 映射为 `None`（跟随 OS 默认端点），`"wasapi:..."` / `"pulseaudio:..."` 直接透传给 `cpal`；桌面音频源 `"system_loopback"` 映射为 `DesktopCaptureTarget::SystemLoopback`，Windows 进程目标 `"winproc:<pid>"` 映射为 `DesktopCaptureTarget::ProcessTree { process_id, include_tree: true }`。
-- **VAD 灵敏度与 DSP**：UI「语音触发灵敏度」（`0..=100`，默认 `42`）越高对应越低的触发 dBFS 阈值（`enter_dbfs = -20.0 - 0.55 * sensitivity`，`exit_dbfs = enter_dbfs - 5.0`，`hangover_ms = 220 ms`）；`ai_noise_suppression` 映射为 Sonora `VeryHigh` 降噪，`ns_enabled` 映射为 `Moderate`，`aec_enabled` / `agc_enabled` 直映 Sonora APM 开关。
+- **混合 RNN-VAD 与 DSP**：UI「语音触发灵敏度」（`0..=100`，默认 `42`）在 `client-core` 中统一映射为能量激活门限（`enter_dbfs = -15.0 - 0.50 * sensitivity`，`exit_dbfs = enter_dbfs - 5.0`，`hangover_ms = 260 ms`），并与 `AudioKit` 内置的 WebRTC 纯 Rust RNN-VAD（`SonoraSpeechVad`，`speech_probability_threshold = 0.90 - 0.0025 * sensitivity`，连续 3 帧 / 30 ms 确认）协同门控，抑制稳态风扇与底噪误触发；`ai_noise_suppression` 映射为 Sonora `VeryHigh` 降噪，`ns_enabled` 映射为 `Moderate`，`aec_enabled` / `agc_enabled` 直映 Sonora APM 开关。
 - **多服务器单人混音与离场清理**：`attach_voice_session_for(server_id, ...)` 时从本地持久化 `SettingsStore` 载入目标服务器的 `user_audio` 混音表并重置其他服务器的残余覆写；当快照检测到同频道远端成员离场时主动调用 `RemoveRemoteSource` 释放解码资源。
-- **遥测与异常回流**：`EngineEventSink::on_telemetry` 的 `local_speaking` 合并至 `VoiceTelemetry.speaking_users`，驱动本端头像说话指示；`DesktopCaptureEnded` 转发为 `RuntimeEvent::DesktopAudioStopped { reason }`，确保目标进程退出或采集失败时 UI 立即复位共享状态并弹出非阻塞提示；`CaptureDegraded` 与 `DeviceLost` 经全局 `RuntimeEvent::BackgroundError`（`AppError::Audio`）呈现。
+- **遥测、实时电平与异常回流**：`EngineEventSink::on_telemetry` 的 `local_speaking` 与 `local_input_dbfs` 经 `VoiceTelemetry` 回流至 UI，分别驱动本端说话高亮与设置页实时输入电平条（含 VAD 阈值标线）；`DesktopCaptureEnded` 转发为 `RuntimeEvent::DesktopAudioStopped { reason }`，确保目标进程退出或采集失败时 UI 立即复位共享状态并弹出非阻塞提示；`CaptureDegraded` 与 `DeviceLost` 经全局 `RuntimeEvent::BackgroundError`（`AppError::Audio`）呈现。
 
 ## 3. 自动化测试分层
 

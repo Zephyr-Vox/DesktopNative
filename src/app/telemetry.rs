@@ -37,6 +37,11 @@ impl VoiceTelemetryStore {
         self.current.server_id == server_id && self.current.desktop_audio_users.contains(&user_id)
     }
 
+    /// Returns the filtered post-APM local microphone RMS level in dBFS while capturing, if any.
+    pub fn local_input_dbfs(&self) -> Option<f32> {
+        self.current.local_input_dbfs
+    }
+
     /// Returns the latest `voice.stats` telemetry payload for `server_id`, if active.
     pub fn voice_stats(&self, server_id: &str) -> Option<&VoiceStats> {
         (self.current.server_id == server_id)

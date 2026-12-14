@@ -28,7 +28,7 @@ use client_core::runtime::{
 };
 use client_platform::{AudioDeviceInventory, PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, RwLock, Weak};
 use std::time::Duration;
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
@@ -169,6 +169,7 @@ impl SdkRuntime {
             voice_owner_server_id: StdMutex::new(None),
             audio_self_state: StdMutex::new(initial_audio_self_state),
             local_speaking: AtomicBool::new(false),
+            local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
             shutdown_started: AtomicBool::new(false),
         });
 
@@ -312,6 +313,22 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
             return;
         };
         shared.local_speaking.store(speaking, Ordering::Release);
+        if let Some(owner_sid) = shared.voice_owner_server_id()
+            && let Ok(slot) = shared.slot(&owner_sid)
+        {
+            shared.emit_telemetry_if_active(&slot);
+        }
+    }
+
+    fn on_local_input_level_changed(&self, input_dbfs: Option<f32>) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let bits = match input_dbfs {
+            Some(v) if v.is_finite() => v.to_bits(),
+            _ => f32::NAN.to_bits(),
+        };
+        shared.local_input_dbfs_bits.store(bits, Ordering::Release);
         if let Some(owner_sid) = shared.voice_owner_server_id()
             && let Ok(slot) = shared.slot(&owner_sid)
         {

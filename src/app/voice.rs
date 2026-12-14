@@ -108,6 +108,9 @@ impl AppStore {
             return;
         }
         self.local_audio.mute_state = self.local_audio.mute_state.toggle_mic();
+        if self.local_audio.is_mic_muted() {
+            self.clear_ptt_active_silent();
+        }
         self.runtime
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
@@ -126,6 +129,9 @@ impl AppStore {
     /// mic state and undeafening restores it) and forwards the updated state to the runtime.
     pub fn toggle_local_deafen(&mut self, cx: &mut Context<Self>) {
         self.local_audio.mute_state = self.local_audio.mute_state.toggle_deafen();
+        if self.local_audio.is_mic_muted() {
+            self.clear_ptt_active_silent();
+        }
         self.runtime
             .send_audio_command(LocalAudioCommand::UpdateAudioSettings(
                 self.local_audio.clone(),
@@ -196,11 +202,14 @@ impl AppStore {
         &mut self,
         recorder_id: EntityId,
         active: bool,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
         if active {
             self.active_hotkey_recorder = Some(recorder_id);
             self.window_host.set_hotkeys_suspended(true);
+            if self.clear_ptt_active_silent() {
+                cx.notify();
+            }
         } else if self.active_hotkey_recorder == Some(recorder_id) {
             self.active_hotkey_recorder = None;
             self.window_host.set_hotkeys_suspended(false);
@@ -235,12 +244,18 @@ impl AppStore {
         f: impl FnOnce(&mut LocalAudioSettings),
         cx: &mut Context<Self>,
     ) {
+        let prev_input_mode = self.local_audio.input_mode;
         let prev_hotkeys = (
             self.local_audio.ptt_hotkey.clone(),
             self.local_audio.mute_hotkey.clone(),
             self.local_audio.deafen_hotkey.clone(),
         );
         f(&mut self.local_audio);
+        let ptt_binding_changed = self.local_audio.ptt_hotkey != prev_hotkeys.0;
+        let input_mode_changed = self.local_audio.input_mode != prev_input_mode;
+        if input_mode_changed || ptt_binding_changed || self.local_audio.is_mic_muted() {
+            self.clear_ptt_active_silent();
+        }
         if (
             &self.local_audio.ptt_hotkey,
             &self.local_audio.mute_hotkey,

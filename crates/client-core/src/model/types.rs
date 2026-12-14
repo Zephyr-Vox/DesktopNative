@@ -875,6 +875,23 @@ impl SoundCue {
     }
 }
 
+/// Minimum dBFS represented on the Settings real-time microphone input meter.
+pub const VAD_METER_MIN_DBFS: f32 = -65.0;
+
+/// Maximum dBFS represented on the Settings real-time microphone input meter.
+pub const VAD_METER_MAX_DBFS: f32 = -5.0;
+
+/// Converts the UI VAD sensitivity percentage (`0.0..=100.0`, higher = more sensitive) into
+/// the RMS activation threshold in dBFS (`-15.0` at `0%` down to `-65.0` at `100%`).
+pub fn vad_sensitivity_to_enter_dbfs(sensitivity: f32) -> f32 {
+    let clamped = if sensitivity.is_finite() {
+        sensitivity.clamp(0.0, 100.0)
+    } else {
+        42.0
+    };
+    (-15.0 - 0.50 * clamped).clamp(-65.0, -15.0)
+}
+
 /// Client-local input activation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LocalInputMode {

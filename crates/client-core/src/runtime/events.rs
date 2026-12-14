@@ -19,6 +19,8 @@ pub struct VoiceTelemetry {
     pub speaking_users: BTreeSet<SnowflakeId>,
     /// User IDs currently streaming desktop audio (`channel_type = 2`) in the active voice channel.
     pub desktop_audio_users: BTreeSet<SnowflakeId>,
+    /// Filtered post-APM local microphone RMS level in dBFS while an active voice session owns capture.
+    pub local_input_dbfs: Option<f32>,
     /// Latest `voice.stats` telemetry payload when local voice is active.
     pub stats: Option<VoiceStats>,
 }

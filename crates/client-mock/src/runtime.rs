@@ -191,6 +191,7 @@ impl MockRuntimeInner {
             server_id: server_id.to_string(),
             speaking_users: snap.speaking_users,
             desktop_audio_users: snap.desktop_audio_users,
+            local_input_dbfs: None,
             stats: Some(snap.voice_stats),
         }
     }

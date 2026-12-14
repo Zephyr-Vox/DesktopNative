@@ -47,7 +47,12 @@ impl HotkeyGate {
         }
     }
 
-    fn allows(&mut self, now: Instant) -> bool {
+    fn allows(&mut self, event: HotkeyEvent, now: Instant) -> bool {
+        // Never suppress PTT release edges; dropping a release during hotkey recording or
+        // cooldown would strand Push-to-Talk active until the next key press.
+        if matches!(event, HotkeyEvent::PushToTalkReleased) {
+            return true;
+        }
         match *self {
             Self::Active => true,
             Self::Suspended => false,
@@ -281,7 +286,7 @@ impl PlatformWindowHost {
                 rx,
                 move |store, event, cx| {
                     let mut state = gate.get();
-                    let allow = state.allows(Instant::now());
+                    let allow = state.allows(event, Instant::now());
                     gate.set(state);
                     if allow {
                         store.handle_hotkey_event(event, cx);
@@ -589,12 +594,24 @@ mod tests {
 
         let now = Instant::now();
         let mut gate = HotkeyGate::Active;
-        assert!(gate.allows(now));
+        assert!(gate.allows(HotkeyEvent::PushToTalkPressed, now));
         gate.suspend();
-        assert!(!gate.allows(now));
+        assert!(!gate.allows(HotkeyEvent::PushToTalkPressed, now));
+        assert!(!gate.allows(HotkeyEvent::ToggleMute, now));
+        assert!(gate.allows(HotkeyEvent::PushToTalkReleased, now));
         gate.resume(now);
-        assert!(!gate.allows(now + Duration::from_millis(20)));
-        assert!(gate.allows(now + HOTKEY_RESUME_COOLDOWN + Duration::from_millis(1)));
+        assert!(!gate.allows(
+            HotkeyEvent::PushToTalkPressed,
+            now + Duration::from_millis(20)
+        ));
+        assert!(gate.allows(
+            HotkeyEvent::PushToTalkReleased,
+            now + Duration::from_millis(20)
+        ));
+        assert!(gate.allows(
+            HotkeyEvent::PushToTalkPressed,
+            now + HOTKEY_RESUME_COOLDOWN + Duration::from_millis(1)
+        ));
         assert_eq!(gate, HotkeyGate::Active);
     }
 }

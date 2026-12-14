@@ -570,3 +570,104 @@ async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_so
     runtime.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
+    let host = Arc::new(VirtualAudioHost::new());
+    let vad_audio = LocalAudioSettings {
+        input_mode: LocalInputMode::Vad,
+        vad_threshold: 42.0,
+        aec_enabled: false,
+        ns_enabled: true,
+        agc_enabled: false,
+        ..LocalAudioSettings::default()
+    };
+    let (dir, runtime, channels, _engine, _server_id, _ws, _udp) =
+        connect_and_join_voice("ptt-isolation", Arc::clone(&host) as _, vad_audio.clone()).await;
+
+    let mut mic_in = host.take_mic_ingress().expect("virtual mic opened");
+    let mut spk_out = host.take_playback_egress().expect("virtual speaker opened");
+
+    // 1. Pressing PTT while in VAD mode must NOT arm PTT state or leak into PushToTalk later.
+    runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
+    let mut ptt_audio = vad_audio.clone();
+    ptt_audio.input_mode = LocalInputMode::PushToTalk;
+    runtime.send_audio_command(LocalAudioCommand::UpdateAudioSettings(ptt_audio.clone()));
+
+    let tone = sine_mono(48_000, 480, 440.0, 0.25);
+    let mut saw_level = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline && !saw_level {
+        mic_in.begin_callback();
+        for &s in &tone {
+            mic_in.push(&[s], None, CaptureFlags::default());
+        }
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let _ = spk_out.next_frame(None);
+        }
+        let telem = channels.telemetry.borrow_cloned();
+        if telem.local_input_dbfs.is_some_and(|db| db > -30.0) {
+            saw_level = true;
+        }
+        assert!(
+            !telem.speaking_users.contains(&SnowflakeId::new(1001)),
+            "stale PTT press from VAD mode leaked into PushToTalk and triggered local speaking"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        saw_level,
+        "expected VoiceTelemetry.local_input_dbfs to report live microphone RMS level, got {:?}",
+        channels.telemetry.borrow_cloned().local_input_dbfs
+    );
+
+    // 2. Activating PTT in PushToTalk mode lights up speaking, and switching back to VAD
+    //    (with silent input) clears speaking cleanly.
+    runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
+    let speak_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < speak_deadline
+        && !channels
+            .telemetry
+            .borrow_cloned()
+            .speaking_users
+            .contains(&SnowflakeId::new(1001))
+    {
+        mic_in.begin_callback();
+        for &s in &tone {
+            mic_in.push(&[s], None, CaptureFlags::default());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        channels
+            .telemetry
+            .borrow_cloned()
+            .speaking_users
+            .contains(&SnowflakeId::new(1001)),
+        "expected local user speaking while PushToTalk is held"
+    );
+
+    runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(false));
+    let clear_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < clear_deadline
+        && channels
+            .telemetry
+            .borrow_cloned()
+            .speaking_users
+            .contains(&SnowflakeId::new(1001))
+    {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(
+        !channels
+            .telemetry
+            .borrow_cloned()
+            .speaking_users
+            .contains(&SnowflakeId::new(1001)),
+        "releasing PushToTalk must clear local speaking in VoiceTelemetry"
+    );
+
+    runtime.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

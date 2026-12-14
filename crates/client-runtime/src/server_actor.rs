@@ -19,7 +19,7 @@ use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSende
 use client_platform::{AudioDeviceInventory, PlatformBundle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
 use tokio::runtime::Handle as TokioHandle;
@@ -73,6 +73,8 @@ pub struct RuntimeShared {
     pub audio_self_state: StdMutex<(bool, bool)>,
     /// Whether the local microphone capture gate is currently actively transmitting speech.
     pub local_speaking: AtomicBool,
+    /// Filtered post-APM local microphone RMS level in dBFS (`f32::NAN` sentinel = unavailable).
+    pub local_input_dbfs_bits: AtomicU32,
     /// Guard ensuring [`Self::shutdown_async`] executes at most once.
     pub shutdown_started: AtomicBool,
 }
@@ -465,6 +467,8 @@ impl RuntimeShared {
         };
         if was_owner {
             self.local_speaking.store(false, Ordering::Release);
+            self.local_input_dbfs_bits
+                .store(f32::NAN.to_bits(), Ordering::Release);
             self.audio.set_server_mute_state(false, false);
             self.audio.set_server_overloaded(false);
             self.audio.attach_voice_session(None);
@@ -1131,11 +1135,13 @@ fn local_channel_remote_peers(snap: &ServerSnapshot) -> BTreeSet<SnowflakeId> {
 fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTelemetry {
     let (client, stats, self_voice_id) = {
         let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        let has_live_session = st.client.voice_session().is_some();
         let self_id = st
             .snapshot
             .as_ref()
             .filter(|snap| {
-                snap.local_voice_channel_id().is_some() && !snap.is_self_server_muted_voice()
+                (snap.local_voice_channel_id().is_some() || has_live_session)
+                    && !snap.is_self_server_muted_voice()
             })
             .map(|snap| snap.self_state.id);
         (st.client.clone(), st.last_voice_stats.clone(), self_id)
@@ -1150,12 +1156,19 @@ fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTele
                 .collect()
         })
         .unwrap_or_default();
-    if shared.voice_owner_server_id().as_deref() == Some(slot.id.as_str())
+    let owns_voice = shared.voice_owner_server_id().as_deref() == Some(slot.id.as_str());
+    if owns_voice
         && shared.local_speaking.load(Ordering::Acquire)
         && let Some(self_id) = self_voice_id
     {
         speaking_users.insert(self_id);
     }
+    let local_input_dbfs = if owns_voice && self_voice_id.is_some() {
+        let v = f32::from_bits(shared.local_input_dbfs_bits.load(Ordering::Acquire));
+        v.is_finite().then_some(v)
+    } else {
+        None
+    };
     let desktop_audio_users = active
         .speakers(sdk::StreamTypeId::DESKTOP_AUDIO)
         .map(|set| {
@@ -1178,6 +1191,7 @@ fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTele
         server_id: slot.id.clone(),
         speaking_users,
         desktop_audio_users,
+        local_input_dbfs,
         stats: stats_opt,
     }
 }

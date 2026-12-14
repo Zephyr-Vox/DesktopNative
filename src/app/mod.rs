@@ -455,11 +455,13 @@ impl AppStore {
                         self.clear_capsule_flyout_state();
                     }
                 }
-                if self.is_self_server_muted_voice() && self.ptt_active {
-                    self.ptt_active = false;
-                    self.runtime.send_audio_command(
-                        client_core::runtime::LocalAudioCommand::SetPushToTalkActive(false),
-                    );
+                let in_local_voice = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.local_voice_channel_id())
+                    .is_some();
+                if (!in_local_voice || self.is_self_server_muted_voice()) && self.ptt_active {
+                    self.clear_ptt_active_silent();
                 }
 
                 self.prefetch_snapshot_avatars(cx);
@@ -598,7 +600,19 @@ impl AppStore {
             HotkeyEvent::ToggleMute => self.toggle_local_mic(cx),
             HotkeyEvent::ToggleDeafen => self.toggle_local_deafen(cx),
             HotkeyEvent::PushToTalkPressed => {
-                if !self.ptt_active && !self.is_self_server_muted_voice() {
+                let ptt_mode =
+                    self.local_audio.input_mode == client_core::model::LocalInputMode::PushToTalk;
+                let in_voice = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.local_voice_channel_id())
+                    .is_some();
+                if ptt_mode
+                    && in_voice
+                    && !self.ptt_active
+                    && !self.local_audio.is_mic_muted()
+                    && !self.is_self_server_muted_voice()
+                {
                     self.ptt_active = true;
                     self.runtime.send_audio_command(
                         client_core::runtime::LocalAudioCommand::SetPushToTalkActive(true),
@@ -607,15 +621,23 @@ impl AppStore {
                 }
             }
             HotkeyEvent::PushToTalkReleased => {
-                if self.ptt_active {
-                    self.ptt_active = false;
-                    self.runtime.send_audio_command(
-                        client_core::runtime::LocalAudioCommand::SetPushToTalkActive(false),
-                    );
+                if self.clear_ptt_active_silent() {
                     cx.notify();
                 }
             }
         }
+    }
+
+    // Clears local Push-to-Talk state and forwards release to the runtime without notifying GPUI.
+    pub(super) fn clear_ptt_active_silent(&mut self) -> bool {
+        if !self.ptt_active {
+            return false;
+        }
+        self.ptt_active = false;
+        self.runtime.send_audio_command(
+            client_core::runtime::LocalAudioCommand::SetPushToTalkActive(false),
+        );
+        true
     }
 
     // Serializes current client-local preferences and dispatches a non-blocking persistence save.

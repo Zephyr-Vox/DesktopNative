@@ -7,7 +7,7 @@ use audiokit_engine::{
 use audiokit_processing_sonora::NoiseSuppressionMode;
 use client_core::model::{
     LocalAudioSettings, LocalInputMode, SYSTEM_DEFAULT_DEVICE_ID, SYSTEM_LOOPBACK_SOURCE_ID,
-    SnowflakeId,
+    SnowflakeId, vad_sensitivity_to_enter_dbfs,
 };
 use zephyrvox_sdk::StreamTypeId;
 
@@ -15,7 +15,7 @@ use zephyrvox_sdk::StreamTypeId;
 pub const DEFAULT_MAX_PAYLOAD_BYTES: usize = 1200;
 
 /// VAD hangover hold window in milliseconds after speech drops below the exit threshold.
-const VAD_HANGOVER_MS: f32 = 220.0;
+const VAD_HANGOVER_MS: f32 = 260.0;
 
 /// Hysteresis margin in dB between VAD activation and deactivation thresholds.
 const VAD_HYSTERESIS_DB: f32 = 5.0;
@@ -41,19 +41,24 @@ pub fn percent_to_gain(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, MAX_LOCAL_GAIN)
 }
 
-/// Maps UI voice sensitivity (`0.0..=100.0`, higher = more sensitive) into VAD dBFS thresholds.
+/// Maps UI voice sensitivity (`0.0..=100.0`, higher = more sensitive) into hybrid energy +
+/// WebRTC RNN-VAD thresholds.
 pub fn vad_sensitivity_to_input_mode(sensitivity: f32) -> InputMode {
     let clamped = if sensitivity.is_finite() {
         sensitivity.clamp(0.0, 100.0)
     } else {
         42.0
     };
-    let enter_dbfs = (-20.0 - 0.55 * clamped).clamp(-95.0, -5.0);
+    let enter_dbfs = vad_sensitivity_to_enter_dbfs(clamped);
     let exit_dbfs = (enter_dbfs - VAD_HYSTERESIS_DB).max(-100.0);
+    // Scale RNN speech probability from 0.90 (0% strictest) down to 0.65 (100% most sensitive),
+    // landing near 0.80 at the 42% default to suppress stationary fan/room floor noise.
+    let speech_probability_threshold = (0.90 - 0.0025 * clamped).clamp(0.65, 0.90);
     InputMode::VoiceActivity {
         enter_dbfs,
         exit_dbfs,
         hangover_ms: VAD_HANGOVER_MS,
+        speech_probability_threshold,
     }
 }
 

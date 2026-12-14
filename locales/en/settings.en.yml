@@ -47,6 +47,8 @@ app:
     mode_vad: "Voice Activity"
     mode_ptt: "Push to Talk"
     vad_threshold: "Voice Sensitivity"
+    input_level_label: "Input Level"
+    input_level_standby_hint: "Join a voice channel to monitor live microphone input"
     ptt_hotkey: "Push to Talk Shortcut"
     opus_ptime: "Audio Frame Duration"
     opus_ptime_desc: "Shorter durations lower latency; longer durations use less bandwidth."
