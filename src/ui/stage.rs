@@ -692,11 +692,18 @@ fn render_floating_voice_capsule(
                                         .color(cx.theme().warning)
                                         .into_any_element()
                                 } else {
+                                    let dot_color = if snap.voice_stage
+                                        == client_core::model::VoiceConnectionStage::Disconnected
+                                    {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().success
+                                    };
                                     div()
                                         .size(px(8.))
                                         .flex_shrink_0()
                                         .rounded_full()
-                                        .bg(cx.theme().success)
+                                        .bg(dot_color)
                                         .into_any_element()
                                 })
                                 .child(

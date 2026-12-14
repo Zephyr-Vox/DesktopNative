@@ -769,14 +769,17 @@ impl RuntimeShared {
                             break;
                         }
                         let status = *voice_status_rx.borrow_and_update();
+                        if status == sdk::VoiceStatus::Unreachable {
+                            shared.detach_voice_session_for(&slot_for_task.id);
+                        }
                         let validating = matches!(
                             status,
                             sdk::VoiceStatus::Connecting
                                 | sdk::VoiceStatus::ValidatingPath
                                 | sdk::VoiceStatus::Migrating
                         );
-                        shared.set_voice_path_validating(&slot_for_task, validating);
                         shared.refresh_slot_snapshot(&slot_for_task, false);
+                        shared.set_voice_path_validating(&slot_for_task, validating);
                         shared.emit_telemetry_if_active(&slot_for_task);
                     }
                 }
@@ -1317,19 +1320,22 @@ fn handle_client_event(
                     st.desired_voice_self_state = None;
                     st.last_synced_voice_self_state = None;
                 }
-                shared.set_voice_path_validating(slot, false);
                 shared.refresh_slot_snapshot(slot, false);
+                shared.set_voice_path_validating(slot, false);
                 shared.emit_telemetry_if_active(slot);
             }
             sdk::VoiceEvent::StatusChanged { status, .. } => {
+                if status == sdk::VoiceStatus::Unreachable {
+                    shared.detach_voice_session_for(&slot.id);
+                }
                 let validating = matches!(
                     status,
                     sdk::VoiceStatus::Connecting
                         | sdk::VoiceStatus::ValidatingPath
                         | sdk::VoiceStatus::Migrating
                 );
-                shared.set_voice_path_validating(slot, validating);
                 shared.refresh_slot_snapshot(slot, false);
+                shared.set_voice_path_validating(slot, validating);
                 shared.emit_telemetry_if_active(slot);
             }
         },

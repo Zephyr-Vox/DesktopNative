@@ -44,7 +44,7 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
     let active_voice = state.snapshot().and_then(|snap| {
         let ch_id = snap.local_voice_channel_id()?;
         let ch = snap.channel_by_id(ch_id)?;
-        Some((ch.id, ch.name.clone()))
+        Some((ch.id, ch.name.clone(), snap.voice_stage))
     });
     let voice_validating = state.is_voice_validating();
     // Show non-layout-shifting inline sync/reconnect status in the fixed-height title bar
@@ -122,76 +122,83 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                             ),
                     )
                 })
-                .when_some(active_voice, |row, (channel_id, channel_name)| {
-                    let status_color = if voice_validating {
-                        cx.theme().warning
-                    } else {
-                        cx.theme().success
-                    };
-                    // Isolate the interactive voice jump button from `TitleBar`'s `WindowControlArea::Drag`
-                    // hitbox: `occlude()` prevents Windows `WM_NCHITTEST` from returning `HTCAPTION`
-                    // over the pill (avoiding caption drag/double-click maximize), while stopping
-                    // left-button propagation after the child `Button` records `pending_mouse_down`
-                    // guarantees `WM_NCLBUTTONDOWN` can never enter Win32's modal move loop and swallow
-                    // the release event even on a fast pointer transition from the drag area.
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                                window.prevent_default();
-                                cx.stop_propagation();
-                            })
-                            .child(
-                                Button::new("titlebar-active-voice")
-                                    .ghost()
-                                    .xsmall()
-                                    .tooltip(if voice_validating {
-                                        t!("app.voice.validating_path")
-                                    } else {
-                                        t!("app.title_bar.focus_voice_channel")
-                                    })
-                                    .on_click({
-                                        let store = store.clone();
-                                        move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            with_store(&store, cx, |s, cx| {
-                                                s.set_overlay(ActiveOverlay::None, cx);
-                                                s.select_channel(Some(channel_id), cx);
-                                            });
-                                        }
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .max_w(px(180.))
-                                            .min_w_0()
-                                            .child(if voice_validating {
-                                                Spinner::new()
-                                                    .xsmall()
-                                                    .color(status_color)
-                                                    .into_any_element()
-                                            } else {
-                                                div()
-                                                    .size(px(6.))
-                                                    .flex_shrink_0()
-                                                    .rounded_full()
-                                                    .bg(status_color)
-                                                    .into_any_element()
-                                            })
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .line_height(px(16.))
-                                                    .text_xs()
-                                                    .text_color(status_color)
-                                                    .truncate()
-                                                    .child(channel_name),
-                                            ),
-                                    ),
-                            ),
-                    )
-                }),
+                .when_some(
+                    active_voice,
+                    |row, (channel_id, channel_name, voice_stage)| {
+                        let status_color = if voice_validating {
+                            cx.theme().warning
+                        } else if voice_stage
+                            == client_core::model::VoiceConnectionStage::Disconnected
+                        {
+                            cx.theme().danger
+                        } else {
+                            cx.theme().success
+                        };
+                        // Isolate the interactive voice jump button from `TitleBar`'s `WindowControlArea::Drag`
+                        // hitbox: `occlude()` prevents Windows `WM_NCHITTEST` from returning `HTCAPTION`
+                        // over the pill (avoiding caption drag/double-click maximize), while stopping
+                        // left-button propagation after the child `Button` records `pending_mouse_down`
+                        // guarantees `WM_NCLBUTTONDOWN` can never enter Win32's modal move loop and swallow
+                        // the release event even on a fast pointer transition from the drag area.
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Button::new("titlebar-active-voice")
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip(if voice_validating {
+                                            t!("app.voice.validating_path")
+                                        } else {
+                                            t!("app.title_bar.focus_voice_channel")
+                                        })
+                                        .on_click({
+                                            let store = store.clone();
+                                            move |_, _, cx| {
+                                                cx.stop_propagation();
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.set_overlay(ActiveOverlay::None, cx);
+                                                    s.select_channel(Some(channel_id), cx);
+                                                });
+                                            }
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .max_w(px(180.))
+                                                .min_w_0()
+                                                .child(if voice_validating {
+                                                    Spinner::new()
+                                                        .xsmall()
+                                                        .color(status_color)
+                                                        .into_any_element()
+                                                } else {
+                                                    div()
+                                                        .size(px(6.))
+                                                        .flex_shrink_0()
+                                                        .rounded_full()
+                                                        .bg(status_color)
+                                                        .into_any_element()
+                                                })
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .line_height(px(16.))
+                                                        .text_xs()
+                                                        .text_color(status_color)
+                                                        .truncate()
+                                                        .child(channel_name),
+                                                ),
+                                        ),
+                                ),
+                        )
+                    },
+                ),
         )
 }

@@ -41,5 +41,6 @@ app:
     rate_limited: "请求过于频繁，请稍候片刻再试"
     not_connected: "当前未连接到服务器，请等待重连后再试"
     network: "无法连接到服务器"
+    voice_unreachable: "无法建立语音频道 UDP 连接，请检查服务端 advertised_host 配置、UDP 语音端口防火墙以及本机局域网权限"
     audio: "音频设备异常"
     internal: "发生意外的客户端或服务器错误"

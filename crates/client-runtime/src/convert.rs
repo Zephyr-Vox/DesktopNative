@@ -918,6 +918,7 @@ pub fn sdk_error_to_app_error(err: &sdk::SdkError) -> core::AppError {
                 }
             }
         }
+        sdk::SdkError::Voice(sdk::VoiceError::Unreachable) => core::AppError::VoiceUnreachable,
         sdk::SdkError::Voice(voice_err) => core::AppError::Network(voice_err.to_string()),
         sdk::SdkError::NotConnected | sdk::SdkError::Shutdown => core::AppError::NotConnected,
         sdk::SdkError::InvalidVoiceNegotiation(msg) => core::AppError::Internal(msg.clone()),

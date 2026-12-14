@@ -1660,6 +1660,9 @@ pub enum AppError {
     /// Transport or DNS/TLS connection failure.
     #[error("network error: {0}")]
     Network(String),
+    /// UDP voice media path could not be reached or timed out during validation.
+    #[error("voice UDP path unreachable")]
+    VoiceUnreachable,
     /// Local audio hardware, loopback capture, or DSP pipeline error.
     #[error("audio error: {0}")]
     Audio(String),

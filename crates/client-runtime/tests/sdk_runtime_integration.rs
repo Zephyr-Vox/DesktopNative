@@ -2304,3 +2304,133 @@ async fn voice_state_syncs_on_join_toggle_and_projects_remote_member_updates() {
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_leave() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("voice-unreachable");
+    let sid = sdk::VoiceSessionId::parse_hex("efefefefefefefefefefefefefefefef").expect("sid");
+    // Bind a silent blackhole UDP socket that never answers PING/PATH_CHALLENGE.
+    let blackhole = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("bind blackhole udp");
+    let udp_port = blackhole.local_addr().expect("blackhole addr").port();
+
+    let (srv, mut ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8748?v=1",
+        udp_port,
+        1001,
+        "alice",
+        2001,
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    )
+    .await;
+    while channels.events.try_recv().is_some() {}
+
+    let join_responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let msg = ws_handle
+                    .recv_json()
+                    .await
+                    .expect("expected WS frame")
+                    .expect("valid json");
+                if msg["type"] == "voice.join" {
+                    break msg;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for voice.join");
+        let req_id = frame["request_id"].as_str().expect("req id");
+        ws_handle.send_json(&json!({
+            "type": "command.ok",
+            "request_id": req_id,
+            "data": {
+                "command_type": "voice.join",
+                "action": "created",
+                "voice_session_id": sid.to_hex(),
+                "channel_id": "2001",
+                "encrypted": false,
+                "max_payload": 1158,
+                "expires_at": 9_999_999_999_i64
+            }
+        }));
+        ws_handle
+    });
+
+    runtime
+        .join_voice_channel(srv.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let mut ws_handle = join_responder.await.expect("join responder");
+
+    // Wait for UDP validation timeout (~5s): runtime must surface AppError::VoiceUnreachable,
+    // clear validating state, and automatically emit WS `voice.leave` with exact `voice_session_id`.
+    let mut saw_unreachable_error = false;
+    let mut saw_validating_cleared = false;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !(saw_unreachable_error && saw_validating_cleared) {
+            let Some(ev) = channels.events.recv().await else {
+                panic!("event channel closed waiting for unreachable voice cleanup");
+            };
+            match ev {
+                RuntimeEvent::BackgroundError {
+                    server_id,
+                    error: AppError::VoiceUnreachable,
+                } if server_id == srv.id => {
+                    saw_unreachable_error = true;
+                }
+                RuntimeEvent::VoicePathValidatingChanged {
+                    server_id,
+                    validating: false,
+                } if server_id == srv.id => {
+                    saw_validating_cleared = true;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("expected VoiceUnreachable background error and validating=false");
+
+    let leave_frame = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let msg = ws_handle
+                .recv_json()
+                .await
+                .expect("expected auto voice.leave")
+                .expect("valid json");
+            if msg["type"] == "voice.leave" {
+                break msg;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for automatic voice.leave");
+    assert_eq!(
+        leave_frame["data"]["voice_session_id"],
+        sid.to_hex(),
+        "automatic voice.leave must carry the exact voice_session_id"
+    );
+    ws_handle.send_json(&json!({
+        "type": "command.ok",
+        "request_id": leave_frame["request_id"].as_str().expect("req id"),
+        "data": { "command_type": "voice.leave" }
+    }));
+
+    // Snapshot must report Disconnected voice stage (never fake Connected).
+    let snap = runtime
+        .initial_snapshot(&srv.id)
+        .expect("snapshot still present");
+    assert_eq!(
+        snap.voice_stage,
+        client_core::model::VoiceConnectionStage::Disconnected
+    );
+
+    let _ = blackhole.local_addr();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}

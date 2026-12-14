@@ -460,6 +460,10 @@ impl AppStore {
                     .as_ref()
                     .and_then(|snap| snap.local_voice_channel_id())
                     .is_some();
+                if !in_local_voice {
+                    self.local_voice_validating = false;
+                    self.pending_join_cue_channel = None;
+                }
                 if (!in_local_voice || self.is_self_server_muted_voice()) && self.ptt_active {
                     self.clear_ptt_active_silent();
                 }
@@ -498,10 +502,11 @@ impl AppStore {
                 if was_validating
                     && !validating
                     && let Some(target_ch) = self.pending_join_cue_channel.take()
-                    && self
-                        .snapshot
-                        .as_ref()
-                        .is_some_and(|snap| snap.local_voice_channel_id() == Some(target_ch))
+                    && self.snapshot.as_ref().is_some_and(|snap| {
+                        snap.local_voice_channel_id() == Some(target_ch)
+                            && snap.voice_stage
+                                == client_core::model::VoiceConnectionStage::Connected
+                    })
                 {
                     self.play_cue(SoundCue::ChannelJoin);
                 }
@@ -1141,6 +1146,7 @@ pub fn error_message(err: &AppError) -> SharedString {
                 format!("{}: {detail}", t!("app.error.network")).into()
             }
         }
+        AppError::VoiceUnreachable => t!("app.error.voice_unreachable").into(),
         AppError::Audio(detail) => {
             if detail.trim().is_empty() {
                 t!("app.error.audio").into()
