@@ -175,7 +175,7 @@ pub struct AppStore {
     pub(super) avatar_upload_progress: Option<f32>,
     pub(super) local_voice_validating: bool,
     pub(super) pending_join_cue_channel: Option<SnowflakeId>,
-    pub(in crate::app) voice_exit_cue: voice::VoiceExitCueTracker,
+    pub(in crate::app) voice_cues: voice::VoiceCueTracker,
     pub(super) initial_syncing_server: Option<String>,
     pub(super) preview_workspace_skeleton: bool,
     pub(super) preview_voice_validating: bool,
@@ -210,7 +210,12 @@ impl AppStore {
         }
 
         let snapshot = runtime.initial_snapshot(&active_server_id);
-        let voice_exit_cue = voice::VoiceExitCueTracker::from_snapshot(snapshot.as_deref());
+        let mut voice_cues = voice::VoiceCueTracker::default();
+        for srv in &servers {
+            if let Some(srv_snap) = runtime.initial_snapshot(&srv.id) {
+                voice_cues.seed_from_snapshot(&srv.id, &srv_snap);
+            }
+        }
         let selected_channel_id = snapshot
             .as_ref()
             .and_then(|snap| snap.local_voice_channel_id());
@@ -307,7 +312,7 @@ impl AppStore {
             avatar_upload_progress: None,
             local_voice_validating: false,
             pending_join_cue_channel: None,
-            voice_exit_cue,
+            voice_cues,
             initial_syncing_server: None,
             preview_workspace_skeleton: false,
             preview_voice_validating: false,
@@ -392,7 +397,40 @@ impl AppStore {
                 server_id,
                 snapshot,
             } => {
-                if server_id != self.active_server_id {
+                let is_active_server = server_id == self.active_server_id;
+                let intentional_exit_pending = self.is_pending(&PendingOp::Logout)
+                    || self.is_pending(&PendingOp::UpdateServer(server_id.clone()))
+                    || self.is_pending(&PendingOp::RemoveServer(server_id.clone()))
+                    || (is_active_server
+                        && (self.is_pending(&PendingOp::VoiceLeave)
+                            || self.is_pending(&PendingOp::ChangeSelfPassword)))
+                    || (!is_active_server && self.is_joining_voice());
+                let cue_outcome = self.voice_cues.on_snapshot_updated(
+                    &server_id,
+                    snapshot.as_deref(),
+                    intentional_exit_pending,
+                );
+                if cue_outcome.local_session_exited
+                    && (self.local_audio.local_desktop_audio_sharing
+                        || self.local_audio.desktop_source.is_some())
+                {
+                    self.local_audio.local_desktop_audio_sharing = false;
+                    self.local_audio.desktop_source = None;
+                    self.runtime.send_audio_command(
+                        client_core::runtime::LocalAudioCommand::StopDesktopAudio,
+                    );
+                    if self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio) {
+                        self.clear_capsule_flyout_state();
+                    }
+                    if !is_active_server {
+                        cx.notify();
+                    }
+                }
+                for cue in cue_outcome.cues {
+                    self.play_cue(cue);
+                }
+
+                if !is_active_server {
                     return;
                 }
                 let prev_identity = self.snapshot.as_ref().map(|s| {
@@ -444,16 +482,11 @@ impl AppStore {
                     self.active_overlay = ActiveOverlay::None;
                 }
 
-                let next_local_voice = self
+                let in_local_voice = self
                     .snapshot
                     .as_ref()
-                    .and_then(|snap| snap.local_voice_channel_id());
-                let next_voice_stage = self
-                    .snapshot
-                    .as_ref()
-                    .map(|snap| snap.voice_stage)
-                    .unwrap_or(client_core::model::VoiceConnectionStage::Disconnected);
-                let in_local_voice = next_local_voice.is_some();
+                    .and_then(|snap| snap.local_voice_channel_id())
+                    .is_some();
 
                 // Enforce active server moderation mutes and clean up desktop audio sharing
                 // whenever the local client is muted or no longer in a voice channel.
@@ -474,18 +507,6 @@ impl AppStore {
                     self.local_voice_validating = false;
                     self.pending_join_cue_channel = None;
                 }
-                let intentional_exit_pending = self.is_pending(&PendingOp::VoiceLeave)
-                    || self.is_pending(&PendingOp::Logout)
-                    || self.is_pending(&PendingOp::ChangeSelfPassword)
-                    || self.is_pending(&PendingOp::UpdateServer(self.active_server_id.clone()))
-                    || self.is_pending(&PendingOp::RemoveServer(self.active_server_id.clone()));
-                if self.voice_exit_cue.on_snapshot_updated(
-                    next_local_voice,
-                    next_voice_stage,
-                    intentional_exit_pending,
-                ) {
-                    self.play_cue(SoundCue::ChannelLeave);
-                }
                 if (!in_local_voice || self.is_self_server_muted_voice()) && self.ptt_active {
                     self.clear_ptt_active_silent();
                 }
@@ -502,6 +523,9 @@ impl AppStore {
                 cx.notify();
             }
             RuntimeEvent::InitialSyncChanged { server_id, syncing } => {
+                if syncing {
+                    self.voice_cues.clear_server(&server_id);
+                }
                 if server_id != self.active_server_id {
                     return;
                 }
@@ -509,7 +533,6 @@ impl AppStore {
                 if syncing {
                     self.snapshot = None;
                     self.selected_channel_id = None;
-                    self.voice_exit_cue.reset();
                 }
                 cx.notify();
             }
@@ -770,7 +793,6 @@ impl AppStore {
         self.avatar_upload_progress = None;
         self.local_voice_validating = false;
         self.pending_join_cue_channel = None;
-        self.voice_exit_cue.reset();
         self.initial_syncing_server = None;
         self.admin_cache.clear();
     }

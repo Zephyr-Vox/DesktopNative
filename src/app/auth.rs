@@ -42,12 +42,12 @@ impl AppStore {
             cx,
             async move { runtime.update_server_card(server_id, card).await },
             move |this, _profile, window, cx| {
+                this.voice_cues.clear_server(&target_id);
                 if this.active_server_id == target_id {
                     this.active_overlay = ActiveOverlay::None;
                     this.selected_channel_id = None;
                     this.local_voice_validating = false;
                     this.pending_join_cue_channel = None;
-                    this.voice_exit_cue.reset();
                     this.local_audio.local_desktop_audio_sharing = false;
                     this.local_audio.desktop_source = None;
                     this.runtime
@@ -85,6 +85,7 @@ impl AppStore {
             move |this, _unit, window, cx| {
                 let removed_active = this.active_server_id == target_id;
                 this.server_menu = None;
+                this.voice_cues.clear_server(&target_id);
                 this.server_activity_privacy.remove(&target_id);
                 this.user_audio.remove(&target_id);
                 this.avatars.remove_server(&target_id);
@@ -248,6 +249,8 @@ impl AppStore {
         self.local_audio.desktop_source = None;
         self.runtime
             .send_audio_command(LocalAudioCommand::StopDesktopAudio);
+        let active_server_id = self.active_server_id.clone();
+        self.voice_cues.clear_server(&active_server_id);
         self.reset_async_state();
     }
 
@@ -267,6 +270,7 @@ impl AppStore {
             async move { runtime.logout(server_id).await },
             move |this, _unit, _window, _cx| {
                 this.server_menu = None;
+                this.voice_cues.clear_server(&target_id);
                 if this.active_server_id == target_id {
                     this.clear_active_session_ui_state();
                 }

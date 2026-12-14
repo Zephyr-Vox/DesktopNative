@@ -11,6 +11,7 @@ use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
 use gpui_kit::{Context, EntityId, Window};
 use rust_i18n::t;
+use std::collections::BTreeSet;
 
 impl AppStore {
     /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
@@ -397,7 +398,7 @@ impl AppStore {
             .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
         let server_id = self.active_server_id.clone();
         let runtime = self.runtime.clone();
-        self.voice_exit_cue.clear_suppression();
+        self.voice_cues.clear_suppression();
 
         self.run_rpc_op(
             PendingOp::VoiceJoin(channel_id),
@@ -426,6 +427,7 @@ impl AppStore {
             return;
         }
         let server_id = self.active_server_id.clone();
+        let target_server_id = server_id.clone();
         let left_channel_id = self
             .snapshot
             .as_ref()
@@ -442,9 +444,11 @@ impl AppStore {
                     .snapshot
                     .as_ref()
                     .and_then(|snap| ServerSnapshot::local_voice_channel_id(snap));
-                let should_play_leave_cue = this
-                    .voice_exit_cue
-                    .on_manual_leave_ok(left_channel_id, current_local);
+                let should_play_leave_cue = this.voice_cues.on_manual_leave_ok(
+                    &target_server_id,
+                    left_channel_id,
+                    current_local,
+                );
                 this.local_voice_validating = false;
                 this.pending_join_cue_channel = None;
                 this.local_audio.local_desktop_audio_sharing = false;
@@ -463,166 +467,644 @@ impl AppStore {
     }
 }
 
-/// Tracks whether the active server's local voice session reached [`VoiceConnectionStage::Connected`]
-/// so involuntary voice exits (server kick, voice drop, session takeover, or revocation) play
-/// [`SoundCue::ChannelLeave`] once, while failed pre-connect joins and manual leaves never double-play.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct VoiceExitCueTracker {
-    connected_channel: Option<SnowflakeId>,
-    suppress_next_exit_for: Option<SnowflakeId>,
+/// Result of reconciling one `SnapshotUpdated` event against the active local voice session.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(in crate::app) struct VoiceCueOutcome {
+    /// Sound cues to play in order (same-channel peer joins/leaves or involuntary local exit).
+    pub(in crate::app) cues: Vec<SoundCue>,
+    /// `true` when the previously established local voice session exited on this update.
+    pub(in crate::app) local_session_exited: bool,
 }
 
-impl VoiceExitCueTracker {
-    /// Initializes tracker state from an existing server snapshot.
-    pub(super) fn from_snapshot(snapshot: Option<&ServerSnapshot>) -> Self {
-        let connected_channel = snapshot.and_then(|snap| {
-            (snap.voice_stage == VoiceConnectionStage::Connected)
-                .then(|| snap.local_voice_channel_id())
-                .flatten()
-        });
-        Self {
-            connected_channel,
-            suppress_next_exit_for: None,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrackedVoiceSession {
+    server_id: String,
+    channel_id: SnowflakeId,
+    remote_peers: BTreeSet<SnowflakeId>,
+}
 
-    /// Clears all tracked voice exit state across server switches or session resets.
-    pub(super) fn reset(&mut self) {
-        self.connected_channel = None;
+/// Tracks the established local voice session and its same-channel remote peer roster across all
+/// connected servers so both involuntary local exits and remote peer joins/leaves play
+/// [`SoundCue::ChannelJoin`] / [`SoundCue::ChannelLeave`] without spurious chimes on initial join,
+/// channel switch, server browsing, or failed pre-connect handshakes.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(in crate::app) struct VoiceCueTracker {
+    tracked: Option<TrackedVoiceSession>,
+    suppress_next_exit_for: Option<(String, SnowflakeId)>,
+}
+
+impl VoiceCueTracker {
+    /// Seeds baseline tracking from an already-connected initial server snapshot on startup.
+    pub(in crate::app) fn seed_from_snapshot(
+        &mut self,
+        server_id: &str,
+        snapshot: &ServerSnapshot,
+    ) {
+        if snapshot.voice_stage != VoiceConnectionStage::Connected {
+            return;
+        }
+        let Some(channel_id) = snapshot.local_voice_channel_id() else {
+            return;
+        };
+        self.tracked = Some(TrackedVoiceSession {
+            server_id: server_id.to_owned(),
+            channel_id,
+            remote_peers: remote_peers_in_channel(snapshot, channel_id),
+        });
         self.suppress_next_exit_for = None;
     }
 
+    /// Clears all tracked voice state across a full debug fixture reset.
+    pub(in crate::app) fn reset(&mut self) {
+        self.tracked = None;
+        self.suppress_next_exit_for = None;
+    }
+
+    /// Clears tracked state owned by `server_id` when that server's session resets or signs out.
+    pub(in crate::app) fn clear_server(&mut self, server_id: &str) {
+        if self
+            .tracked
+            .as_ref()
+            .is_some_and(|session| session.server_id == server_id)
+        {
+            self.tracked = None;
+        }
+        if self
+            .suppress_next_exit_for
+            .as_ref()
+            .is_some_and(|(sid, _)| sid == server_id)
+        {
+            self.suppress_next_exit_for = None;
+        }
+    }
+
     /// Clears any pending manual-leave suppression when starting a new join attempt.
-    pub(super) fn clear_suppression(&mut self) {
+    pub(in crate::app) fn clear_suppression(&mut self) {
         self.suppress_next_exit_for = None;
     }
 
     /// Records a completed user-initiated leave and returns `true` when the leave chime should play.
     ///
     /// If the cached snapshot still reports `left_channel` as held locally (i.e. `SnapshotUpdated`
-    /// has not been applied yet), remembers `left_channel` to suppress the upcoming snapshot exit.
-    pub(super) fn on_manual_leave_ok(
+    /// has not been applied yet), remembers `(server_id, left_channel)` to suppress the upcoming
+    /// snapshot exit so `ChannelLeave` is never double-played.
+    pub(in crate::app) fn on_manual_leave_ok(
         &mut self,
+        server_id: &str,
         left_channel: Option<SnowflakeId>,
         current_local_channel: Option<SnowflakeId>,
     ) -> bool {
-        self.connected_channel = None;
+        if self
+            .tracked
+            .as_ref()
+            .is_some_and(|session| session.server_id == server_id)
+        {
+            self.tracked = None;
+        }
         let Some(left) = left_channel else {
             self.suppress_next_exit_for = None;
             return false;
         };
         if current_local_channel == Some(left) {
-            self.suppress_next_exit_for = Some(left);
+            self.suppress_next_exit_for = Some((server_id.to_owned(), left));
         } else {
             self.suppress_next_exit_for = None;
         }
         true
     }
 
-    /// Reconciles one `SnapshotUpdated` transition and returns `true` when an involuntary exit
-    /// from an established voice session should play [`SoundCue::ChannelLeave`].
-    pub(super) fn on_snapshot_updated(
+    /// Reconciles one `SnapshotUpdated` event for `server_id` and returns any sound cues to play.
+    pub(in crate::app) fn on_snapshot_updated(
         &mut self,
-        next_local_channel: Option<SnowflakeId>,
-        next_stage: VoiceConnectionStage,
+        server_id: &str,
+        snapshot: Option<&ServerSnapshot>,
         intentional_exit_pending: bool,
-    ) -> bool {
+    ) -> VoiceCueOutcome {
+        let next_local_channel = snapshot.and_then(|snap| snap.local_voice_channel_id());
+        let next_stage = snapshot
+            .map(|snap| snap.voice_stage)
+            .unwrap_or(VoiceConnectionStage::Disconnected);
+
         if let Some(channel_id) = next_local_channel {
-            if next_stage == VoiceConnectionStage::Connected {
-                self.connected_channel = Some(channel_id);
-                if self.suppress_next_exit_for != Some(channel_id) {
-                    self.suppress_next_exit_for = None;
-                }
-            }
-            return false;
+            let next_peers = snapshot
+                .map(|snap| remote_peers_in_channel(snap, channel_id))
+                .unwrap_or_default();
+            return self.reconcile_in_voice(server_id, channel_id, next_stage, next_peers);
         }
 
-        let exited_connected = self.connected_channel.take();
-        let suppressed = self.suppress_next_exit_for.take();
-        if intentional_exit_pending {
-            return false;
+        self.reconcile_exited_voice(server_id, intentional_exit_pending)
+    }
+
+    fn reconcile_in_voice(
+        &mut self,
+        server_id: &str,
+        channel_id: SnowflakeId,
+        next_stage: VoiceConnectionStage,
+        next_peers: BTreeSet<SnowflakeId>,
+    ) -> VoiceCueOutcome {
+        let suppressed_same_channel = self
+            .suppress_next_exit_for
+            .as_ref()
+            .is_some_and(|(sid, ch)| sid == server_id && *ch == channel_id);
+        if suppressed_same_channel {
+            return VoiceCueOutcome::default();
         }
-        match exited_connected {
-            Some(channel_id) => suppressed != Some(channel_id),
-            None => false,
+
+        if let Some(tracked) = &mut self.tracked
+            && tracked.server_id == server_id
+            && tracked.channel_id == channel_id
+        {
+            let mut cues = Vec::new();
+            if next_peers
+                .iter()
+                .any(|peer| !tracked.remote_peers.contains(peer))
+            {
+                cues.push(SoundCue::ChannelJoin);
+            }
+            if tracked
+                .remote_peers
+                .iter()
+                .any(|peer| !next_peers.contains(peer))
+            {
+                cues.push(SoundCue::ChannelLeave);
+            }
+            tracked.remote_peers = next_peers;
+            return VoiceCueOutcome {
+                cues,
+                local_session_exited: false,
+            };
+        }
+
+        if next_stage == VoiceConnectionStage::Connected {
+            self.suppress_next_exit_for = None;
+            self.tracked = Some(TrackedVoiceSession {
+                server_id: server_id.to_owned(),
+                channel_id,
+                remote_peers: next_peers,
+            });
+        }
+        VoiceCueOutcome::default()
+    }
+
+    fn reconcile_exited_voice(
+        &mut self,
+        server_id: &str,
+        intentional_exit_pending: bool,
+    ) -> VoiceCueOutcome {
+        let exited_tracked = if self
+            .tracked
+            .as_ref()
+            .is_some_and(|session| session.server_id == server_id)
+        {
+            self.tracked.take()
+        } else {
+            None
+        };
+        let suppressed_channel = if self
+            .suppress_next_exit_for
+            .as_ref()
+            .is_some_and(|(sid, _)| sid == server_id)
+        {
+            self.suppress_next_exit_for.take().map(|(_, ch)| ch)
+        } else {
+            None
+        };
+
+        let Some(session) = exited_tracked else {
+            return VoiceCueOutcome::default();
+        };
+        let mut cues = Vec::new();
+        if !intentional_exit_pending && suppressed_channel != Some(session.channel_id) {
+            cues.push(SoundCue::ChannelLeave);
+        }
+        VoiceCueOutcome {
+            cues,
+            local_session_exited: true,
         }
     }
 }
 
+fn remote_peers_in_channel(
+    snapshot: &ServerSnapshot,
+    channel_id: SnowflakeId,
+) -> BTreeSet<SnowflakeId> {
+    let self_id = snapshot.self_state.id;
+    snapshot
+        .voice_memberships
+        .iter()
+        .filter(|member| member.channel_id == channel_id && member.user_id != self_id)
+        .map(|member| member.user_id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::VoiceExitCueTracker;
-    use client_core::model::{SnowflakeId, VoiceConnectionStage};
+    use super::VoiceCueTracker;
+    use client_core::model::{
+        SelfState, ServerSnapshot, SnowflakeId, SoundCue, UserPresence, VoiceAuthority,
+        VoiceConnectionStage, VoiceMembership, VoiceStats,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
 
+    const SRV_A: &str = "srv-a";
+    const SRV_B: &str = "srv-b";
+    const SELF_ID: SnowflakeId = SnowflakeId(1);
+    const ALICE: SnowflakeId = SnowflakeId(2);
+    const BOB: SnowflakeId = SnowflakeId(3);
     const CH_A: SnowflakeId = SnowflakeId(101);
     const CH_B: SnowflakeId = SnowflakeId(202);
 
+    fn voice_snapshot(
+        local_channel: Option<SnowflakeId>,
+        stage: VoiceConnectionStage,
+        memberships: &[(SnowflakeId, SnowflakeId)],
+    ) -> ServerSnapshot {
+        let voice_authority = local_channel.map(|channel_id| VoiceAuthority {
+            channel_id,
+            voice_session_id: "00112233445566778899aabbccddeeff".to_owned(),
+            generation: 1,
+            encrypted: true,
+            device_id: "dev-local".to_owned(),
+            detached: false,
+            control_connection_id: "ctrl-local".to_owned(),
+        });
+        ServerSnapshot {
+            server_name: "Test".to_owned(),
+            server_version: "1".to_owned(),
+            local_control_connection_id: "ctrl-local".to_owned(),
+            local_device_id: "dev-local".to_owned(),
+            self_state: SelfState {
+                id: SELF_ID,
+                username: "self".to_owned(),
+                nickname: "Self".to_owned(),
+                avatar: None,
+                presence: UserPresence::default(),
+                server_role_keys: Vec::new(),
+                server_permissions: BTreeSet::new(),
+                scoped_permissions: BTreeMap::new(),
+                active_mutes: Vec::new(),
+                voice_authority,
+            },
+            users: Vec::new(),
+            roles: Vec::new(),
+            groups: Vec::new(),
+            channels: Vec::new(),
+            voice_memberships: memberships
+                .iter()
+                .map(|&(channel_id, user_id)| VoiceMembership {
+                    channel_id,
+                    user_id,
+                    joined_at: 1,
+                    muted: false,
+                    deafened: false,
+                })
+                .collect(),
+            voice_stats: VoiceStats::default(),
+            voice_stage: stage,
+            speaking_users: BTreeSet::new(),
+            desktop_audio_users: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn peer_joins_and_leaves_in_same_channel_play_cues_without_initial_spam() {
+        let mut tracker = VoiceCueTracker::default();
+        // Joining an occupied channel (Alice already inside) must not chime for Alice.
+        let validating = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::ValidatingPath,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&validating), false)
+                .cues
+                .is_empty()
+        );
+        let connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
+
+        // Bob joins CH_A -> plays ChannelJoin once.
+        let bob_joined = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE), (CH_A, BOB)],
+        );
+        assert_eq!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&bob_joined), false)
+                .cues,
+            vec![SoundCue::ChannelJoin]
+        );
+
+        // Unrelated snapshot update (no membership change) -> silent.
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&bob_joined), false)
+                .cues
+                .is_empty()
+        );
+
+        // Alice moves to CH_B (leaves CH_A) -> plays ChannelLeave once.
+        let alice_moved = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, BOB), (CH_B, ALICE)],
+        );
+        assert_eq!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&alice_moved), false)
+                .cues,
+            vec![SoundCue::ChannelLeave]
+        );
+
+        // Alice leaving unrelated CH_B -> silent.
+        let alice_left_other = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, BOB)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&alice_left_other), false)
+                .cues
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn peer_activity_in_other_channels_or_while_disconnected_stays_silent() {
+        let mut tracker = VoiceCueTracker::default();
+        let snap1 = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[(CH_A, ALICE)]);
+        let snap2 = voice_snapshot(
+            None,
+            VoiceConnectionStage::Disconnected,
+            &[(CH_A, ALICE), (CH_A, BOB)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&snap1), false)
+                .cues
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&snap2), false)
+                .cues
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn background_server_snapshots_preserve_and_emit_active_voice_peer_cues() {
+        let mut tracker = VoiceCueTracker::default();
+        let srv_a_connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&srv_a_connected), false)
+                .cues
+                .is_empty()
+        );
+
+        // Browsing SRV_B receives non-voice snapshots for SRV_B; must not clear SRV_A voice tracking.
+        let srv_b_idle = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[]);
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_B, Some(&srv_b_idle), false)
+                .cues
+                .is_empty()
+        );
+
+        // Alice joins SRV_A CH_A while user is browsing SRV_B -> still plays ChannelJoin.
+        let srv_a_peer_joined = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        assert_eq!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&srv_a_peer_joined), false)
+                .cues,
+            vec![SoundCue::ChannelJoin]
+        );
+    }
+
     #[test]
     fn involuntary_exit_after_connected_plays_leave_cue_once() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(
+        let mut tracker = VoiceCueTracker::default();
+        let validating = voice_snapshot(
             Some(CH_A),
             VoiceConnectionStage::ValidatingPath,
-            false
-        ));
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
-        // Even if transport transiently degrades before authority clears, leaving still chimes once.
-        assert!(!tracker.on_snapshot_updated(
+            &[(CH_A, SELF_ID)],
+        );
+        let connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        let degraded = voice_snapshot(
             Some(CH_A),
             VoiceConnectionStage::ValidatingPath,
-            false
-        ));
-        assert!(tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
-        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        let exited = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[(CH_A, ALICE)]);
+
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&validating), false)
+                .cues
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&degraded), false)
+                .cues
+                .is_empty()
+        );
+        let outcome = tracker.on_snapshot_updated(SRV_A, Some(&exited), false);
+        assert!(outcome.local_session_exited);
+        assert_eq!(outcome.cues, vec![SoundCue::ChannelLeave]);
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&exited), false)
+                .cues
+                .is_empty()
+        );
     }
 
     #[test]
     fn failed_pre_connect_join_never_plays_leave_cue() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(
+        let mut tracker = VoiceCueTracker::default();
+        let validating = voice_snapshot(
             Some(CH_A),
             VoiceConnectionStage::ValidatingPath,
-            false
-        ));
-        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+            &[(CH_A, SELF_ID)],
+        );
+        let exited = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[]);
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&validating), false)
+                .cues
+                .is_empty()
+        );
+        let outcome = tracker.on_snapshot_updated(SRV_A, Some(&exited), false);
+        assert!(!outcome.local_session_exited);
+        assert!(outcome.cues.is_empty());
     }
 
     #[test]
     fn manual_leave_plays_once_when_snapshot_arrives_before_rpc_completion() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        let mut tracker = VoiceCueTracker::default();
+        let connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        let exited = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[(CH_A, ALICE)]);
+
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
         // SnapshotUpdated clears voice while PendingOp::VoiceLeave is still in flight.
-        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, true));
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&exited), true)
+                .cues
+                .is_empty()
+        );
         // RPC on_ok then fires once and does not arm a stale suppression.
-        assert!(tracker.on_manual_leave_ok(Some(CH_A), None));
-        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+        assert!(tracker.on_manual_leave_ok(SRV_A, Some(CH_A), None));
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&exited), false)
+                .cues
+                .is_empty()
+        );
     }
 
     #[test]
     fn manual_leave_plays_once_when_rpc_completes_before_snapshot_update() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
+        let mut tracker = VoiceCueTracker::default();
+        let connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        let exited = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[(CH_A, ALICE)]);
+
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
         // RPC on_ok fires while snapshot still shows CH_A locally.
-        assert!(tracker.on_manual_leave_ok(Some(CH_A), Some(CH_A)));
+        assert!(tracker.on_manual_leave_ok(SRV_A, Some(CH_A), Some(CH_A)));
         // Even an interleaved buffered Connected snapshot before None must not double-chime.
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
-        assert!(!tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&exited), false)
+                .cues
+                .is_empty()
+        );
     }
 
     #[test]
     fn rejoin_after_manual_leave_clears_suppression_and_chimes_on_later_drop() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
-        assert!(tracker.on_manual_leave_ok(Some(CH_A), Some(CH_A)));
+        let mut tracker = VoiceCueTracker::default();
+        let connected = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID)],
+        );
+        let exited = voice_snapshot(None, VoiceConnectionStage::Disconnected, &[]);
+
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
+        assert!(tracker.on_manual_leave_ok(SRV_A, Some(CH_A), Some(CH_A)));
         tracker.clear_suppression();
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
-        assert!(tracker.on_snapshot_updated(None, VoiceConnectionStage::Disconnected, false));
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&connected), false)
+                .cues
+                .is_empty()
+        );
+        assert_eq!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&exited), false)
+                .cues,
+            vec![SoundCue::ChannelLeave]
+        );
     }
 
     #[test]
-    fn channel_switch_does_not_play_leave_cue() {
-        let mut tracker = VoiceExitCueTracker::default();
-        assert!(!tracker.on_snapshot_updated(Some(CH_A), VoiceConnectionStage::Connected, false));
-        assert!(!tracker.on_snapshot_updated(Some(CH_B), VoiceConnectionStage::Connected, false));
+    fn channel_switch_rebaselines_peers_without_leave_or_join_spam() {
+        let mut tracker = VoiceCueTracker::default();
+        let ch_a = voice_snapshot(
+            Some(CH_A),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, SELF_ID), (CH_A, ALICE)],
+        );
+        let ch_b = voice_snapshot(
+            Some(CH_B),
+            VoiceConnectionStage::Connected,
+            &[(CH_A, ALICE), (CH_B, SELF_ID), (CH_B, BOB)],
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&ch_a), false)
+                .cues
+                .is_empty()
+        );
+        assert!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&ch_b), false)
+                .cues
+                .is_empty()
+        );
+        // Subsequent join in CH_B now chimes normally.
+        let ch_b_alice_joined = voice_snapshot(
+            Some(CH_B),
+            VoiceConnectionStage::Connected,
+            &[(CH_B, SELF_ID), (CH_B, BOB), (CH_B, ALICE)],
+        );
+        assert_eq!(
+            tracker
+                .on_snapshot_updated(SRV_A, Some(&ch_b_alice_joined), false)
+                .cues,
+            vec![SoundCue::ChannelJoin]
+        );
     }
 }

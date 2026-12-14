@@ -1560,6 +1560,7 @@ impl AppStore {
     pub fn reset_debug_fixtures(&mut self, cx: &mut Context<Self>) {
         self.preview_workspace_skeleton = false;
         self.preview_voice_validating = false;
+        self.voice_cues.reset();
         self.reset_async_state();
         if let Some(debug) = self.runtime.debug() {
             debug.reset_all();
