@@ -245,7 +245,7 @@ struct AdapterState {
     max_payload_bytes: usize,
     session_attached: bool,
     session_gen: u64,
-    applied_peer_ids: BTreeSet<SnowflakeId>,
+    applied_peer_mixes: BTreeMap<SnowflakeId, LocalUserAudio>,
     inbound_task: Option<JoinHandle<()>>,
     tracked_remote_sources: Arc<StdMutex<BTreeSet<SourceKey>>>,
 }
@@ -293,7 +293,7 @@ impl AudioKitEngine {
                 max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
                 session_attached: false,
                 session_gen: 0,
-                applied_peer_ids: BTreeSet::new(),
+                applied_peer_mixes: BTreeMap::new(),
                 inbound_task: None,
                 tracked_remote_sources: Arc::new(StdMutex::new(BTreeSet::new())),
             }),
@@ -397,9 +397,9 @@ impl AudioEngine for AudioKitEngine {
         {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if audio == LocalUserAudio::default() {
-                st.applied_peer_ids.remove(&user_id);
+                st.applied_peer_mixes.remove(&user_id);
             } else {
-                st.applied_peer_ids.insert(user_id);
+                st.applied_peer_mixes.insert(user_id, audio);
             }
         }
         self.send_peer_mix(user_id, audio);
@@ -409,27 +409,44 @@ impl AudioEngine for AudioKitEngine {
         let stale_ids: Vec<SnowflakeId> = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let stale: Vec<SnowflakeId> = st
-                .applied_peer_ids
-                .iter()
+                .applied_peer_mixes
+                .keys()
                 .copied()
-                .filter(|uid| !mixes.contains_key(uid))
+                .filter(|uid| {
+                    mixes
+                        .get(uid)
+                        .is_none_or(|audio| *audio == LocalUserAudio::default())
+                })
                 .collect();
-            st.applied_peer_ids = mixes.keys().copied().collect();
+            st.applied_peer_mixes = mixes
+                .iter()
+                .filter(|(_, audio)| **audio != LocalUserAudio::default())
+                .map(|(&uid, &audio)| (uid, audio))
+                .collect();
             stale
         };
         for stale_uid in stale_ids {
             self.send_peer_mix(stale_uid, LocalUserAudio::default());
         }
         for (&user_id, &audio) in mixes {
-            self.send_peer_mix(user_id, audio);
+            if audio != LocalUserAudio::default() {
+                self.send_peer_mix(user_id, audio);
+            }
         }
     }
 
     fn remove_peer(&self, user_id: SnowflakeId) {
+        let saved_mix = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.applied_peer_mixes.get(&user_id).copied()
+        };
         for stream_type in [StreamTypeId::MIC, StreamTypeId::DESKTOP_AUDIO] {
             if let Some(key) = source_key_for(user_id, stream_type) {
                 self.send_cmd(EngineCommand::RemoveRemoteSource(key));
             }
+        }
+        if let Some(audio) = saved_mix {
+            self.send_peer_mix(user_id, audio);
         }
     }
 
@@ -443,7 +460,9 @@ impl AudioEngine for AudioKitEngine {
 
         match session {
             Some(sess) => {
-                // Flush stale remote tracks when switching channels while keeping hardware open.
+                // Flush stale remote tracks when switching channels while keeping hardware open,
+                // then immediately re-apply active local peer mix overrides before inbound media
+                // resumes so muted or attenuated peers can never briefly unmute.
                 let stale_keys: Vec<SourceKey> = {
                     let mut tracked = st
                         .tracked_remote_sources
@@ -452,8 +471,13 @@ impl AudioEngine for AudioKitEngine {
                     std::mem::take(&mut *tracked).into_iter().collect()
                 };
                 if st.session_attached {
-                    for key in stale_keys {
-                        self.send_cmd(EngineCommand::RemoveRemoteSource(key));
+                    for key in &stale_keys {
+                        self.send_cmd(EngineCommand::RemoveRemoteSource(*key));
+                    }
+                    if !stale_keys.is_empty() {
+                        for (&user_id, &audio) in &st.applied_peer_mixes {
+                            self.send_peer_mix(user_id, audio);
+                        }
                     }
                 }
 
@@ -504,6 +528,7 @@ impl AudioEngine for AudioKitEngine {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clear();
+                st.applied_peer_mixes.clear();
                 self.shared.clear_local_speaking();
                 if st.overloaded {
                     st.overloaded = false;

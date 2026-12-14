@@ -12,7 +12,7 @@ use client_core::model::{
 };
 use client_core::runtime::{LocalAudioCommand, RuntimeEvent};
 use client_platform::PlatformBundle;
-use client_runtime::{AudioKitEngine, SdkRuntime, SdkRuntimeConfig};
+use client_runtime::{AudioEngine, AudioKitEngine, SdkRuntime, SdkRuntimeConfig};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -443,6 +443,35 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
     assert!(
         muted_peak < 1e-3,
         "muted peer audio should be silent, peak={muted_peak}"
+    );
+
+    // Peer leaves (`remove_peer`) and later rejoins sending fresh packets: local mute must persist.
+    engine.remove_peer(SnowflakeId::new(2002));
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    for _ in 0..5 {
+        let len = enc40
+            .encode_into(&remote_tone_40, &mut opus_buf)
+            .expect("enc40");
+        udp_peer
+            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .await
+            .expect("send rejoined muted s2c");
+        seq = seq.wrapping_add(1);
+    }
+    let mut rejoin_muted_peak = 0.0_f32;
+    for _ in 0..15 {
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let f = spk_out.next_frame(None);
+            rejoin_muted_peak = rejoin_muted_peak
+                .max(f.samples[0].abs())
+                .max(f.samples[1].abs());
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+    assert!(
+        rejoin_muted_peak < 1e-3,
+        "muted peer audio must remain silent after peer leave/rejoin, peak={rejoin_muted_peak}"
     );
 
     // Graceful leave returns AudioKit to Standby and clears local speaking.
