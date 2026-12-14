@@ -41,4 +41,5 @@ app:
     rate_limited: "请求过于频繁，请稍候片刻再试"
     not_connected: "当前未连接到服务器，请等待重连后再试"
     network: "无法连接到服务器"
+    audio: "音频设备异常"
     internal: "发生意外的客户端或服务器错误"

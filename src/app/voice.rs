@@ -1,11 +1,10 @@
 //! Voice channel lifecycle, local audio controls, and dynamic device hot-plug state on [`AppStore`].
 
 use crate::app::{AppStore, PendingOp};
-use crate::audio::SoundCue;
 use client_core::model::{
     AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAudioSettings,
     LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot,
-    SnowflakeId, desktop_executable_matches, normalize_quick_source_executable,
+    SnowflakeId, SoundCue, desktop_executable_matches, normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -141,7 +140,7 @@ impl AppStore {
         cx.notify();
     }
 
-    // Plays a local UI sound cue scaled by the current output volume setting.
+    // Dispatches a local UI sound cue through the runtime's unified audio output stream.
     pub(super) fn play_cue(&self, cue: SoundCue) {
         if !self.ui_sounds_enabled {
             return;
@@ -150,7 +149,11 @@ impl AppStore {
         if self.local_audio.is_deafened() && cue != SoundCue::SpeakerDeafen {
             return;
         }
-        self.sound.play(cue, self.local_audio.output_volume);
+        if self.local_audio.output_volume <= 0.1 {
+            return;
+        }
+        self.runtime
+            .send_audio_command(LocalAudioCommand::PlaySoundCue(cue));
     }
 
     // Pushes current local voice status, active server name, and localized labels to the tray host.

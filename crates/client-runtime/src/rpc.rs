@@ -326,11 +326,14 @@ impl ClientRuntime for SdkRuntime {
                 }
             }
             LocalAudioCommand::UpdateUserAudio {
-                server_id: _,
+                server_id,
                 user_id,
                 audio,
             } => {
-                self.shared.audio.update_peer_mix(user_id, audio);
+                let owner = self.shared.voice_owner_server_id();
+                if owner.is_none() || owner.as_deref() == Some(server_id.as_str()) {
+                    self.shared.audio.update_peer_mix(user_id, audio);
+                }
             }
             LocalAudioCommand::StartDesktopAudio { source_id } => {
                 self.shared.audio.start_desktop_capture(source_id);
@@ -340,6 +343,9 @@ impl ClientRuntime for SdkRuntime {
             }
             LocalAudioCommand::SetPushToTalkActive(active) => {
                 self.shared.audio.set_ptt_active(active);
+            }
+            LocalAudioCommand::PlaySoundCue(cue) => {
+                self.shared.audio.play_cue(cue);
             }
         }
     }

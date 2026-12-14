@@ -18,7 +18,6 @@ pub use pending::{AdminResourceCache, PendingOp};
 pub use telemetry::VoiceTelemetryStore;
 
 use crate::app::avatar::AvatarStore;
-use crate::audio::{SoundCue, SoundEngine};
 use crate::i18n::AppLocale;
 use crate::platform::{DesktopWindowHost, TraySupport};
 use client_core::model::*;
@@ -165,7 +164,6 @@ pub struct AppStore {
     pub(super) output_devices: Vec<AudioDeviceEntry>,
     pub(super) desktop_audio_sources: Vec<DesktopAudioSourceEntry>,
     pub(super) running_audio_windows: Vec<DesktopAudioSourceEntry>,
-    pub(super) sound: SoundEngine,
     pub(super) user_audio: BTreeMap<String, BTreeMap<SnowflakeId, LocalUserAudio>>,
     pub(in crate::app) avatars: AvatarStore,
     pub(super) server_activity_privacy: BTreeMap<String, ActivityPrivacy>,
@@ -296,7 +294,6 @@ impl AppStore {
             output_devices,
             desktop_audio_sources,
             running_audio_windows,
-            sound: SoundEngine::new(),
             user_audio: settings.user_audio,
             avatars: AvatarStore::default(),
             server_activity_privacy: BTreeMap::new(),
@@ -523,6 +520,23 @@ impl AppStore {
             RuntimeEvent::RunningAudioWindowsChanged(windows) => {
                 self.set_running_audio_windows(windows, cx)
             }
+            RuntimeEvent::DesktopAudioStopped { reason } => {
+                let was_sharing = self.local_audio.local_desktop_audio_sharing
+                    || self.local_audio.desktop_source.is_some();
+                self.local_audio.local_desktop_audio_sharing = false;
+                self.local_audio.desktop_source = None;
+                let mut pushed_error = false;
+                if let Some(detail) = reason
+                    && self.pending_background_errors.len() < 8
+                {
+                    self.pending_background_errors
+                        .push_back(AppError::Audio(detail));
+                    pushed_error = true;
+                }
+                if was_sharing || pushed_error {
+                    cx.notify();
+                }
+            }
             RuntimeEvent::ChannelVisibilityRevoked {
                 server_id,
                 channel_id,
@@ -541,7 +555,7 @@ impl AppStore {
                 }
             }
             RuntimeEvent::BackgroundError { server_id, error } => {
-                if server_id == self.active_server_id {
+                if server_id.is_empty() || server_id == self.active_server_id {
                     if self.pending_background_errors.len() < 8 {
                         self.pending_background_errors.push_back(error);
                     }
@@ -1103,6 +1117,13 @@ pub fn error_message(err: &AppError) -> SharedString {
                 t!("app.error.network").into()
             } else {
                 format!("{}: {detail}", t!("app.error.network")).into()
+            }
+        }
+        AppError::Audio(detail) => {
+            if detail.trim().is_empty() {
+                t!("app.error.audio").into()
+            } else {
+                format!("{}: {detail}", t!("app.error.audio")).into()
             }
         }
         AppError::Internal(detail) => {

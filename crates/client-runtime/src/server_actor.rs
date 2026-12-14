@@ -35,7 +35,7 @@ pub struct RuntimeShared {
     pub tokio: TokioHandle,
     /// Platform capability bundle (storage, secrets, tray, hotkeys, capture, activity, power).
     pub platform: PlatformBundle,
-    /// Abstract local audio engine (stubbed until AudioKit lands).
+    /// Abstract local audio engine (`AudioKitEngine` in production, `StubAudioEngine` in tests).
     pub audio: Arc<dyn AudioEngine>,
     /// Stable client device identifier persisted in `servers.json`.
     pub device_id: String,
@@ -71,6 +71,8 @@ pub struct RuntimeShared {
     pub voice_owner_server_id: StdMutex<Option<String>>,
     /// Latest client-local `(self_muted, self_deafened)` flags synchronized from `LocalAudioSettings`.
     pub audio_self_state: StdMutex<(bool, bool)>,
+    /// Whether the local microphone capture gate is currently actively transmitting speech.
+    pub local_speaking: AtomicBool,
     /// Guard ensuring [`Self::shutdown_async`] executes at most once.
     pub shutdown_started: AtomicBool,
 }
@@ -372,7 +374,7 @@ impl RuntimeShared {
         if !self.is_active_server(&slot.id) {
             return;
         }
-        let telemetry = build_voice_telemetry(slot);
+        let telemetry = build_voice_telemetry(self, slot);
         self.telemetry_tx.send_replace(telemetry);
     }
 
@@ -421,12 +423,21 @@ impl RuntimeShared {
             .clone()
     }
 
-    /// Claims ownership of [`Self::audio`] for `server_id` and attaches `session`.
+    /// Claims ownership of [`Self::audio`] for `server_id`, loads its persisted per-user playback
+    /// mix overrides, and attaches `session`.
     pub fn attach_voice_session_for(&self, server_id: &str, session: sdk::VoiceSession) {
         *self
             .voice_owner_server_id
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(server_id.to_owned());
+        let mixes = self
+            .settings
+            .snapshot()
+            .user_audio
+            .get(server_id)
+            .cloned()
+            .unwrap_or_default();
+        self.audio.replace_peer_mixes(&mixes);
         self.audio.attach_voice_session(Some(session));
     }
 
@@ -453,7 +464,9 @@ impl RuntimeShared {
             }
         };
         if was_owner {
+            self.local_speaking.store(false, Ordering::Release);
             self.audio.set_server_mute_state(false, false);
+            self.audio.set_server_overloaded(false);
             self.audio.attach_voice_session(None);
         }
     }
@@ -578,9 +591,15 @@ impl RuntimeShared {
     /// if changed, and emits `SnapshotUpdated` (plus `ServersChanged` if server name changed).
     pub fn refresh_slot_snapshot(&self, slot: &ServerSlot, detect_revoked: bool) {
         let mut revoked_channels = Vec::new();
+        let mut departed_voice_peers = Vec::new();
         let mut name_changed = false;
         let projected_opt = {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_voice_peers = st
+                .snapshot
+                .as_deref()
+                .map(local_channel_remote_peers)
+                .unwrap_or_default();
             let sdk_snap = st.client.snapshot();
             let projected = sdk_snap.map(|client_state| {
                 let voice_session = st.client.voice_session();
@@ -600,6 +619,12 @@ impl RuntimeShared {
             });
 
             if let Some(snap) = &projected {
+                let next_voice_peers = local_channel_remote_peers(snap);
+                for peer_id in prev_voice_peers {
+                    if !next_voice_peers.contains(&peer_id) {
+                        departed_voice_peers.push(peer_id);
+                    }
+                }
                 let next_channel_ids: BTreeSet<SnowflakeId> =
                     snap.channels.iter().map(|c| c.id).collect();
                 if detect_revoked && st.snapshot.is_some() {
@@ -617,6 +642,7 @@ impl RuntimeShared {
                     name_changed = true;
                 }
             } else {
+                departed_voice_peers.extend(prev_voice_peers);
                 st.known_channel_ids.clear();
             }
 
@@ -625,6 +651,9 @@ impl RuntimeShared {
         };
 
         if self.voice_owner_server_id().as_deref() == Some(slot.id.as_str()) {
+            for peer_id in departed_voice_peers {
+                self.audio.remove_peer(peer_id);
+            }
             let (voice_muted, desktop_muted) = projected_opt
                 .as_ref()
                 .map(|snap| {
@@ -1086,13 +1115,33 @@ fn is_current_gen(slot: &ServerSlot, expected_gen: u64) -> bool {
         == expected_gen
 }
 
-fn build_voice_telemetry(slot: &ServerSlot) -> VoiceTelemetry {
-    let (client, stats) = {
+// Collects remote participant IDs currently sharing the local user's active voice channel.
+fn local_channel_remote_peers(snap: &ServerSnapshot) -> BTreeSet<SnowflakeId> {
+    let Some(channel_id) = snap.local_voice_channel_id() else {
+        return BTreeSet::new();
+    };
+    let self_id = snap.self_state.id;
+    snap.voice_memberships
+        .iter()
+        .filter(|m| m.channel_id == channel_id && m.user_id != self_id)
+        .map(|m| m.user_id)
+        .collect()
+}
+
+fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTelemetry {
+    let (client, stats, self_voice_id) = {
         let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        (st.client.clone(), st.last_voice_stats.clone())
+        let self_id = st
+            .snapshot
+            .as_ref()
+            .filter(|snap| {
+                snap.local_voice_channel_id().is_some() && !snap.is_self_server_muted_voice()
+            })
+            .map(|snap| snap.self_state.id);
+        (st.client.clone(), st.last_voice_stats.clone(), self_id)
     };
     let active = client.active_voice_streams();
-    let speaking_users = active
+    let mut speaking_users: BTreeSet<SnowflakeId> = active
         .speakers(sdk::StreamTypeId::MIC)
         .map(|set| {
             set.iter()
@@ -1101,6 +1150,12 @@ fn build_voice_telemetry(slot: &ServerSlot) -> VoiceTelemetry {
                 .collect()
         })
         .unwrap_or_default();
+    if shared.voice_owner_server_id().as_deref() == Some(slot.id.as_str())
+        && shared.local_speaking.load(Ordering::Acquire)
+        && let Some(self_id) = self_voice_id
+    {
+        speaking_users.insert(self_id);
+    }
     let desktop_audio_users = active
         .speakers(sdk::StreamTypeId::DESKTOP_AUDIO)
         .map(|set| {
@@ -1265,6 +1320,13 @@ fn handle_client_event(
             }
         },
         sdk::ClientEvent::VoiceStats(stats) => {
+            if shared.voice_owner_server_id().as_deref() == Some(slot.id.as_str()) {
+                let overloaded = matches!(
+                    stats.congestion_level,
+                    Some(sdk::CongestionLevel::Overloaded)
+                );
+                shared.audio.set_server_overloaded(overloaded);
+            }
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.observe_server_time(stats.server_time);

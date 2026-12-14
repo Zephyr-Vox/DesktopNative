@@ -8,7 +8,6 @@ compile_error!(
 );
 
 pub mod app;
-pub mod audio;
 pub mod fonts;
 pub mod i18n;
 pub mod platform;
@@ -163,6 +162,9 @@ mod tests {
                     !source.contains("client_mock")
                         && !source.contains("client_runtime")
                         && !source.contains("zephyrvox_sdk")
+                        && !source.contains("audiokit")
+                        && !source.contains("cpal::")
+                        && !source.contains("hound::")
                         && !source.contains("tokio::"),
                     "UI/App boundary violation in {}: must depend only on `client_core`",
                     file.display()
@@ -187,6 +189,7 @@ mod tests {
                 assert!(
                     !source.contains("gpui_kit")
                         && !source.contains("zephyrvox_sdk")
+                        && !source.contains("audiokit")
                         && !source.contains("tokio::"),
                     "headless crate boundary violation in {}",
                     file.display()

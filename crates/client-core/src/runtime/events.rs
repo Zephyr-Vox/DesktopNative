@@ -2,7 +2,7 @@
 
 use crate::model::{
     AppError, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings,
-    LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId, VoiceStats,
+    LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId, SoundCue, VoiceStats,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -83,6 +83,11 @@ pub enum RuntimeEvent {
     OutputDevicesChanged(Vec<AudioDeviceEntry>),
     /// Enumerated running desktop windows eligible for process loopback changed.
     RunningAudioWindowsChanged(Vec<DesktopAudioSourceEntry>),
+    /// Local desktop audio loopback capture stopped (explicitly, on failed start, or on target exit).
+    DesktopAudioStopped {
+        /// Human-readable reason when capture failed to open or terminated unexpectedly.
+        reason: Option<String>,
+    },
     /// Live `visibility.*` update revoked access to a previously visible private channel.
     ChannelVisibilityRevoked {
         /// Local server profile identifier.
@@ -136,4 +141,6 @@ pub enum LocalAudioCommand {
     StopDesktopAudio,
     /// Updates live Push-to-Talk key press state (`true` while held, `false` when released).
     SetPushToTalkActive(bool),
+    /// Plays a discrete UI sound cue through the runtime's unified output audio device.
+    PlaySoundCue(SoundCue),
 }

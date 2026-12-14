@@ -16,7 +16,7 @@ use client_platform::{
     MediaListeningObservation, MediaPlaybackState, PlatformBundle, PlatformError,
     PowerNetworkEvent, PowerNetworkMonitor,
 };
-use client_runtime::{SdkRuntime, SdkRuntimeConfig};
+use client_runtime::{SdkRuntime, SdkRuntimeConfig, StubAudioEngine};
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -45,6 +45,7 @@ fn spawn_test_runtime(
     let http = Arc::new(MockHttpTransport::new());
     let ws = Arc::new(MockWsConnector::new());
     let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::new(StubAudioEngine))
         .with_worker_threads(2)
         .with_http_transport(Arc::clone(&http) as _)
         .with_ws_connector(Arc::clone(&ws) as _);
@@ -643,6 +644,7 @@ async fn multi_server_activity_sync_privacy_invisible_and_sleep_clear() {
     let http = Arc::new(MockHttpTransport::new());
     let ws = Arc::new(MockWsConnector::new());
     let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::new(StubAudioEngine))
         .with_worker_threads(2)
         .with_http_transport(Arc::clone(&http) as _)
         .with_ws_connector(Arc::clone(&ws) as _);
@@ -1638,6 +1640,7 @@ async fn p0_update_server_card_preserves_slot_on_probe_failure_and_clears_tokens
     let http = Arc::new(MockHttpTransport::new());
     let ws = Arc::new(MockWsConnector::new());
     let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::new(StubAudioEngine))
         .with_worker_threads(2)
         .with_http_transport(Arc::clone(&http) as _)
         .with_ws_connector(Arc::clone(&ws) as _);
@@ -1747,6 +1750,7 @@ async fn p0_cold_start_offline_and_terminal_close_do_not_hang_in_reconnecting() 
     http.enqueue(Err(sdk::HttpError::Transport("network unreachable".into())));
 
     let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::new(StubAudioEngine))
         .with_worker_threads(2)
         .with_http_transport(Arc::clone(&http) as _)
         .with_ws_connector(Arc::clone(&ws) as _);

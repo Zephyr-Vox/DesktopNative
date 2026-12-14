@@ -41,4 +41,5 @@ app:
     rate_limited: "Too many requests were sent in a short time. Wait a moment and try again."
     not_connected: "Not connected to the server right now. Wait for reconnection and try again."
     network: "Unable to reach the server"
+    audio: "Audio device error"
     internal: "An unexpected client or server error occurred"

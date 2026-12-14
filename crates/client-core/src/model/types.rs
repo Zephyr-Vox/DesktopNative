@@ -834,6 +834,47 @@ pub struct ServerSnapshot {
     pub desktop_audio_users: BTreeSet<SnowflakeId>,
 }
 
+/// Discrete local UI feedback sound effects routed through the runtime audio engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SoundCue {
+    /// Microphone enabled / unmuted.
+    MicUnmute,
+    /// Microphone disabled / muted.
+    MicMute,
+    /// Speaker enabled / undeafened.
+    SpeakerUndeafen,
+    /// Speaker disabled / deafened.
+    SpeakerDeafen,
+    /// Entered or switched into a voice channel.
+    ChannelJoin,
+    /// Left the active voice channel.
+    ChannelLeave,
+}
+
+impl SoundCue {
+    /// Complete ordered list of all discrete UI sound cues.
+    pub const ALL: [Self; 6] = [
+        Self::MicUnmute,
+        Self::MicMute,
+        Self::SpeakerUndeafen,
+        Self::SpeakerDeafen,
+        Self::ChannelJoin,
+        Self::ChannelLeave,
+    ];
+
+    /// Returns the dense zero-based table index corresponding to [`Self::ALL`].
+    pub const fn index(self) -> usize {
+        match self {
+            Self::MicUnmute => 0,
+            Self::MicMute => 1,
+            Self::SpeakerUndeafen => 2,
+            Self::SpeakerDeafen => 3,
+            Self::ChannelJoin => 4,
+            Self::ChannelLeave => 5,
+        }
+    }
+}
+
 /// Client-local input activation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LocalInputMode {
@@ -1602,6 +1643,9 @@ pub enum AppError {
     /// Transport or DNS/TLS connection failure.
     #[error("network error: {0}")]
     Network(String),
+    /// Local audio hardware, loopback capture, or DSP pipeline error.
+    #[error("audio error: {0}")]
+    Audio(String),
     /// Unexpected server or runtime internal error.
     #[error("internal error: {0}")]
     Internal(String),

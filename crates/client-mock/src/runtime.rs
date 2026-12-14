@@ -375,8 +375,7 @@ impl ClientRuntime for MockRuntime {
     }
 
     fn send_audio_command(&self, _command: LocalAudioCommand) {
-        // Stage-1 mock runtime has no physical audio pipeline; AudioKit runtime will apply
-        // device routing, DSP toggles, and per-user playback gains here.
+        // Headless mock runtime intentionally ignores hardware audio commands and sound cues.
     }
 
     fn save_settings(&self, mut settings: ClientSettings) {

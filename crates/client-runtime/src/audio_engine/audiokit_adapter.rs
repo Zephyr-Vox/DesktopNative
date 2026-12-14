@@ -1,0 +1,633 @@
+//! Production [`AudioEngine`] adapter backed by `audiokit-engine`.
+
+use crate::audio_engine::cues::{DecodedCueBank, decode_embedded_cues};
+use crate::audio_engine::mapping::{
+    DEFAULT_MAX_PAYLOAD_BYTES, inspect_opus_packet_duration, map_device_id, map_settings,
+    parse_desktop_capture_target, percent_to_gain, source_key_for, stream_kind_for,
+    stream_type_for,
+};
+use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
+use audiokit::{PacketDuration, SourceKey, StreamEpoch};
+use audiokit_engine::{
+    AudioEngine as KitEngine, AudioHost, EngineCommand, EngineError, EngineEvent, EngineEventSink,
+    EngineTelemetry, InboundPacket, NativeAudioHost, OutboundPacket,
+};
+use bytes::Bytes;
+use client_core::model::{LocalAudioSettings, LocalUserAudio, SnowflakeId, SoundCue};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use tokio::runtime::Handle as TokioHandle;
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use zephyrvox_sdk::{OutboundMedia, StreamTypeId, VoiceSession};
+
+// Shared nonblocking state accessed from AudioKit's worker thread callbacks.
+struct BridgeShared {
+    active_session: RwLock<Option<VoiceSession>>,
+    callback: RwLock<Option<Arc<dyn AudioRuntimeCallback>>>,
+    last_local_speaking: AtomicBool,
+}
+
+impl BridgeShared {
+    fn new() -> Self {
+        Self {
+            active_session: RwLock::new(None),
+            callback: RwLock::new(None),
+            last_local_speaking: AtomicBool::new(false),
+        }
+    }
+
+    fn clear_local_speaking(&self) {
+        if self.last_local_speaking.swap(false, Ordering::AcqRel)
+            && let Some(cb) = self
+                .callback
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            cb.on_local_speaking_changed(false);
+        }
+    }
+}
+
+// Push-mode `EngineEventSink` forwarding encoded packets and lifecycle events off AudioKit's worker.
+struct AudioKitSink {
+    shared: Arc<BridgeShared>,
+}
+
+impl EngineEventSink for AudioKitSink {
+    fn on_outbound_packet(&self, packet: OutboundPacket) {
+        let Some(stream_type) = stream_type_for(packet.kind) else {
+            return;
+        };
+        let session = self
+            .shared
+            .active_session
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(session) = session else {
+            return;
+        };
+        if !session.is_current() {
+            return;
+        }
+        let frame = OutboundMedia {
+            stream_type,
+            media_seq: packet.sequence,
+            payload: Bytes::from(packet.payload),
+        };
+        if let Err(err) = session.try_send_media(frame) {
+            tracing::trace!(
+                target: "client_runtime::audio",
+                %err,
+                stream = stream_type.get(),
+                "dropped outbound voice packet"
+            );
+        }
+    }
+
+    fn on_telemetry(&self, telemetry: EngineTelemetry) {
+        let speaking = telemetry.local_speaking && !telemetry.server_voice_muted;
+        let prev = self
+            .shared
+            .last_local_speaking
+            .swap(speaking, Ordering::AcqRel);
+        if prev != speaking
+            && let Some(cb) = self
+                .shared
+                .callback
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            cb.on_local_speaking_changed(speaking);
+        }
+    }
+
+    fn on_event(&self, event: EngineEvent) {
+        let cb = self
+            .shared
+            .callback
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match event {
+            EngineEvent::LifecycleChanged(state) => {
+                tracing::debug!(
+                    target: "client_runtime::audio",
+                    ?state,
+                    "AudioKit engine lifecycle transitioned"
+                );
+            }
+            EngineEvent::CaptureDegraded { reason } => {
+                tracing::warn!(
+                    target: "client_runtime::audio",
+                    %reason,
+                    "microphone unavailable; voice session running in listen-only mode"
+                );
+                if let Some(cb) = cb {
+                    cb.on_audio_warning(reason);
+                }
+            }
+            EngineEvent::DeviceLost { direction, reason } => {
+                tracing::warn!(
+                    target: "client_runtime::audio",
+                    ?direction,
+                    %reason,
+                    "active audio hardware stream lost"
+                );
+                if let Some(cb) = cb {
+                    cb.on_audio_warning(reason);
+                }
+            }
+            EngineEvent::DesktopCaptureEnded { reason } => {
+                if let Some(ref detail) = reason {
+                    tracing::warn!(
+                        target: "client_runtime::audio",
+                        reason = %detail,
+                        "desktop audio capture ended unexpectedly"
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "client_runtime::audio",
+                        "desktop audio capture stopped"
+                    );
+                }
+                if let Some(cb) = cb {
+                    cb.on_desktop_capture_ended(reason);
+                }
+            }
+            EngineEvent::Error(detail) => {
+                tracing::warn!(
+                    target: "client_runtime::audio",
+                    %detail,
+                    "AudioKit recoverable pipeline error"
+                );
+            }
+        }
+    }
+}
+
+// Mutable control-plane state protected by a short mutex (never held across `.await`).
+struct AdapterState {
+    tokio: Option<TokioHandle>,
+    local_settings: LocalAudioSettings,
+    ptt_active: bool,
+    overloaded: bool,
+    max_payload_bytes: usize,
+    session_attached: bool,
+    session_gen: u64,
+    applied_peer_ids: BTreeSet<SnowflakeId>,
+    inbound_task: Option<JoinHandle<()>>,
+    tracked_remote_sources: Arc<StdMutex<BTreeSet<SourceKey>>>,
+}
+
+/// Live [`AudioEngine`] implementation powered by `audiokit-engine`.
+///
+/// Boots in zero-CPU [`audiokit_engine::EngineLifecycleState::Standby`] without opening any
+/// hardware microphone or speaker until a voice session attaches or a UI sound cue plays.
+pub struct AudioKitEngine {
+    engine: Arc<StdMutex<Option<KitEngine>>>,
+    shared: Arc<BridgeShared>,
+    cues: DecodedCueBank,
+    state: StdMutex<AdapterState>,
+}
+
+impl AudioKitEngine {
+    /// Creates a production standby [`AudioKitEngine`] backed by [`NativeAudioHost`].
+    pub fn new_native(initial_settings: LocalAudioSettings) -> Result<Self, EngineError> {
+        Self::new_with_host(Arc::new(NativeAudioHost), initial_settings)
+    }
+
+    /// Creates a standby [`AudioKitEngine`] backed by an explicit [`AudioHost`] (such as
+    /// [`audiokit_engine::VirtualAudioHost`] for automated tests).
+    pub fn new_with_host(
+        host: Arc<dyn AudioHost>,
+        initial_settings: LocalAudioSettings,
+    ) -> Result<Self, EngineError> {
+        let shared = Arc::new(BridgeShared::new());
+        let sink: Arc<dyn EngineEventSink> = Arc::new(AudioKitSink {
+            shared: Arc::clone(&shared),
+        });
+        let kit_settings = map_settings(&initial_settings, false, false, DEFAULT_MAX_PAYLOAD_BYTES);
+        let engine = KitEngine::start_standby_with_host(host, kit_settings, Some(sink))?;
+        let cues = decode_embedded_cues();
+
+        Ok(Self {
+            engine: Arc::new(StdMutex::new(Some(engine))),
+            shared,
+            cues,
+            state: StdMutex::new(AdapterState {
+                tokio: None,
+                local_settings: initial_settings,
+                ptt_active: false,
+                overloaded: false,
+                max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
+                session_attached: false,
+                session_gen: 0,
+                applied_peer_ids: BTreeSet::new(),
+                inbound_task: None,
+                tracked_remote_sources: Arc::new(StdMutex::new(BTreeSet::new())),
+            }),
+        })
+    }
+
+    /// Returns a snapshot of the underlying `audiokit-engine` telemetry, if still running.
+    pub fn engine_telemetry(&self) -> Option<EngineTelemetry> {
+        self.engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(KitEngine::telemetry)
+    }
+
+    // Dispatches a single nonblocking control command to the live `audiokit-engine` worker.
+    fn send_cmd(&self, cmd: EngineCommand) {
+        if let Some(engine) = self
+            .engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            && !engine.send_command(cmd)
+        {
+            tracing::debug!(
+                target: "client_runtime::audio",
+                "AudioKit command queue full or worker stopped"
+            );
+        }
+    }
+
+    // Recomputes and forwards `EngineAudioSettings` from the current `AdapterState`.
+    fn push_settings(&self, st: &AdapterState) {
+        let mapped = map_settings(
+            &st.local_settings,
+            st.ptt_active,
+            st.overloaded,
+            st.max_payload_bytes,
+        );
+        self.send_cmd(EngineCommand::UpdateSettings(mapped));
+    }
+
+    // Applies per-stream local playback gain and mute overrides for one participant.
+    fn send_peer_mix(&self, user_id: SnowflakeId, audio: LocalUserAudio) {
+        if let Some(mic_key) = source_key_for(user_id, StreamTypeId::MIC) {
+            self.send_cmd(EngineCommand::SetRemoteSourceGain {
+                key: mic_key,
+                gain: percent_to_gain(audio.mic_volume),
+                locally_muted: audio.mic_muted,
+            });
+        }
+        if let Some(desk_key) = source_key_for(user_id, StreamTypeId::DESKTOP_AUDIO) {
+            self.send_cmd(EngineCommand::SetRemoteSourceGain {
+                key: desk_key,
+                gain: percent_to_gain(audio.desktop_volume),
+                locally_muted: audio.desktop_muted,
+            });
+        }
+    }
+}
+
+impl Drop for AudioKitEngine {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl AudioEngine for AudioKitEngine {
+    fn bind_runtime(&self, tokio: TokioHandle, callback: Arc<dyn AudioRuntimeCallback>) {
+        *self
+            .shared
+            .callback
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(callback);
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.tokio = Some(tokio);
+    }
+
+    fn apply_settings(&self, settings: LocalAudioSettings) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.local_settings = settings;
+        self.push_settings(&st);
+    }
+
+    fn update_peer_mix(&self, user_id: SnowflakeId, audio: LocalUserAudio) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if audio == LocalUserAudio::default() {
+                st.applied_peer_ids.remove(&user_id);
+            } else {
+                st.applied_peer_ids.insert(user_id);
+            }
+        }
+        self.send_peer_mix(user_id, audio);
+    }
+
+    fn replace_peer_mixes(&self, mixes: &BTreeMap<SnowflakeId, LocalUserAudio>) {
+        let stale_ids: Vec<SnowflakeId> = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let stale: Vec<SnowflakeId> = st
+                .applied_peer_ids
+                .iter()
+                .copied()
+                .filter(|uid| !mixes.contains_key(uid))
+                .collect();
+            st.applied_peer_ids = mixes.keys().copied().collect();
+            stale
+        };
+        for stale_uid in stale_ids {
+            self.send_peer_mix(stale_uid, LocalUserAudio::default());
+        }
+        for (&user_id, &audio) in mixes {
+            self.send_peer_mix(user_id, audio);
+        }
+    }
+
+    fn remove_peer(&self, user_id: SnowflakeId) {
+        for stream_type in [StreamTypeId::MIC, StreamTypeId::DESKTOP_AUDIO] {
+            if let Some(key) = source_key_for(user_id, stream_type) {
+                self.send_cmd(EngineCommand::RemoveRemoteSource(key));
+            }
+        }
+    }
+
+    fn attach_voice_session(&self, session: Option<VoiceSession>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Stop any previous inbound UDP bridge before mutating session ownership.
+        if let Some(prev_task) = st.inbound_task.take() {
+            prev_task.abort();
+        }
+
+        match session {
+            Some(sess) => {
+                // Flush stale remote tracks when switching channels while keeping hardware open.
+                let stale_keys: Vec<SourceKey> = {
+                    let mut tracked = st
+                        .tracked_remote_sources
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut *tracked).into_iter().collect()
+                };
+                if st.session_attached {
+                    for key in stale_keys {
+                        self.send_cmd(EngineCommand::RemoveRemoteSource(key));
+                    }
+                }
+
+                // Publish the new session for outbound Opus framing and sync payload MTU.
+                *self
+                    .shared
+                    .active_session
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(sess.clone());
+                let next_payload = sess.max_payload().clamp(64, 4000);
+                if st.max_payload_bytes != next_payload {
+                    st.max_payload_bytes = next_payload;
+                    self.push_settings(&st);
+                }
+
+                // Spawn inbound UDP media pump translating ZVX1 frames into AudioKit packets.
+                st.session_gen = st.session_gen.wrapping_add(1).max(1);
+                let base_epoch = st.session_gen.saturating_mul(1 << 16);
+                if let Some(tokio) = st.tokio.as_ref() {
+                    let engine_ref = Arc::clone(&self.engine);
+                    let tracked_ref = Arc::clone(&st.tracked_remote_sources);
+                    let inbound_sess = sess;
+                    st.inbound_task = Some(tokio.spawn(run_inbound_media_bridge(
+                        inbound_sess,
+                        engine_ref,
+                        tracked_ref,
+                        base_epoch,
+                    )));
+                } else {
+                    tracing::warn!(
+                        target: "client_runtime::audio",
+                        "voice session attached before Tokio handle was bound; inbound media inactive"
+                    );
+                }
+
+                if !st.session_attached {
+                    st.session_attached = true;
+                    self.send_cmd(EngineCommand::AttachSession);
+                }
+            }
+            None => {
+                *self
+                    .shared
+                    .active_session
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                st.tracked_remote_sources
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.shared.clear_local_speaking();
+                if st.overloaded {
+                    st.overloaded = false;
+                    self.push_settings(&st);
+                }
+                if st.session_attached {
+                    st.session_attached = false;
+                    self.send_cmd(EngineCommand::DetachSession);
+                }
+            }
+        }
+    }
+
+    fn start_desktop_capture(&self, source_id: String) {
+        let output_device_id = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            map_device_id(&st.local_settings.output_device)
+        };
+        match parse_desktop_capture_target(&source_id, output_device_id) {
+            Ok(target) => self.send_cmd(EngineCommand::StartDesktopCapture(target)),
+            Err(reason) => {
+                tracing::warn!(
+                    target: "client_runtime::audio",
+                    %source_id,
+                    %reason,
+                    "rejected invalid desktop audio capture source"
+                );
+                if let Some(cb) = self
+                    .shared
+                    .callback
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                {
+                    cb.on_desktop_capture_ended(Some(reason));
+                }
+            }
+        }
+    }
+
+    fn stop_desktop_capture(&self) {
+        self.send_cmd(EngineCommand::StopDesktopCapture);
+    }
+
+    fn set_ptt_active(&self, active: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.ptt_active == active {
+            return;
+        }
+        st.ptt_active = active;
+        self.send_cmd(EngineCommand::SetPttActive(active));
+    }
+
+    fn set_server_mute_state(&self, voice_muted: bool, desktop_muted: bool) {
+        self.send_cmd(EngineCommand::SetServerMute {
+            voice_muted,
+            desktop_muted,
+        });
+    }
+
+    fn set_server_overloaded(&self, overloaded: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.overloaded == overloaded {
+            return;
+        }
+        st.overloaded = overloaded;
+        if st.local_settings.auto_overload_downgrade {
+            self.push_settings(&st);
+        }
+    }
+
+    fn play_cue(&self, cue: SoundCue) {
+        if let Some(pcm) = self.cues[cue.index()].as_ref() {
+            // AudioKit multiplies cue gain by `settings.output_gain` inside the render bus.
+            self.send_cmd(EngineCommand::PlayCue {
+                cue: Arc::clone(pcm),
+                gain: 1.0,
+            });
+        }
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(task) = st.inbound_task.take() {
+                task.abort();
+            }
+            st.session_attached = false;
+            st.tracked_remote_sources
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
+        *self
+            .shared
+            .active_session
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.shared.clear_local_speaking();
+
+        let existing = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut engine) = existing {
+            engine.stop();
+        }
+    }
+}
+
+// Per-source observed Opus packet duration and monotonic epoch for dynamic ptime switches.
+struct SourceEpochState {
+    duration: PacketDuration,
+    epoch: u64,
+}
+
+// Streams inbound authenticated UDP voice frames from `session` into `audiokit-engine`.
+async fn run_inbound_media_bridge(
+    session: VoiceSession,
+    engine_slot: Arc<StdMutex<Option<KitEngine>>>,
+    tracked_sources: Arc<StdMutex<BTreeSet<SourceKey>>>,
+    base_epoch: u64,
+) {
+    let mut rx = session.subscribe_media();
+    let mut source_states: HashMap<SourceKey, SourceEpochState> = HashMap::new();
+
+    loop {
+        match rx.recv().await {
+            Ok(media) => {
+                if !session.is_current() {
+                    break;
+                }
+                let Some(kind) = stream_kind_for(media.stream_type) else {
+                    continue;
+                };
+                let Some(source) = source_key_for(
+                    crate::convert::sdk_snowflake_to_core(media.speaker_id),
+                    media.stream_type,
+                ) else {
+                    continue;
+                };
+                let Some(duration) = inspect_opus_packet_duration(&media.payload) else {
+                    tracing::trace!(
+                        target: "client_runtime::audio",
+                        speaker = media.speaker_id.get(),
+                        stream = media.stream_type.get(),
+                        bytes = media.payload.len(),
+                        "skipping inbound voice packet with unrecognized Opus TOC duration"
+                    );
+                    continue;
+                };
+
+                // Bump `StreamEpoch` whenever a remote peer switches Opus ptime mid-session so
+                // AudioKit cleanly re-registers the track decoder without dropping packets.
+                let epoch = match source_states.get_mut(&source) {
+                    Some(entry) => {
+                        if entry.duration != duration {
+                            entry.duration = duration;
+                            entry.epoch = entry.epoch.saturating_add(1);
+                        }
+                        entry.epoch
+                    }
+                    None => {
+                        let initial_epoch = base_epoch.saturating_add(1);
+                        source_states.insert(
+                            source,
+                            SourceEpochState {
+                                duration,
+                                epoch: initial_epoch,
+                            },
+                        );
+                        tracked_sources
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(source);
+                        initial_epoch
+                    }
+                };
+
+                let packet = InboundPacket {
+                    source,
+                    epoch: StreamEpoch(epoch),
+                    kind,
+                    sequence: media.media_seq,
+                    duration,
+                    arrival_ns: 0,
+                    payload: media.payload.to_vec(),
+                };
+                let guard = engine_slot.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(engine) = guard.as_ref() else {
+                    break;
+                };
+                if !engine.push_inbound_packet(packet) {
+                    tracing::trace!(
+                        target: "client_runtime::audio",
+                        speaker = media.speaker_id.get(),
+                        "inbound audio queue full; dropped packet"
+                    );
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                tracing::debug!(
+                    target: "client_runtime::audio",
+                    skipped,
+                    "inbound voice media bridge lagged behind UDP receiver"
+                );
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}

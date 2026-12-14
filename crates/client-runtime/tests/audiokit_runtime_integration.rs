@@ -1,0 +1,572 @@
+//! End-to-end audio integration tests exercising [`SdkRuntime`] wired to [`AudioKitEngine`] over
+//! [`VirtualAudioHost`] and encrypted loopback ZVX1 UDP transport (`zephyrvox-testkit`).
+
+use audiokit::backend::AudioEncoder as _;
+use audiokit::{AudioFormat, ChannelLayout, PacketDuration};
+use audiokit_codec_opus::{OpusConfig, OpusEncoder, OpusProfile};
+use audiokit_engine::{AudioHost, EngineLifecycleState, VirtualAudioHost};
+use audiokit_platform::ports::CaptureFlags;
+use client_core::model::{
+    LocalAudioSettings, LocalInputMode, LocalUserAudio, SYSTEM_LOOPBACK_SOURCE_ID, ServerCard,
+    SnowflakeId, SoundCue,
+};
+use client_core::runtime::{LocalAudioCommand, RuntimeEvent};
+use client_platform::PlatformBundle;
+use client_runtime::{AudioKitEngine, SdkRuntime, SdkRuntimeConfig};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zephyrvox_sdk as sdk;
+use zephyrvox_testkit::{MockHttpTransport, MockUdpVoicePeer, MockWsConnector, fixtures};
+
+fn unique_test_dir(name: &str) -> std::path::PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    std::env::temp_dir().join(format!("zephyrvox-audiokit-rt-it-{name}-{nanos}"))
+}
+
+fn sine_mono(sample_rate: u32, frames: usize, freq_hz: f32, amp: f32) -> Vec<f32> {
+    (0..frames)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            (2.0 * std::f32::consts::PI * freq_hz * t).sin() * amp
+        })
+        .collect()
+}
+
+fn sine_stereo(sample_rate: u32, frames: usize, freq_hz: f32, amp: f32) -> Vec<f32> {
+    let mut out = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let t = i as f32 / sample_rate as f32;
+        let s = (2.0 * std::f32::consts::PI * freq_hz * t).sin() * amp;
+        out.push(s);
+        out.push(s * 0.8);
+    }
+    out
+}
+
+fn login_response_json(user_id: u64, username: &str, nickname: &str) -> serde_json::Value {
+    json!({
+        "access_token": "access-tok-1",
+        "refresh_token": "refresh-tok-1",
+        "access_expires_in_ms": 900_000,
+        "access_expires_at": 2_000_000,
+        "server_time": 1_100_000,
+        "user": {
+            "id": user_id.to_string(),
+            "username": username,
+            "nickname": nickname,
+            "avatar": null
+        }
+    })
+}
+
+async fn complete_ws_handshake(
+    ws_handle: &mut zephyrvox_testkit::MockWsHandle,
+    control_id: sdk::ControlConnectionId,
+    snapshot: &sdk::StateSnapshot,
+) {
+    ws_handle.send_ready(control_id, 900_000);
+    let hello = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+        .await
+        .expect("timed out waiting for sync.hello")
+        .expect("ws stream closed before sync.hello")
+        .expect("valid sync.hello json");
+    assert_eq!(hello["type"], "sync.hello");
+    let sync_id = hello["data"]["sync_id"].as_u64().unwrap_or(1);
+
+    ws_handle.send_sync_complete(
+        sync_id,
+        &snapshot.cursor,
+        snapshot.stream_epoch,
+        snapshot.geid,
+        snapshot.state_version,
+    );
+}
+
+async fn connect_and_join_voice(
+    name: &str,
+    host: Arc<dyn AudioHost>,
+    initial_audio: LocalAudioSettings,
+) -> (
+    std::path::PathBuf,
+    client_core::runtime::RuntimeHandle,
+    client_core::runtime::RuntimeChannels,
+    Arc<AudioKitEngine>,
+    String,
+    zephyrvox_testkit::MockWsHandle,
+    MockUdpVoicePeer,
+) {
+    let dir = unique_test_dir(name);
+    let platform = PlatformBundle::for_testing(&dir);
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    let engine = Arc::new(
+        AudioKitEngine::new_with_host(host, initial_audio).expect("initialize AudioKitEngine"),
+    );
+
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::clone(&engine) as _)
+        .with_worker_threads(2)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
+    let (runtime, channels) = SdkRuntime::spawn_with_config(cfg);
+
+    let voice_sid =
+        sdk::VoiceSessionId::parse_hex("0123456789abcdef0123456789abcdef").expect("voice sid");
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0x42_u8; 32]);
+    let key_b64 = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
+    let mut udp_peer = MockUdpVoicePeer::bind(voice_sid, Some(&session_key))
+        .await
+        .expect("bind loopback udp peer");
+    let udp_port = udp_peer.local_addr().port();
+
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let control_id = sdk::ControlConnectionId::parse_hex("fedcba9876543210fedcba9876543210")
+        .expect("control id");
+
+    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    let profile = runtime.add_server(card).await.expect("add server");
+    runtime.set_active_server(&profile.id);
+
+    let snapshot = fixtures::sample_snapshot(uid, cid);
+    http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_handle = ws.enqueue_session();
+
+    let snap_for_ws = snapshot.clone();
+    let ws_task = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle, control_id, &snap_for_ws).await;
+        ws_handle
+    });
+    runtime
+        .login(profile.id.clone(), "alice".into(), "secret".into())
+        .await
+        .expect("login");
+    let mut ws_handle = ws_task.await.expect("ws ready");
+
+    // Verify standby before joining voice: no mic or playback stream open.
+    assert_eq!(
+        engine.engine_telemetry().expect("telemetry").lifecycle,
+        EngineLifecycleState::Standby
+    );
+
+    let ws_responder = tokio::spawn(async move {
+        let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+            .await
+            .expect("timed out waiting for voice.join")
+            .expect("ws closed")
+            .expect("valid json");
+        assert_eq!(cmd["type"], "voice.join");
+        let req_id = cmd["request_id"].as_str().expect("request_id").to_owned();
+        ws_handle.send_json(&json!({
+            "type": "command.ok",
+            "request_id": req_id,
+            "data": {
+                "command_type": "voice.join",
+                "action": "created",
+                "channel_id": cid.to_string(),
+                "voice_session_id": voice_sid.to_hex(),
+                "encrypted": true,
+                "key": key_b64,
+                "max_payload": 1158,
+                "expires_at": 9_999_999
+            }
+        }));
+        ws_handle
+    });
+    let udp_task = tokio::spawn(async move {
+        udp_peer
+            .complete_handshake()
+            .await
+            .expect("complete ZVX1 UDP handshake");
+        udp_peer
+    });
+
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice channel");
+    let ws_handle = ws_responder.await.expect("ws join ack");
+    let udp_peer = udp_task.await.expect("udp ready");
+
+    // Wait until AudioKit enters Active duplex mode.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if engine.engine_telemetry().expect("telemetry").lifecycle
+            == (EngineLifecycleState::Active { listen_only: false })
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        engine.engine_telemetry().expect("telemetry").lifecycle,
+        EngineLifecycleState::Active { listen_only: false }
+    );
+
+    (
+        dir, runtime, channels, engine, profile.id, ws_handle, udp_peer,
+    )
+}
+
+#[tokio::test]
+async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
+    let virtual_host = Arc::new(VirtualAudioHost::new());
+
+    // 1. Standby UI cue playback lazily opens virtual playback and outputs real audio.
+    let dir = unique_test_dir("standby-cue");
+    let platform = PlatformBundle::for_testing(&dir);
+    let cue_engine = Arc::new(
+        AudioKitEngine::new_with_host(
+            Arc::clone(&virtual_host) as _,
+            LocalAudioSettings::default(),
+        )
+        .expect("cue engine"),
+    );
+    let (cue_rt, _cue_ch) = SdkRuntime::spawn_with_config(
+        SdkRuntimeConfig::new(platform)
+            .with_audio_engine(Arc::clone(&cue_engine) as _)
+            .with_worker_threads(1),
+    );
+    assert!(virtual_host.take_playback_egress().is_none());
+    cue_rt.send_audio_command(LocalAudioCommand::PlaySoundCue(SoundCue::ChannelJoin));
+
+    let mut cue_spk = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline && cue_spk.is_none() {
+        cue_spk = virtual_host.take_playback_egress();
+        if cue_spk.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let mut cue_spk = cue_spk.expect("PlaySoundCue should lazily open playback in Standby");
+    let mut cue_audible = 0_usize;
+    for _ in 0..40 {
+        cue_spk.begin_callback();
+        for _ in 0..480 {
+            let f = cue_spk.next_frame(None);
+            if f.samples[0].abs() > 0.005 || f.samples[1].abs() > 0.005 {
+                cue_audible += 1;
+            }
+        }
+        if cue_audible >= 100 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
+    }
+    assert!(
+        cue_audible >= 100,
+        "expected audible UI sound cue PCM in Standby, got {cue_audible}"
+    );
+    cue_rt.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // 2. Full duplex voice session over encrypted UDP with Push-to-Talk + remote Opus decode.
+    let duplex_host = Arc::new(VirtualAudioHost::new());
+    let initial_audio = LocalAudioSettings {
+        input_mode: LocalInputMode::PushToTalk,
+        aec_enabled: false,
+        ns_enabled: false,
+        agc_enabled: false,
+        ..LocalAudioSettings::default()
+    };
+    let (dir, runtime, channels, engine, server_id, mut ws_handle, mut udp_peer) =
+        connect_and_join_voice("duplex-voice", Arc::clone(&duplex_host) as _, initial_audio).await;
+    runtime.send_audio_command(LocalAudioCommand::UpdateAudioSettings(LocalAudioSettings {
+        input_mode: LocalInputMode::PushToTalk,
+        aec_enabled: false,
+        ns_enabled: false,
+        agc_enabled: false,
+        ..LocalAudioSettings::default()
+    }));
+    runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
+
+    let mut mic_in = duplex_host.take_mic_ingress().expect("virtual mic opened");
+    let mut spk_out = duplex_host
+        .take_playback_egress()
+        .expect("virtual speaker opened");
+
+    // Feed local mic tone and verify real encrypted C2S Opus packets arrive on UDP peer AND
+    // local speaking lights up in `VoiceTelemetry.speaking_users`.
+    let mic_tone = sine_mono(48_000, 480, 440.0, 0.35);
+    let mut received_c2s_voice = 0_usize;
+    let mut saw_local_speaking = false;
+    let uplink_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < uplink_deadline
+        && (received_c2s_voice < 3 || !saw_local_speaking)
+    {
+        mic_in.begin_callback();
+        for &s in &mic_tone {
+            mic_in.push(&[s], None, CaptureFlags::default());
+        }
+        if let Ok(Ok((sdk::transport::voice::DecodedC2S::Media { media, .. }, _))) =
+            tokio::time::timeout(Duration::from_millis(12), udp_peer.recv_c2s()).await
+            && media.stream_type == sdk::StreamTypeId::MIC
+            && !media.payload.is_empty()
+        {
+            received_c2s_voice += 1;
+        }
+        let telem = channels.telemetry.borrow_cloned();
+        if telem.speaking_users.contains(&SnowflakeId::new(1001)) {
+            saw_local_speaking = true;
+        }
+    }
+    assert!(
+        received_c2s_voice >= 3,
+        "expected encoded Opus voice packets over UDP, got {received_c2s_voice}"
+    );
+    assert!(
+        saw_local_speaking,
+        "expected local user 1001 in VoiceTelemetry.speaking_users while transmitting"
+    );
+
+    // Push remote peer 1002 Opus packets at 20 ms, then dynamically switch mid-session to 40 ms
+    // to verify RFC 6716 TOC inspection + automatic StreamEpoch re-registration.
+    let peer_uid = sdk::Snowflake::new(1002).expect("peer uid");
+    let mono_48k = AudioFormat::new(48_000, ChannelLayout::Mono).expect("mono 48k");
+    let mut enc20 = OpusEncoder::new(
+        mono_48k,
+        PacketDuration::Ms20,
+        OpusProfile::Voice,
+        OpusConfig::default(),
+        1200,
+    )
+    .expect("enc20");
+    let mut enc40 = OpusEncoder::new(
+        mono_48k,
+        PacketDuration::Ms40,
+        OpusProfile::Voice,
+        OpusConfig::default(),
+        1200,
+    )
+    .expect("enc40");
+    let remote_tone_20 = sine_mono(48_000, 960, 520.0, 0.4);
+    let remote_tone_40 = sine_mono(48_000, 1920, 620.0, 0.4);
+    let mut opus_buf = vec![0_u8; 1200];
+
+    let mut seq: u16 = 1;
+    for _ in 0..8 {
+        let len = enc20
+            .encode_into(&remote_tone_20, &mut opus_buf)
+            .expect("enc20");
+        udp_peer
+            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .await
+            .expect("send 20ms s2c");
+        seq = seq.wrapping_add(1);
+    }
+    let mut audible_20 = 0_usize;
+    for _ in 0..25 {
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let f = spk_out.next_frame(None);
+            if f.samples[0].abs() > 0.02 {
+                audible_20 += 1;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
+    }
+    assert!(
+        audible_20 >= 100,
+        "expected audible decoded 20 ms remote voice, got {audible_20}"
+    );
+
+    // Mid-session ptime change to 40 ms without detaching.
+    for _ in 0..6 {
+        let len = enc40
+            .encode_into(&remote_tone_40, &mut opus_buf)
+            .expect("enc40");
+        udp_peer
+            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .await
+            .expect("send 40ms s2c");
+        seq = seq.wrapping_add(1);
+    }
+    let mut audible_40 = 0_usize;
+    for _ in 0..30 {
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let f = spk_out.next_frame(None);
+            if f.samples[0].abs() > 0.02 {
+                audible_40 += 1;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(8)).await;
+    }
+    assert!(
+        audible_40 >= 100,
+        "expected seamless remote 40 ms ptime switch decode, got {audible_40}"
+    );
+
+    // Locally mute remote peer 1002 and verify playback goes silent.
+    runtime.send_audio_command(LocalAudioCommand::UpdateUserAudio {
+        server_id: server_id.clone(),
+        user_id: SnowflakeId::new(1002),
+        audio: LocalUserAudio {
+            mic_muted: true,
+            ..LocalUserAudio::default()
+        },
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    // Drain any pre-mute fade tail.
+    for _ in 0..15 {
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let _ = spk_out.next_frame(None);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for _ in 0..4 {
+        let len = enc40
+            .encode_into(&remote_tone_40, &mut opus_buf)
+            .expect("enc40");
+        udp_peer
+            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .await
+            .expect("send muted s2c");
+        seq = seq.wrapping_add(1);
+    }
+    let mut muted_peak = 0.0_f32;
+    for _ in 0..15 {
+        spk_out.begin_callback();
+        for _ in 0..480 {
+            let f = spk_out.next_frame(None);
+            muted_peak = muted_peak.max(f.samples[0].abs()).max(f.samples[1].abs());
+        }
+        tokio::time::sleep(Duration::from_millis(6)).await;
+    }
+    assert!(
+        muted_peak < 1e-3,
+        "muted peer audio should be silent, peak={muted_peak}"
+    );
+
+    // Graceful leave returns AudioKit to Standby and clears local speaking.
+    let leave_responder = tokio::spawn(async move {
+        let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+            .await
+            .expect("voice.leave timeout")
+            .expect("ws closed")
+            .expect("json");
+        assert_eq!(cmd["type"], "voice.leave");
+        let req_id = cmd["request_id"].as_str().unwrap().to_owned();
+        ws_handle.send_json(&json!({
+            "type": "command.ok",
+            "request_id": req_id,
+            "data": { "command_type": "voice.leave" }
+        }));
+    });
+    runtime
+        .leave_voice_channel(server_id)
+        .await
+        .expect("leave voice");
+    leave_responder.await.expect("leave ack");
+
+    let detach_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < detach_deadline
+        && engine.engine_telemetry().expect("telemetry").lifecycle != EngineLifecycleState::Standby
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        engine.engine_telemetry().expect("telemetry").lifecycle,
+        EngineLifecycleState::Standby
+    );
+    assert!(
+        !channels
+            .telemetry
+            .borrow_cloned()
+            .speaking_users
+            .contains(&SnowflakeId::new(1001))
+    );
+
+    runtime.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_source() {
+    let host = Arc::new(VirtualAudioHost::new());
+    let (dir, runtime, mut channels, _engine, _server_id, _ws_handle, mut udp_peer) =
+        connect_and_join_voice(
+            "desktop-capture",
+            Arc::clone(&host) as _,
+            LocalAudioSettings::default(),
+        )
+        .await;
+
+    // 1. Invalid source immediately emits DesktopAudioStopped with a diagnostic reason.
+    runtime.send_audio_command(LocalAudioCommand::StartDesktopAudio {
+        source_id: "unsupported:source".into(),
+    });
+    let invalid_reason = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::DesktopAudioStopped { reason } = ev {
+                return reason;
+            }
+        }
+        panic!("event channel closed");
+    })
+    .await
+    .expect("timed out waiting for invalid source DesktopAudioStopped");
+    assert!(
+        invalid_reason.is_some(),
+        "invalid desktop source must report a reason"
+    );
+
+    // 2. Valid system_loopback opens virtual desktop capture and sends StreamTypeId::DESKTOP_AUDIO.
+    runtime.send_audio_command(LocalAudioCommand::StartDesktopAudio {
+        source_id: SYSTEM_LOOPBACK_SOURCE_ID.to_owned(),
+    });
+    let mut desk_in = None;
+    let open_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < open_deadline && desk_in.is_none() {
+        desk_in = host.take_desktop_ingress();
+        if desk_in.is_none() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let mut desk_in = desk_in.expect("desktop loopback ingress opened");
+
+    let stereo_tone = sine_stereo(48_000, 480, 660.0, 0.3);
+    let mut received_desktop_pkts = 0_usize;
+    let send_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < send_deadline && received_desktop_pkts < 3 {
+        desk_in.begin_callback();
+        for frame in stereo_tone.as_chunks::<2>().0 {
+            desk_in.push(frame, None, CaptureFlags::default());
+        }
+        if let Ok(Ok((sdk::transport::voice::DecodedC2S::Media { media, .. }, _))) =
+            tokio::time::timeout(Duration::from_millis(12), udp_peer.recv_c2s()).await
+            && media.stream_type == sdk::StreamTypeId::DESKTOP_AUDIO
+            && !media.payload.is_empty()
+        {
+            received_desktop_pkts += 1;
+        }
+    }
+    assert!(
+        received_desktop_pkts >= 3,
+        "expected encoded desktop Opus packets on stream type 2, got {received_desktop_pkts}"
+    );
+
+    // 3. Explicit StopDesktopAudio emits DesktopAudioStopped { reason: None }.
+    runtime.send_audio_command(LocalAudioCommand::StopDesktopAudio);
+    let stop_reason = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::DesktopAudioStopped { reason } = ev {
+                return reason;
+            }
+        }
+        panic!("event channel closed");
+    })
+    .await
+    .expect("timed out waiting for StopDesktopAudio event");
+    assert_eq!(stop_reason, None);
+
+    runtime.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

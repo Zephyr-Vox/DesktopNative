@@ -14,7 +14,7 @@ pub mod presence_sync;
 mod rpc;
 mod server_actor;
 
-pub use audio_engine::{AudioEngine, StubAudioEngine};
+pub use audio_engine::{AudioEngine, AudioKitEngine, AudioRuntimeCallback, StubAudioEngine};
 
 use crate::avatar_cache::AvatarCache;
 use crate::persistence::{SettingsStore, load_registry};
@@ -22,14 +22,14 @@ use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
 };
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
-use client_core::model::{ServerConnectionState, VoiceStats};
+use client_core::model::{AppError, ServerConnectionState, VoiceStats};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
 };
 use client_platform::{AudioDeviceInventory, PlatformBundle, PowerNetworkEvent};
 use std::collections::BTreeSet;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Condvar, Mutex as StdMutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex as StdMutex, RwLock, Weak};
 use std::time::Duration;
 use tokio::runtime::{Builder as TokioBuilder, Runtime as TokioRuntime};
 use tokio::sync::Notify;
@@ -40,8 +40,8 @@ use zephyrvox_sdk::transport::realtime::WebSocketConnector;
 pub struct SdkRuntimeConfig {
     /// OS platform capabilities (storage, secrets, tray, hotkeys, capture, activity, power).
     pub platform: PlatformBundle,
-    /// Abstract audio engine (`StubAudioEngine` until `AudioKit` lands).
-    pub audio_engine: Arc<dyn AudioEngine>,
+    /// Optional custom audio engine (`None` initializes a standby native [`AudioKitEngine`]).
+    pub audio_engine: Option<Arc<dyn AudioEngine>>,
     /// Number of Tokio worker threads dedicated to background I/O (default: `2`).
     pub worker_threads: usize,
     /// Optional injected HTTP transport (used by `zephyrvox-testkit` integration tests).
@@ -51,20 +51,21 @@ pub struct SdkRuntimeConfig {
 }
 
 impl SdkRuntimeConfig {
-    /// Creates a production [`SdkRuntimeConfig`] using `platform` and [`StubAudioEngine`].
+    /// Creates a production [`SdkRuntimeConfig`] using `platform` and the native [`AudioKitEngine`].
     pub fn new(platform: PlatformBundle) -> Self {
         Self {
             platform,
-            audio_engine: Arc::new(StubAudioEngine),
+            audio_engine: None,
             worker_threads: 2,
             http_transport: None,
             ws_connector: None,
         }
     }
 
-    /// Replaces the [`AudioEngine`] implementation (e.g. with `AudioKit` once ready).
+    /// Replaces the default [`AudioKitEngine`] with an explicit [`AudioEngine`] implementation
+    /// (for example [`StubAudioEngine`] or a virtual-host [`AudioKitEngine`] in tests).
     pub fn with_audio_engine(mut self, engine: Arc<dyn AudioEngine>) -> Self {
-        self.audio_engine = engine;
+        self.audio_engine = Some(engine);
         self
     }
 
@@ -95,7 +96,7 @@ pub struct SdkRuntime {
 }
 
 impl SdkRuntime {
-    /// Spawns a production [`SdkRuntime`] using `platform` and [`StubAudioEngine`].
+    /// Spawns a production [`SdkRuntime`] using `platform` and a standby native [`AudioKitEngine`].
     pub fn spawn(platform: PlatformBundle) -> (RuntimeHandle, RuntimeChannels) {
         Self::spawn_with_config(SdkRuntimeConfig::new(platform))
     }
@@ -132,10 +133,25 @@ impl SdkRuntime {
         let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
 
+        let audio: Arc<dyn AudioEngine> = match config.audio_engine {
+            Some(engine) => engine,
+            None => match AudioKitEngine::new_native(initial_audio.clone()) {
+                Ok(engine) => Arc::new(engine),
+                Err(err) => {
+                    tracing::error!(
+                        target: "client_runtime::audio",
+                        %err,
+                        "failed to initialize AudioKitEngine; falling back to StubAudioEngine"
+                    );
+                    Arc::new(StubAudioEngine)
+                }
+            },
+        };
+
         let shared = Arc::new(RuntimeShared {
             tokio: tokio_handle,
             platform: config.platform,
-            audio: config.audio_engine,
+            audio,
             device_id: persisted.device_id,
             registry_path,
             settings,
@@ -152,8 +168,17 @@ impl SdkRuntime {
             running_audio_windows: RwLock::new(Vec::new()),
             voice_owner_server_id: StdMutex::new(None),
             audio_self_state: StdMutex::new(initial_audio_self_state),
+            local_speaking: AtomicBool::new(false),
             shutdown_started: AtomicBool::new(false),
         });
+
+        let audio_callback: Arc<dyn AudioRuntimeCallback> = Arc::new(RuntimeAudioCallback {
+            shared: Arc::downgrade(&shared),
+        });
+        shared
+            .audio
+            .bind_runtime(shared.tokio.clone(), audio_callback);
+        shared.audio.apply_settings(initial_audio);
 
         // Hydrate persisted servers synchronously so `initial_servers()` has zero cold-start delay,
         // then kick off background probes and session resumptions on the Tokio pool.
@@ -272,6 +297,45 @@ impl Drop for SdkRuntime {
             }
             rt.shutdown_background();
         }
+    }
+}
+
+/// Forwards nonblocking callbacks from [`AudioEngine`] into [`RuntimeShared`] without introducing
+/// an `Arc` reference cycle.
+struct RuntimeAudioCallback {
+    shared: Weak<RuntimeShared>,
+}
+
+impl AudioRuntimeCallback for RuntimeAudioCallback {
+    fn on_local_speaking_changed(&self, speaking: bool) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared.local_speaking.store(speaking, Ordering::Release);
+        if let Some(owner_sid) = shared.voice_owner_server_id()
+            && let Ok(slot) = shared.slot(&owner_sid)
+        {
+            shared.emit_telemetry_if_active(&slot);
+        }
+    }
+
+    fn on_desktop_capture_ended(&self, reason: Option<String>) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared
+            .event_tx
+            .send(RuntimeEvent::DesktopAudioStopped { reason });
+    }
+
+    fn on_audio_warning(&self, message: String) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared.event_tx.send(RuntimeEvent::BackgroundError {
+            server_id: String::new(),
+            error: AppError::Audio(message),
+        });
     }
 }
 

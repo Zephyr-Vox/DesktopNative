@@ -6,14 +6,26 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+audiokit.workspace = true
+audiokit-engine.workspace = true
+audiokit-processing-sonora.workspace = true
 bytes.workspace = true
 client-core.workspace = true
 client-platform.workspace = true
+hound.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 zephyrvox-sdk.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+audiokit-engine = { workspace = true, features = ["windows-process-loopback"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+audiokit-platform = { workspace = true, features = ["linux-pulseaudio"] }
+
 [dev-dependencies]
+audiokit-codec-opus.workspace = true
+audiokit-platform.workspace = true
 zephyrvox-testkit.workspace = true
