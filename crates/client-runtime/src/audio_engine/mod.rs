@@ -73,6 +73,11 @@ pub trait AudioEngine: Send + Sync + 'static {
     /// Begins capturing desktop/process loopback audio for `source_id` onto stream type `2`.
     fn start_desktop_capture(&self, source_id: String);
 
+    /// Reports whether the underlying audio engine supports desktop/process loopback capture.
+    fn desktop_capture_supported(&self) -> bool {
+        false
+    }
+
     /// Stops active desktop/process loopback audio capture.
     fn stop_desktop_capture(&self);
 

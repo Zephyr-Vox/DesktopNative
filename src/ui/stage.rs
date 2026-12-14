@@ -621,7 +621,8 @@ fn render_floating_voice_capsule(
         (active_flyout == Some(CapsuleFlyout::Mic)).then(|| render_mic_flyout(store, window, cx));
     let speaker_flyout = (active_flyout == Some(CapsuleFlyout::Speaker))
         .then(|| render_speaker_flyout(store, window, cx));
-    let desktop_flyout = (active_flyout == Some(CapsuleFlyout::DesktopAudio))
+    let desktop_supported = store.read(cx).desktop_audio_supported();
+    let desktop_flyout = (active_flyout == Some(CapsuleFlyout::DesktopAudio) && desktop_supported)
         .then(|| render_desktop_audio_flyout(store, window, cx));
     let audio_proc_flyout = (active_flyout == Some(CapsuleFlyout::AudioProcessing))
         .then(|| render_audio_processing_flyout(store, cx));
@@ -797,20 +798,27 @@ fn render_floating_voice_capsule(
                 ))
                 .child({
                     let server_muted_desktop = snap.is_self_server_muted_desktop();
-                    let sharing_desktop =
-                        local_audio.local_desktop_audio_sharing && !server_muted_desktop;
+                    let desktop_disabled = !desktop_supported || server_muted_desktop;
+                    let sharing_desktop = desktop_supported
+                        && local_audio.local_desktop_audio_sharing
+                        && !server_muted_desktop;
                     render_capsule_click_slot(
                         "capsule-desktop-slot",
                         CapsuleFlyout::DesktopAudio,
                         Anchor::BottomLeft,
                         store,
                         Button::new("capsule-desktop-audio")
-                            .disabled(server_muted_desktop)
-                            .when(server_muted_desktop, |btn| {
+                            .disabled(desktop_disabled)
+                            .when(!desktop_supported, |btn| {
+                                btn.tooltip(t!("app.voice.desktop_audio_unsupported"))
+                            })
+                            .when(desktop_supported && server_muted_desktop, |btn| {
                                 btn.tooltip(t!("app.voice.self_muted_desktop"))
                             })
                             .map(|btn| {
-                                if server_muted_desktop {
+                                if !desktop_supported {
+                                    btn.secondary()
+                                } else if server_muted_desktop {
                                     btn.danger()
                                 } else if sharing_desktop {
                                     btn.primary()

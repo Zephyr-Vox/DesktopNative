@@ -220,7 +220,7 @@ impl AppStore {
 
     /// Starts or switches local desktop audio capture (UDP stream type 2) to `source`.
     pub fn start_local_desktop_audio(&mut self, source: impl Into<String>, cx: &mut Context<Self>) {
-        if self.is_self_server_muted_desktop() {
+        if !self.desktop_audio_supported || self.is_self_server_muted_desktop() {
             return;
         }
         let source_id = source.into();

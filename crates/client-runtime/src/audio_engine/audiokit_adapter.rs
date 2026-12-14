@@ -569,6 +569,17 @@ impl AudioEngine for AudioKitEngine {
         }
     }
 
+    fn desktop_capture_supported(&self) -> bool {
+        self.engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|engine| {
+                let caps = engine.desktop_capabilities();
+                caps.system_loopback || caps.process_loopback
+            })
+    }
+
     fn stop_desktop_capture(&self) {
         self.send_cmd(EngineCommand::StopDesktopCapture);
     }

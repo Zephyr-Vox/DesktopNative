@@ -152,6 +152,9 @@ impl AppStore {
 
     /// Opens or closes the click-triggered desktop-audio source picker popup.
     pub fn toggle_desktop_audio_flyout(&mut self, cx: &mut Context<Self>) {
+        if !self.desktop_audio_supported {
+            return;
+        }
         self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
         self.capsule_flyout_close_task = None;
         self.desktop_other_sources_open = false;

@@ -71,6 +71,7 @@ app:
     preset_msedge: "Microsoft Edge"
     preset_firefox: "Firefox"
     stop_sharing: "停止共享"
+    desktop_audio_unsupported: "当前平台暂不支持桌面音频共享"
     self_muted_voice: "你在此频道已被服务器禁言（无法语音发言）"
     self_muted_desktop: "你在此频道已被服务器禁止共享桌面音频"
     self_muted_both: "你在此频道已被服务器禁止语音与桌面音频共享"

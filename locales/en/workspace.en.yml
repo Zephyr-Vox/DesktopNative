@@ -71,6 +71,7 @@ app:
     preset_msedge: "Microsoft Edge"
     preset_firefox: "Firefox"
     stop_sharing: "Stop Sharing"
+    desktop_audio_unsupported: "Desktop audio sharing is not yet supported on this platform."
     self_muted_voice: "You are server-muted for voice in this channel."
     self_muted_desktop: "You are server-muted for desktop audio in this channel."
     self_muted_both: "You are server-muted for voice and desktop audio in this channel."

@@ -163,6 +163,7 @@ pub struct AppStore {
     pub(super) input_devices: Vec<AudioDeviceEntry>,
     pub(super) output_devices: Vec<AudioDeviceEntry>,
     pub(super) desktop_audio_sources: Vec<DesktopAudioSourceEntry>,
+    pub(super) desktop_audio_supported: bool,
     pub(super) running_audio_windows: Vec<DesktopAudioSourceEntry>,
     pub(super) user_audio: BTreeMap<String, BTreeMap<SnowflakeId, LocalUserAudio>>,
     pub(in crate::app) avatars: AvatarStore,
@@ -229,6 +230,7 @@ impl AppStore {
         let input_devices = runtime.initial_input_devices();
         let output_devices = runtime.initial_output_devices();
         let desktop_audio_sources = runtime.initial_desktop_sources();
+        let desktop_audio_supported = runtime.desktop_audio_supported();
         let running_audio_windows = runtime.initial_running_windows();
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
@@ -300,6 +302,7 @@ impl AppStore {
             input_devices,
             output_devices,
             desktop_audio_sources,
+            desktop_audio_supported,
             running_audio_windows,
             user_audio: settings.user_audio,
             avatars: AvatarStore::default(),
@@ -1095,6 +1098,11 @@ impl AppStore {
     /// Returns the dynamic list of primary desktop audio capture sources.
     pub fn desktop_audio_sources(&self) -> &[DesktopAudioSourceEntry] {
         &self.desktop_audio_sources
+    }
+
+    /// Returns whether desktop/application audio capture is supported on the active OS and engine.
+    pub fn desktop_audio_supported(&self) -> bool {
+        self.desktop_audio_supported
     }
 
     /// Returns the dynamic list of running OS application windows eligible for process loopback.

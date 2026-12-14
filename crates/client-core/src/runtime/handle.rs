@@ -53,6 +53,11 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Returns the primary desktop audio capture sources.
     fn initial_desktop_sources(&self) -> Vec<DesktopAudioSourceEntry>;
 
+    /// Reports whether the active OS and audio engine support desktop/application audio capture.
+    fn desktop_audio_supported(&self) -> bool {
+        true
+    }
+
     /// Returns the initial enumerated running desktop windows for process loopback.
     fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry>;
 

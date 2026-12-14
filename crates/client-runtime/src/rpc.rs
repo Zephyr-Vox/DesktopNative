@@ -271,6 +271,12 @@ impl ClientRuntime for SdkRuntime {
         self.shared.platform.desktop_capture.primary_sources()
     }
 
+    fn desktop_audio_supported(&self) -> bool {
+        let plat = self.shared.platform.desktop_capture.capabilities();
+        (plat.system_loopback || plat.per_app_loopback)
+            && self.shared.audio.desktop_capture_supported()
+    }
+
     fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry> {
         self.shared
             .running_audio_windows

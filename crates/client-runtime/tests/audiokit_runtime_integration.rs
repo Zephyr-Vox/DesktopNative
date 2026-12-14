@@ -520,13 +520,18 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
 #[tokio::test]
 async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_source() {
     let host = Arc::new(VirtualAudioHost::new());
-    let (dir, runtime, mut channels, _engine, _server_id, _ws_handle, mut udp_peer) =
+    let (dir, runtime, mut channels, engine, _server_id, _ws_handle, mut udp_peer) =
         connect_and_join_voice(
             "desktop-capture",
             Arc::clone(&host) as _,
             LocalAudioSettings::default(),
         )
         .await;
+
+    // Platform bundle defaults use StubDesktopCaptureEnumerator (unsupported), so runtime gates
+    // desktop sharing off in the UI even though VirtualAudioHost itself supports loopback.
+    assert!(engine.desktop_capture_supported());
+    assert!(!runtime.desktop_audio_supported());
 
     // 1. Invalid source immediately emits DesktopAudioStopped with a diagnostic reason.
     runtime.send_audio_command(LocalAudioCommand::StartDesktopAudio {
