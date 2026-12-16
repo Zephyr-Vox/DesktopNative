@@ -1,9 +1,11 @@
 //! Reusable presentation primitives built strictly on `gpui-kit` native tokens.
 //!
-//! Organized by responsibility into focused submodules (`buttons`, `badges`, `avatar`, `labels`,
-//! `forms`, `skeletons`) and re-exported here for ergonomic imports across views.
+//! Organized by responsibility into focused submodules (`buttons`, `badges`, `avatar`,
+//! `avatar_cropper`, `labels`, `forms`, `skeletons`) and re-exported here for ergonomic imports
+//! across views.
 
 pub mod avatar;
+pub mod avatar_cropper;
 pub mod badges;
 pub mod buttons;
 pub mod forms;
@@ -13,6 +15,12 @@ pub mod labels;
 pub mod skeletons;
 
 pub use avatar::{SpeakingRing, avatar_with_status, server_monogram, user_avatar};
+pub use avatar_cropper::{
+    AVATAR_CROP_MAX_ZOOM, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_OUTPUT_SIZE, AVATAR_CROP_VIEWPORT_SIZE,
+    AvatarCropViewport, AvatarCropperOptions, AvatarCropperView, CropRect, LoadedCropImage,
+    export_cropped_avatar, load_crop_image_from_bytes, load_crop_image_from_path,
+    open_avatar_cropper_dialog,
+};
 pub use badges::{
     VoiceMemberMuteIcons, accent_tag, auth_revoked_message, compact_role_tag, danger_tag,
     presence_color, presence_label, secondary_tag, status_dot, success_tag,

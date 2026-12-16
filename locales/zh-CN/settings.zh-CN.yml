@@ -7,6 +7,13 @@ app:
     uploading_avatar: "正在上传头像…"
     avatar_updated: "头像已更新"
     avatar_removed: "头像已移除"
+  avatar_cropper:
+    title: "裁切头像"
+    confirm: "应用并上传"
+    reset: "重置"
+    rotate: "顺时针旋转 90°"
+    zoom_in: "放大"
+    zoom_out: "缩小"
   personal_settings:
     title: "应用设置"
     section_account: "账号"

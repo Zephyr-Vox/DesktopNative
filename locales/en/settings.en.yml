@@ -7,6 +7,13 @@ app:
     uploading_avatar: "Uploading avatar…"
     avatar_updated: "Avatar updated"
     avatar_removed: "Avatar removed"
+  avatar_cropper:
+    title: "Crop Avatar"
+    confirm: "Apply & Upload"
+    reset: "Reset"
+    rotate: "Rotate 90°"
+    zoom_in: "Zoom In"
+    zoom_out: "Zoom Out"
   personal_settings:
     title: "App Settings"
     section_account: "Account"
