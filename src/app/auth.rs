@@ -1,6 +1,9 @@
 //! Server profile lifecycle, onboarding/auth, presence, and self-account actions on [`AppStore`].
 
 use crate::app::{ActiveOverlay, AppStore, PendingOp};
+use crate::ui::components::{
+    AvatarCropperOptions, load_crop_image_from_path, open_avatar_cropper_dialog,
+};
 use client_core::model::{
     ActivityPrivacy, AppError, AvatarUploadInput, PresenceStatus, ServerCard,
 };
@@ -352,7 +355,8 @@ impl AppStore {
         );
     }
 
-    /// Opens the OS file picker to select an image file and uploads it as the user's avatar.
+    /// Opens the OS file picker to select an image file and launches the avatar cropper dialog
+    /// before uploading the cropped result.
     pub fn pick_and_upload_self_avatar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_pending(&PendingOp::UploadSelfAvatar)
             || self.is_pending(&PendingOp::DeleteSelfAvatar)
@@ -379,12 +383,25 @@ impl AppStore {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            let read_result = cx
+            let load_result = cx
                 .background_executor()
-                .spawn(async move { AvatarUploadInput::from_file(&path) })
+                .spawn(async move { load_crop_image_from_path(&path) })
                 .await;
-            let _ = weak.update_in(cx, |this, window, cx| match read_result {
-                Ok(input) => this.set_self_avatar(Some(input), window, cx),
+            let _ = weak.update_in(cx, |this, window, cx| match load_result {
+                Ok(loaded) => {
+                    let store = cx.entity();
+                    open_avatar_cropper_dialog(
+                        loaded,
+                        AvatarCropperOptions::default(),
+                        move |cropped, window, cx| {
+                            store.update(cx, |s, cx| {
+                                s.set_self_avatar(Some(cropped), window, cx);
+                            });
+                        },
+                        window,
+                        cx,
+                    );
+                }
                 Err(err) => this.handle_error(err, window, cx),
             });
         })
