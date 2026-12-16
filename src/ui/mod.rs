@@ -120,6 +120,11 @@ impl RootView {
                 }
             }
         });
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                with_store(&this.store, cx, |s, cx| s.on_window_deactivated(cx));
+            }
+        });
 
         Self {
             store,
@@ -130,7 +135,7 @@ impl RootView {
             server_settings,
             member_search_input,
             last_locale: locale,
-            _subscriptions: vec![store_sub, telemetry_sub, search_sub],
+            _subscriptions: vec![store_sub, telemetry_sub, search_sub, activation_sub],
         }
     }
 

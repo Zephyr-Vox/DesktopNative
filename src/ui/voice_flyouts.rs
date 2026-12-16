@@ -27,8 +27,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -135,8 +135,10 @@ fn use_capsule_audio_sliders(
 /// Wraps a floating voice bar button with a hover-triggered flyout anchored cleanly above it.
 ///
 /// Uses an invisible `pb_2` (`8px`) hover bridge directly below the floating card combined with
-/// `AppStore`'s `180ms` grace timer so moving the pointer from the trigger up into the flyout or
-/// across into a nested submenu never flickers closed.
+/// `AppStore`'s `220ms` grace timer so moving the pointer from the trigger up into the flyout or
+/// across into a nested submenu never flickers closed, and tracks left-button capture interaction
+/// so dragging controls inside the flyout (such as volume sliders) keeps the panel open even
+/// while GPUI suppresses `on_hover` during active drags.
 pub fn render_capsule_hover_slot<T: IntoElement>(
     slot_id: &'static str,
     kind: CapsuleFlyout,
@@ -178,6 +180,9 @@ pub fn render_capsule_hover_slot<T: IntoElement>(
                                         // Place `.occlude()` on the SAME element as `.on_hover`
                                         // (never on a child inside it) because GPUI's `BlockMouse`
                                         // hitbox stops hover hit-testing from reaching ancestors.
+                                        // Track left-button capture press/release as well because
+                                        // GPUI forces `on_hover(false)` whenever a child `on_drag`
+                                        // (such as `Slider`) is active or the pointer leaves bounds.
                                         div()
                                             .id((slot_id, 1_u64))
                                             .pb_2()
@@ -187,6 +192,38 @@ pub fn render_capsule_hover_slot<T: IntoElement>(
                                                 move |hovered, _, cx| {
                                                     with_store(&store, cx, |s, cx| {
                                                         s.set_capsule_panel_hovered(*hovered, cx);
+                                                    });
+                                                }
+                                            })
+                                            .capture_any_mouse_down({
+                                                let store = store.clone();
+                                                move |event, _, cx| {
+                                                    if event.button == MouseButton::Left {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_capsule_panel_interacting(
+                                                                true, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }
+                                            })
+                                            .capture_any_mouse_up({
+                                                let store = store.clone();
+                                                move |event, _, cx| {
+                                                    if event.button == MouseButton::Left {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_capsule_panel_interacting(
+                                                                false, cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }
+                                            })
+                                            .on_mouse_up_out(MouseButton::Left, {
+                                                let store = store.clone();
+                                                move |_, _, cx| {
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.set_capsule_panel_interacting(false, cx);
                                                     });
                                                 }
                                             })

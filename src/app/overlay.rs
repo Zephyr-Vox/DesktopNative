@@ -10,6 +10,183 @@ use gpui_kit::{App, ClipboardItem, Context, Window};
 use rust_i18n::t;
 use std::time::Duration;
 
+// Close-timer action requested after mutating [`CapsuleFlyoutState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlyoutSchedule {
+    NoChange,
+    CancelClose,
+    ScheduleClose,
+}
+
+// Pure state machine coordinating active capsule flyouts, hover regions, pointer drag guards,
+// and grace-close timer generations.
+#[derive(Debug, Default)]
+pub(super) struct CapsuleFlyoutState {
+    pub(super) active: Option<CapsuleFlyout>,
+    pub(super) desktop_other_sources_open: bool,
+    pub(super) desktop_trigger_hovered: bool,
+    trigger_hovered: bool,
+    panel_hovered: bool,
+    panel_interacting: bool,
+    submenu_hovered: bool,
+    close_gen: u64,
+}
+
+impl CapsuleFlyoutState {
+    // Clears transient panel, pointer-drag, and submenu hover flags.
+    fn clear_panel_flags(&mut self) {
+        self.panel_hovered = false;
+        self.panel_interacting = false;
+        self.submenu_hovered = false;
+    }
+
+    // Resets all active flyout, hover, and interaction state and invalidates pending close timers.
+    fn reset(&mut self) {
+        self.active = None;
+        self.desktop_other_sources_open = false;
+        self.desktop_trigger_hovered = false;
+        self.trigger_hovered = false;
+        self.clear_panel_flags();
+        self.bump_close_gen();
+    }
+
+    // Advances the generation counter so any already-scheduled grace-close task becomes a no-op.
+    fn bump_close_gen(&mut self) -> u64 {
+        self.close_gen = self.close_gen.wrapping_add(1);
+        self.close_gen
+    }
+
+    // Returns whether any trigger, panel, submenu, or active pointer interaction should keep a
+    // hover flyout mounted.
+    fn is_keepalive(&self) -> bool {
+        self.trigger_hovered || self.panel_hovered || self.panel_interacting || self.submenu_hovered
+    }
+
+    // Returns whether leaving hover/interaction should start the 220ms dismissal grace timer.
+    fn should_schedule_close(&self) -> bool {
+        self.active.is_some()
+            && self.active != Some(CapsuleFlyout::DesktopAudio)
+            && !self.is_keepalive()
+    }
+
+    // Cancels pending dismissal when `keepalive` turns true or requests scheduling when false.
+    fn resolve_keepalive_schedule(&mut self, keepalive: bool) -> FlyoutSchedule {
+        if keepalive {
+            self.bump_close_gen();
+            FlyoutSchedule::CancelClose
+        } else if self.should_schedule_close() {
+            FlyoutSchedule::ScheduleClose
+        } else {
+            FlyoutSchedule::NoChange
+        }
+    }
+
+    // Advances the generation counter and returns the new token when a close timer is warranted.
+    fn prepare_close_timer(&mut self) -> Option<u64> {
+        if !self.should_schedule_close() {
+            return None;
+        }
+        Some(self.bump_close_gen())
+    }
+
+    // Dismisses the active hover flyout only if the firing timer still matches the latest
+    // generation and no hover or pointer interaction keeps it open.
+    fn finish_close_timer(&mut self, generation: u64) -> bool {
+        if self.close_gen == generation && self.active.is_some() && !self.is_keepalive() {
+            self.reset();
+            true
+        } else {
+            false
+        }
+    }
+
+    // Updates the click-opened desktop audio picker state.
+    fn toggle_desktop_audio(&mut self) {
+        self.bump_close_gen();
+        self.desktop_other_sources_open = false;
+        self.clear_panel_flags();
+        if self.active == Some(CapsuleFlyout::DesktopAudio) {
+            self.active = None;
+        } else {
+            self.trigger_hovered = false;
+            self.active = Some(CapsuleFlyout::DesktopAudio);
+        }
+    }
+
+    // Updates trigger hover state, returning `(flyout_changed, close_timer_action)`.
+    fn set_trigger_hovered(
+        &mut self,
+        flyout: CapsuleFlyout,
+        hovered: bool,
+    ) -> (bool, FlyoutSchedule) {
+        if hovered {
+            self.trigger_hovered = true;
+            self.bump_close_gen();
+            let changed = self.active != Some(flyout);
+            if changed {
+                self.clear_panel_flags();
+                if flyout != CapsuleFlyout::DesktopAudio {
+                    self.desktop_other_sources_open = false;
+                }
+            }
+            self.active = Some(flyout);
+            (changed, FlyoutSchedule::CancelClose)
+        } else if self.active == Some(flyout) {
+            self.trigger_hovered = false;
+            let schedule = if self.should_schedule_close() {
+                FlyoutSchedule::ScheduleClose
+            } else {
+                FlyoutSchedule::NoChange
+            };
+            (false, schedule)
+        } else {
+            (false, FlyoutSchedule::NoChange)
+        }
+    }
+
+    // Updates whether the cursor is over the open flyout surface.
+    fn set_panel_hovered(&mut self, hovered: bool) -> FlyoutSchedule {
+        self.panel_hovered = hovered;
+        self.resolve_keepalive_schedule(hovered)
+    }
+
+    // Updates whether a left-button press/drag inside the open flyout is active.
+    fn set_panel_interacting(&mut self, interacting: bool) -> FlyoutSchedule {
+        self.panel_interacting = interacting;
+        self.resolve_keepalive_schedule(interacting)
+    }
+
+    // Updates whether the cursor is over the cascading desktop-audio window submenu.
+    fn set_submenu_hovered(&mut self, hovered: bool) -> FlyoutSchedule {
+        self.submenu_hovered = hovered;
+        self.resolve_keepalive_schedule(hovered)
+    }
+
+    // Updates cascading submenu visibility, cancelling pending close timers and returning whether
+    // `desktop_other_sources_open` changed.
+    fn set_desktop_other_sources_open(&mut self, open: bool) -> bool {
+        self.bump_close_gen();
+        if !open {
+            self.submenu_hovered = false;
+        }
+        let changed = self.desktop_other_sources_open != open;
+        self.desktop_other_sources_open = open;
+        changed
+    }
+
+    // Clears transient hover and interaction flags when the window loses activation.
+    fn on_window_deactivated(&mut self) -> FlyoutSchedule {
+        self.desktop_trigger_hovered = false;
+        self.trigger_hovered = false;
+        self.clear_panel_flags();
+        if self.should_schedule_close() {
+            FlyoutSchedule::ScheduleClose
+        } else {
+            FlyoutSchedule::NoChange
+        }
+    }
+}
+
 impl AppStore {
     /// Switches the active server entry and notifies the runtime so it can synchronize or emit
     /// cold-start loading state for the newly focused server.
@@ -115,39 +292,46 @@ impl AppStore {
 
     // Resets hover flyout state and cancels any pending grace-close timer without notifying.
     pub(super) fn clear_capsule_flyout_state(&mut self) {
-        self.capsule_flyout = None;
-        self.desktop_other_sources_open = false;
-        self.desktop_trigger_hovered = false;
-        self.capsule_trigger_hovered = false;
-        self.capsule_panel_hovered = false;
-        self.capsule_submenu_hovered = false;
-        self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
+        self.capsule_flyout.reset();
         self.capsule_flyout_close_task = None;
+    }
+
+    // Applies the timer action produced by a [`CapsuleFlyoutState`] transition.
+    fn apply_flyout_schedule(&mut self, schedule: FlyoutSchedule, cx: &mut Context<Self>) {
+        match schedule {
+            FlyoutSchedule::NoChange => {}
+            FlyoutSchedule::CancelClose => {
+                self.capsule_flyout_close_task = None;
+            }
+            FlyoutSchedule::ScheduleClose => {
+                self.maybe_schedule_close_capsule_flyout(cx);
+            }
+        }
     }
 
     /// Returns the currently open floating voice bar hover flyout, if any.
     pub fn capsule_flyout(&self) -> Option<CapsuleFlyout> {
-        self.capsule_flyout
+        self.capsule_flyout.active
     }
 
     /// Returns whether the cascading "Other Sources" submenu inside the desktop-audio flyout is open.
     pub fn desktop_other_sources_open(&self) -> bool {
-        self.desktop_other_sources_open
+        self.capsule_flyout.desktop_other_sources_open
     }
 
     /// Tracks whether the pointer is over the click-opened desktop-audio trigger button.
     pub fn set_desktop_trigger_hovered(&mut self, hovered: bool) {
-        self.desktop_trigger_hovered = hovered;
+        self.capsule_flyout.desktop_trigger_hovered = hovered;
     }
 
     /// Returns whether the pointer is over the click-opened desktop-audio trigger button.
     pub fn is_desktop_trigger_hovered(&self) -> bool {
-        self.desktop_trigger_hovered
+        self.capsule_flyout.desktop_trigger_hovered
     }
 
     /// Returns whether the pointer is over the cascading desktop-audio window submenu.
     pub fn is_capsule_submenu_hovered(&self) -> bool {
-        self.capsule_submenu_hovered
+        self.capsule_flyout.submenu_hovered
     }
 
     /// Opens or closes the click-triggered desktop-audio source picker popup.
@@ -155,17 +339,8 @@ impl AppStore {
         if !self.desktop_audio_supported {
             return;
         }
-        self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
         self.capsule_flyout_close_task = None;
-        self.desktop_other_sources_open = false;
-        self.capsule_panel_hovered = false;
-        self.capsule_submenu_hovered = false;
-        if self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio) {
-            self.capsule_flyout = None;
-        } else {
-            self.capsule_trigger_hovered = false;
-            self.capsule_flyout = Some(CapsuleFlyout::DesktopAudio);
-        }
+        self.capsule_flyout.toggle_desktop_audio();
         cx.notify();
     }
 
@@ -176,74 +351,53 @@ impl AppStore {
         hovered: bool,
         cx: &mut Context<Self>,
     ) {
-        if hovered {
-            self.capsule_trigger_hovered = true;
-            self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
-            self.capsule_flyout_close_task = None;
-            let changed = self.capsule_flyout != Some(flyout);
-            if changed {
-                self.capsule_panel_hovered = false;
-                self.capsule_submenu_hovered = false;
-                if flyout != CapsuleFlyout::DesktopAudio {
-                    self.desktop_other_sources_open = false;
-                }
-            }
-            self.capsule_flyout = Some(flyout);
-            if changed {
-                cx.notify();
-            }
-        } else if self.capsule_flyout == Some(flyout) {
-            self.capsule_trigger_hovered = false;
-            self.maybe_schedule_close_capsule_flyout(cx);
+        let (changed, schedule) = self.capsule_flyout.set_trigger_hovered(flyout, hovered);
+        self.apply_flyout_schedule(schedule, cx);
+        if changed {
+            cx.notify();
         }
     }
 
     /// Updates pointer hover state for the open floating voice bar flyout surface.
     pub fn set_capsule_panel_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.capsule_panel_hovered = hovered;
-        if hovered {
-            self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
-            self.capsule_flyout_close_task = None;
-        } else {
-            self.maybe_schedule_close_capsule_flyout(cx);
-        }
+        let schedule = self.capsule_flyout.set_panel_hovered(hovered);
+        self.apply_flyout_schedule(schedule, cx);
+    }
+
+    /// Updates whether a left-button press/drag initiated inside the active hover flyout is in
+    /// progress, keeping the panel open while GPUI active drags suppress `on_hover` or while the
+    /// cursor temporarily drags outside panel bounds.
+    pub fn set_capsule_panel_interacting(&mut self, interacting: bool, cx: &mut Context<Self>) {
+        let schedule = self.capsule_flyout.set_panel_interacting(interacting);
+        self.apply_flyout_schedule(schedule, cx);
     }
 
     /// Updates pointer hover state for the cascading desktop-audio window submenu.
     pub fn set_capsule_submenu_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.capsule_submenu_hovered = hovered;
-        if hovered {
-            self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
-            self.capsule_flyout_close_task = None;
-        } else {
-            self.maybe_schedule_close_capsule_flyout(cx);
-        }
+        let schedule = self.capsule_flyout.set_submenu_hovered(hovered);
+        self.apply_flyout_schedule(schedule, cx);
     }
 
-    // Schedules dismissal only when pointer is outside the trigger, flyout, and nested submenu.
+    /// Clears transient hover and pointer-drag keepalive flags when the window loses focus so
+    /// interrupted drags never leave a hover flyout pinned open.
+    pub fn on_window_deactivated(&mut self, cx: &mut Context<Self>) {
+        let schedule = self.capsule_flyout.on_window_deactivated();
+        self.apply_flyout_schedule(schedule, cx);
+    }
+
+    // Schedules dismissal only when pointer is outside the trigger, flyout, and nested submenu,
+    // and no pointer drag interaction is active.
     fn maybe_schedule_close_capsule_flyout(&mut self, cx: &mut Context<Self>) {
-        if self.capsule_flyout.is_none()
-            || self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio)
-            || self.capsule_trigger_hovered
-            || self.capsule_panel_hovered
-            || self.capsule_submenu_hovered
-        {
+        let Some(generation) = self.capsule_flyout.prepare_close_timer() else {
             return;
-        }
-        self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
-        let generation = self.capsule_flyout_gen;
+        };
         let task = cx.spawn(async move |weak, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(220))
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                if this.capsule_flyout_gen == generation
-                    && !this.capsule_trigger_hovered
-                    && !this.capsule_panel_hovered
-                    && !this.capsule_submenu_hovered
-                    && this.capsule_flyout.is_some()
-                {
-                    this.clear_capsule_flyout_state();
+                if this.capsule_flyout.finish_close_timer(generation) {
+                    this.capsule_flyout_close_task = None;
                     cx.notify();
                 }
             });
@@ -253,7 +407,7 @@ impl AppStore {
 
     /// Immediately dismisses any open floating voice bar hover flyout.
     pub fn close_capsule_flyout(&mut self, cx: &mut Context<Self>) {
-        if self.capsule_flyout.is_some() || self.desktop_other_sources_open {
+        if self.capsule_flyout.active.is_some() || self.capsule_flyout.desktop_other_sources_open {
             self.clear_capsule_flyout_state();
             cx.notify();
         }
@@ -261,13 +415,8 @@ impl AppStore {
 
     /// Opens or closes the cascading running-windows submenu inside the desktop-audio flyout.
     pub fn set_desktop_other_sources_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.capsule_flyout_gen = self.capsule_flyout_gen.wrapping_add(1);
         self.capsule_flyout_close_task = None;
-        if !open {
-            self.capsule_submenu_hovered = false;
-        }
-        if self.desktop_other_sources_open != open {
-            self.desktop_other_sources_open = open;
+        if self.capsule_flyout.set_desktop_other_sources_open(open) {
             cx.notify();
         }
     }
@@ -410,5 +559,112 @@ impl AppStore {
     pub fn copy_text(text: impl Into<String>, window: &mut Window, cx: &mut App) {
         cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         window.push_notification(Notification::success(t!("app.common.copied")), cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapsuleFlyoutState, FlyoutSchedule};
+    use crate::app::CapsuleFlyout;
+
+    #[test]
+    fn dragging_inside_panel_keeps_flyout_open_when_gpui_drops_hover() {
+        let mut state = CapsuleFlyoutState::default();
+        assert_eq!(
+            state.set_trigger_hovered(CapsuleFlyout::Speaker, true),
+            (true, FlyoutSchedule::CancelClose)
+        );
+        assert_eq!(state.set_panel_hovered(true), FlyoutSchedule::CancelClose);
+        assert_eq!(
+            state.set_trigger_hovered(CapsuleFlyout::Speaker, false),
+            (false, FlyoutSchedule::NoChange)
+        );
+        assert_eq!(state.prepare_close_timer(), None);
+
+        // Pointer press starts interaction inside the flyout, then GPUI clears `on_hover` once
+        // the slider drag becomes active.
+        assert_eq!(
+            state.set_panel_interacting(true),
+            FlyoutSchedule::CancelClose
+        );
+        let stale_gen = state.close_gen;
+        assert_eq!(state.set_panel_hovered(false), FlyoutSchedule::NoChange);
+        assert_eq!(state.prepare_close_timer(), None);
+        assert!(!state.finish_close_timer(stale_gen));
+        assert_eq!(state.active, Some(CapsuleFlyout::Speaker));
+
+        // Pointer release arms the grace timer, which is cancelled immediately when GPUI restores
+        // hover on the post-drag refresh inside the panel.
+        assert_eq!(
+            state.set_panel_interacting(false),
+            FlyoutSchedule::ScheduleClose
+        );
+        let release_gen = state
+            .prepare_close_timer()
+            .expect("release before hover restoration arms close timer");
+        assert_eq!(state.set_panel_hovered(true), FlyoutSchedule::CancelClose);
+        assert!(!state.finish_close_timer(release_gen));
+        assert_eq!(state.active, Some(CapsuleFlyout::Speaker));
+    }
+
+    #[test]
+    fn releasing_drag_outside_panel_dismisses_hover_flyout() {
+        let mut state = CapsuleFlyoutState::default();
+        state.set_trigger_hovered(CapsuleFlyout::Mic, true);
+        state.set_panel_hovered(true);
+        state.set_trigger_hovered(CapsuleFlyout::Mic, false);
+
+        assert_eq!(
+            state.set_panel_interacting(true),
+            FlyoutSchedule::CancelClose
+        );
+        assert_eq!(state.set_panel_hovered(false), FlyoutSchedule::NoChange);
+        assert_eq!(state.prepare_close_timer(), None);
+
+        assert_eq!(
+            state.set_panel_interacting(false),
+            FlyoutSchedule::ScheduleClose
+        );
+        let close_gen = state
+            .prepare_close_timer()
+            .expect("releasing outside panel should schedule dismissal");
+        assert!(state.finish_close_timer(close_gen));
+        assert_eq!(state.active, None);
+    }
+
+    #[test]
+    fn switching_flyout_or_deactivating_window_clears_interaction_guard() {
+        let mut state = CapsuleFlyoutState::default();
+        state.set_trigger_hovered(CapsuleFlyout::Speaker, true);
+        assert_eq!(
+            state.set_panel_interacting(true),
+            FlyoutSchedule::CancelClose
+        );
+
+        assert_eq!(
+            state.set_trigger_hovered(CapsuleFlyout::Mic, true),
+            (true, FlyoutSchedule::CancelClose)
+        );
+        assert_eq!(
+            state.set_trigger_hovered(CapsuleFlyout::Mic, false),
+            (false, FlyoutSchedule::ScheduleClose)
+        );
+
+        assert_eq!(
+            state.set_panel_interacting(true),
+            FlyoutSchedule::CancelClose
+        );
+        assert_eq!(state.on_window_deactivated(), FlyoutSchedule::ScheduleClose);
+        let close_gen = state
+            .prepare_close_timer()
+            .expect("deactivated window should allow hover flyout dismissal");
+        assert!(state.finish_close_timer(close_gen));
+        assert_eq!(state.active, None);
+
+        // Click-triggered desktop audio picker stays open across window deactivation.
+        state.toggle_desktop_audio();
+        assert_eq!(state.on_window_deactivated(), FlyoutSchedule::NoChange);
+        assert_eq!(state.prepare_close_timer(), None);
+        assert_eq!(state.active, Some(CapsuleFlyout::DesktopAudio));
     }
 }

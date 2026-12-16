@@ -18,6 +18,7 @@ pub use pending::{AdminResourceCache, PendingOp};
 pub use telemetry::VoiceTelemetryStore;
 
 use crate::app::avatar::AvatarStore;
+use crate::app::overlay::CapsuleFlyoutState;
 use crate::i18n::AppLocale;
 use crate::platform::{DesktopWindowHost, TraySupport};
 use client_core::model::*;
@@ -143,13 +144,7 @@ pub struct AppStore {
     pub(super) member_menu: Option<MemberContextMenu>,
     pub(super) member_menu_detail: Option<UserDetail>,
     pub(super) server_menu: Option<ServerContextMenu>,
-    pub(super) capsule_flyout: Option<CapsuleFlyout>,
-    pub(super) desktop_other_sources_open: bool,
-    pub(super) desktop_trigger_hovered: bool,
-    pub(super) capsule_trigger_hovered: bool,
-    pub(super) capsule_panel_hovered: bool,
-    pub(super) capsule_submenu_hovered: bool,
-    pub(super) capsule_flyout_gen: u64,
+    pub(in crate::app) capsule_flyout: CapsuleFlyoutState,
     pub(super) capsule_flyout_close_task: Option<Task<()>>,
     pub(super) debug_panel_open: bool,
     pub(super) theme_mode: ThemeMode,
@@ -282,13 +277,7 @@ impl AppStore {
             member_menu: None,
             member_menu_detail: None,
             server_menu: None,
-            capsule_flyout: None,
-            desktop_other_sources_open: false,
-            desktop_trigger_hovered: false,
-            capsule_trigger_hovered: false,
-            capsule_panel_hovered: false,
-            capsule_submenu_hovered: false,
-            capsule_flyout_gen: 0,
+            capsule_flyout: CapsuleFlyoutState::default(),
             capsule_flyout_close_task: None,
             debug_panel_open: false,
             theme_mode: theme_preference_to_mode(settings.theme),
@@ -422,7 +411,7 @@ impl AppStore {
                     self.runtime.send_audio_command(
                         client_core::runtime::LocalAudioCommand::StopDesktopAudio,
                     );
-                    if self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio) {
+                    if self.capsule_flyout.active == Some(CapsuleFlyout::DesktopAudio) {
                         self.clear_capsule_flyout_state();
                     }
                     if !is_active_server {
@@ -502,13 +491,16 @@ impl AppStore {
                     self.runtime.send_audio_command(
                         client_core::runtime::LocalAudioCommand::StopDesktopAudio,
                     );
-                    if self.capsule_flyout == Some(CapsuleFlyout::DesktopAudio) {
+                    if self.capsule_flyout.active == Some(CapsuleFlyout::DesktopAudio) {
                         self.clear_capsule_flyout_state();
                     }
                 }
                 if !in_local_voice {
                     self.local_voice_validating = false;
                     self.pending_join_cue_channel = None;
+                    if self.capsule_flyout.active.is_some() {
+                        self.clear_capsule_flyout_state();
+                    }
                 }
                 if (!in_local_voice || self.is_self_server_muted_voice()) && self.ptt_active {
                     self.clear_ptt_active_silent();
