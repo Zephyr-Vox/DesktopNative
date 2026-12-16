@@ -54,11 +54,11 @@ pub enum ActiveOverlay {
 /// Tabs inside the client-local App Settings overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AppSettingsTab {
-    /// Client-local audio devices, voice capture, frame duration, and audio processing.
-    #[default]
-    Audio,
     /// Theme, UI language (`en` / `zh-CN`), window close behavior, and global shortcut bindings.
+    #[default]
     Appearance,
+    /// Client-local audio devices, voice capture, frame duration, and audio processing.
+    Audio,
 }
 
 /// Tabs inside the per-server Account Settings overlay.

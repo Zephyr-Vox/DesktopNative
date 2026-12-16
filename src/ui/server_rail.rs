@@ -263,7 +263,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.set_overlay(
-                                        ActiveOverlay::AppSettings(AppSettingsTab::Audio),
+                                        ActiveOverlay::AppSettings(AppSettingsTab::default()),
                                         cx,
                                     );
                                 });

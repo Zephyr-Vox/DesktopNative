@@ -153,8 +153,8 @@ impl AppSettingsView {
         self.last_synced_tab = Some(requested_tab);
 
         let page_ix = match requested_tab {
-            AppSettingsTab::Audio => 0,
-            AppSettingsTab::Appearance => 1,
+            AppSettingsTab::Appearance => 0,
+            AppSettingsTab::Audio => 1,
         };
         self.settings_state.update(cx, |state, cx| {
             state.set_selected_index(
@@ -1241,7 +1241,7 @@ impl Render for AppSettingsView {
 
         let requested_tab = match self.store.read(cx).active_overlay() {
             ActiveOverlay::AppSettings(tab) => tab,
-            _ => AppSettingsTab::Audio,
+            _ => AppSettingsTab::default(),
         };
         self.sync_selected_page(requested_tab, cx);
 
@@ -1252,8 +1252,8 @@ impl Render for AppSettingsView {
             .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_client").to_string())
-                    .page(self.build_audio_page(cx))
-                    .page(self.build_appearance_page(cx)),
+                    .page(self.build_appearance_page(cx))
+                    .page(self.build_audio_page(cx)),
             );
 
         v_flex()

@@ -14,7 +14,7 @@ pub mod platform;
 pub mod ui;
 
 use crate::fonts::{apply_global_font, load_embedded_fonts};
-use crate::i18n::{AppLocale, set_app_locale};
+use crate::i18n::{detect_system_locale, set_app_locale};
 use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
@@ -32,8 +32,8 @@ fn main() {
         )
         .try_init();
 
-    // Detect initial UI locale from environment while preserving `en` as fallback.
-    let initial_locale = detect_initial_locale();
+    // Detect initial UI locale from OS preferences while preserving `en` as fallback.
+    let initial_locale = detect_system_locale();
 
     // Launch GPUI application with the complete Lucide icon bundle.
     gpui_kit::application()
@@ -112,22 +112,6 @@ fn mock_mode_requested() -> bool {
         let lower = val.trim().to_ascii_lowercase();
         matches!(lower.as_str(), "1" | "true" | "yes" | "on")
     })
-}
-
-// Selects initial UI locale based on standard POSIX locale environment variables.
-fn detect_initial_locale() -> AppLocale {
-    for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(value) = std::env::var(var) {
-            let lower = value.to_ascii_lowercase();
-            if lower.starts_with("zh") {
-                return AppLocale::ZhCn;
-            }
-            if !lower.is_empty() && lower != "c" && lower != "posix" {
-                return AppLocale::En;
-            }
-        }
-    }
-    AppLocale::En
 }
 
 #[cfg(test)]

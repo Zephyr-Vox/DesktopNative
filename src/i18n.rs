@@ -21,12 +21,34 @@ impl AppLocale {
         }
     }
 
+    /// Attempts to map a BCP 47 or POSIX locale tag onto a supported [`AppLocale`].
+    ///
+    /// Returns `None` for unrecognized tags or neutral POSIX placeholders (`C`, `POSIX`) so an
+    /// ordered OS preference list can continue checking lower-priority tags before falling back to
+    /// [`AppLocale::En`].
+    pub fn try_from_tag(tag: &str) -> Option<Self> {
+        let base = tag.split(['.', '@']).next().unwrap_or("").trim();
+        let primary = base.split(['-', '_']).next().unwrap_or("").trim();
+        if primary.eq_ignore_ascii_case("en") {
+            Some(Self::En)
+        } else if primary.eq_ignore_ascii_case("zh") {
+            Some(Self::ZhCn)
+        } else {
+            None
+        }
+    }
+
+    /// Selects the first supported locale from an ordered preference list, falling back to
+    /// [`AppLocale::En`] when no candidate matches.
+    pub fn from_preferred_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Self {
+        tags.into_iter()
+            .find_map(Self::try_from_tag)
+            .unwrap_or(Self::En)
+    }
+
     /// Parses a locale code string into an [`AppLocale`], defaulting to [`AppLocale::En`].
     pub fn from_code(code: &str) -> Self {
-        match code {
-            "zh-CN" | "zh" | "zh_CN" => Self::ZhCn,
-            _ => Self::En,
-        }
+        Self::try_from_tag(code).unwrap_or(Self::En)
     }
 
     /// Returns all locales supported in the current build.
@@ -40,6 +62,13 @@ pub fn set_app_locale(locale: AppLocale) {
     let code = locale.code();
     rust_i18n::set_locale(code);
     gpui_kit::component::set_locale(code);
+}
+
+/// Detects the operating system's preferred UI locale, falling back to [`AppLocale::En`] when the
+/// OS language cannot be resolved or is unsupported.
+pub fn detect_system_locale() -> AppLocale {
+    let preferred: Vec<String> = sys_locale::get_locales().collect();
+    AppLocale::from_preferred_tags(preferred.iter().map(String::as_str))
 }
 
 /// Returns the currently active application locale.
@@ -144,6 +173,47 @@ mod tests {
             AppLocale::ZhCn
         );
         assert_eq!(AppLocale::from_code("unknown"), AppLocale::En);
+    }
+
+    #[test]
+    fn try_from_tag_and_preferred_tags_handle_os_formats_and_english_fallback() {
+        for tag in [
+            "zh",
+            "zh-CN",
+            "zh_CN.UTF-8",
+            "zh-Hans-CN",
+            "zh-SG",
+            "ZH-hans",
+        ] {
+            assert_eq!(AppLocale::try_from_tag(tag), Some(AppLocale::ZhCn), "{tag}");
+        }
+        for tag in ["en", "en-US", "en_GB.UTF-8", "EN-AU"] {
+            assert_eq!(AppLocale::try_from_tag(tag), Some(AppLocale::En), "{tag}");
+        }
+        for tag in ["", "C", "POSIX", "ja-JP", "fr-FR", "zha-CN"] {
+            assert_eq!(AppLocale::try_from_tag(tag), None, "{tag}");
+        }
+
+        assert_eq!(
+            AppLocale::from_preferred_tags(["zh-Hans-CN", "en-US"]),
+            AppLocale::ZhCn
+        );
+        assert_eq!(
+            AppLocale::from_preferred_tags(["en-US", "zh-CN"]),
+            AppLocale::En
+        );
+        assert_eq!(
+            AppLocale::from_preferred_tags(["ja-JP", "zh_CN.UTF-8"]),
+            AppLocale::ZhCn
+        );
+        assert_eq!(
+            AppLocale::from_preferred_tags(["C", "fr-FR", "de-DE"]),
+            AppLocale::En
+        );
+        assert_eq!(AppLocale::from_preferred_tags([]), AppLocale::En);
+
+        let detected = detect_system_locale();
+        assert!(matches!(detected, AppLocale::En | AppLocale::ZhCn));
     }
 
     #[test]
