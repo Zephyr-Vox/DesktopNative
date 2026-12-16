@@ -165,6 +165,44 @@ impl MockServer {
         perms.contains(&Permission::Wildcard) || perms.contains(&permission)
     }
 
+    // Resolves `(is_owner, max_rank, permissions)` for `user_id` at channel scope.
+    fn user_channel_authority(
+        &self,
+        user_id: SnowflakeId,
+        channel: &Channel,
+    ) -> Result<(bool, i64, BTreeSet<Permission>), AppError> {
+        let cfg = self
+            .resolve_permission_config(ScopeRef::channel(channel.id))?
+            .effective;
+        let is_owner = self.is_owner(user_id);
+        let mut max_rank = -1_i64;
+        let mut perms = BTreeSet::new();
+        for binding in self.bindings.iter().filter(|b| {
+            b.user_id == user_id
+                && match b.scope.scope_type {
+                    ScopeType::Server => true,
+                    ScopeType::Group => {
+                        channel.group_id.is_some() && b.scope.id == channel.group_id
+                    }
+                    ScopeType::Channel => b.scope.id == Some(channel.id),
+                }
+        }) {
+            if let Some(role) = self.roles.iter().find(|r| r.key == binding.role_key) {
+                max_rank = max_rank.max(role.rank);
+            }
+            if is_owner {
+                continue;
+            }
+            if let Some(grants) = cfg.get(&binding.role_key) {
+                perms.extend(grants.iter().copied());
+            }
+        }
+        if is_owner {
+            perms.insert(Permission::Wildcard);
+        }
+        Ok((is_owner, max_rank, perms))
+    }
+
     // Checks whether `user_id` can see `group`.
     fn can_see_group(&self, user_id: SnowflakeId, group: &ChannelGroup) -> bool {
         if self.is_owner(user_id) || group.visibility == Visibility::Public {
@@ -1342,26 +1380,50 @@ impl ClientBackend for MockBackend {
         Ok(())
     }
 
-    fn admin_kick_user(&mut self, server_id: &str, user_id: SnowflakeId) -> Result<(), AppError> {
+    fn kick_channel_member(
+        &mut self,
+        server_id: &str,
+        channel_id: SnowflakeId,
+        user_id: SnowflakeId,
+    ) -> Result<(), AppError> {
         let srv = self.server_mut(server_id)?;
-        if !srv.actor_has_perm(Permission::UserKick) {
+        let actor = srv.actor_id()?;
+        let channel = srv
+            .channels
+            .iter()
+            .find(|c| c.id == channel_id)
+            .cloned()
+            .ok_or(AppError::NotFound)?;
+        if !srv.can_see_channel(actor, &channel) {
+            return Err(AppError::NotFound);
+        }
+        let (actor_owner, actor_rank, actor_perms) = srv.user_channel_authority(actor, &channel)?;
+        if !actor_owner
+            && !actor_perms.contains(&Permission::Wildcard)
+            && !actor_perms.contains(&Permission::MemberKick)
+        {
             return Err(AppError::Forbidden);
         }
-        let actor = srv.actor_id()?;
-        if actor == user_id || srv.is_owner(user_id) {
-            return Err(AppError::ProtectedTarget);
+        if channel.mode != ChannelMode::Voice {
+            return Err(AppError::InvalidInput);
         }
         if !srv.users.iter().any(|u| u.id == user_id) {
             return Err(AppError::NotFound);
         }
-        srv.voice_memberships.retain(|m| m.user_id != user_id);
-        srv.presences.insert(
-            user_id,
-            UserPresence {
-                status: PresenceStatus::Offline,
-                activity: None,
-            },
-        );
+        let (target_owner, target_rank, _) = srv.user_channel_authority(user_id, &channel)?;
+        if actor == user_id || target_owner || (!actor_owner && actor_rank <= target_rank) {
+            return Err(AppError::ProtectedTarget);
+        }
+        let in_channel = srv
+            .voice_memberships
+            .iter()
+            .any(|m| m.channel_id == channel_id && m.user_id == user_id);
+        if !in_channel {
+            return Err(AppError::Conflict);
+        }
+        srv.voice_memberships
+            .retain(|m| !(m.channel_id == channel_id && m.user_id == user_id));
+        refresh_active_voice_signals(srv);
         Ok(())
     }
 
@@ -2366,5 +2428,129 @@ mod tests {
             mock.list_servers().into_iter().map(|s| s.id).collect();
         assert_eq!(ids.len(), mock.list_servers().len());
         assert!(ids.contains(&readded.id));
+    }
+
+    #[test]
+    fn kick_channel_member_evicts_voice_without_affecting_presence() {
+        let mut mock = MockBackend::new();
+        let alice = SnowflakeId(10_001);
+        let bob = SnowflakeId(10_002);
+        let carol = SnowflakeId(10_003);
+        let eve = SnowflakeId(10_005);
+        let ch_main_hall = SnowflakeId(30_001);
+        let ch_text = SnowflakeId(30_005);
+
+        let initial = mock.snapshot("zephyr-main").expect("initial snap");
+        assert!(initial.has_channel_perm(ch_main_hall, Permission::MemberKick));
+        assert!(
+            initial
+                .voice_memberships
+                .iter()
+                .any(|m| m.channel_id == ch_main_hall && m.user_id == carol)
+        );
+        assert!(
+            initial
+                .voice_memberships
+                .iter()
+                .any(|m| m.channel_id == ch_main_hall && m.user_id == bob)
+        );
+
+        // Plain member lacks `member.kick`.
+        mock.set_persona("zephyr-main", MockPersona::Member);
+        let member_snap = mock.snapshot("zephyr-main").expect("member snap");
+        assert!(!member_snap.has_channel_perm(ch_main_hall, Permission::MemberKick));
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_main_hall, carol),
+            Err(AppError::Forbidden)
+        );
+
+        // Admin holds `member.kick` and must obey self/rank/channel/membership checks.
+        mock.set_persona("zephyr-main", MockPersona::Admin);
+        let admin_snap = mock.snapshot("zephyr-main").expect("admin snap");
+        assert!(admin_snap.has_channel_perm(ch_main_hall, Permission::MemberKick));
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_main_hall, bob),
+            Err(AppError::ProtectedTarget)
+        );
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_main_hall, alice),
+            Err(AppError::ProtectedTarget)
+        );
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_text, carol),
+            Err(AppError::InvalidInput)
+        );
+        // Eve is in ch_squad, not ch_main_hall -> Conflict (`voice.not_in_channel`).
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_main_hall, eve),
+            Err(AppError::Conflict)
+        );
+
+        // Kick Carol from ch_main_hall: removes voice membership without altering presence/auth.
+        mock.kick_channel_member("zephyr-main", ch_main_hall, carol)
+            .expect("kick carol");
+        let after_carol = mock.snapshot("zephyr-main").expect("snap after carol kick");
+        assert!(
+            !after_carol
+                .voice_memberships
+                .iter()
+                .any(|m| m.channel_id == ch_main_hall && m.user_id == carol)
+        );
+        let carol_summary = after_carol
+            .users
+            .iter()
+            .find(|u| u.id == carol)
+            .expect("carol still in server");
+        assert_ne!(carol_summary.presence.status, PresenceStatus::Offline);
+        assert_eq!(
+            mock.list_servers()
+                .into_iter()
+                .find(|s| s.id == "zephyr-main")
+                .expect("main server")
+                .connection,
+            ServerConnectionState::Ready
+        );
+        // Re-kicking an already evicted member returns Conflict.
+        assert_eq!(
+            mock.kick_channel_member("zephyr-main", ch_main_hall, carol),
+            Err(AppError::Conflict)
+        );
+
+        // Kicked member stays online/Ready and can rejoin immediately.
+        mock.set_persona("zephyr-main", MockPersona::Owner);
+        mock.kick_channel_member("zephyr-main", ch_main_hall, bob)
+            .expect("owner kicks bob");
+        mock.set_persona("zephyr-main", MockPersona::Admin);
+        let bob_after = mock.snapshot("zephyr-main").expect("bob snap after kick");
+        assert!(
+            !bob_after
+                .voice_memberships
+                .iter()
+                .any(|m| m.channel_id == ch_main_hall && m.user_id == bob)
+        );
+        assert_eq!(
+            mock.list_servers()
+                .into_iter()
+                .find(|s| s.id == "zephyr-main")
+                .expect("main server")
+                .connection,
+            ServerConnectionState::Ready
+        );
+        mock.join_voice_channel("zephyr-main", ch_main_hall)
+            .expect("bob can rejoin immediately");
+        let bob_rejoined = mock.snapshot("zephyr-main").expect("bob rejoined");
+        assert!(
+            bob_rejoined
+                .voice_memberships
+                .iter()
+                .any(|m| m.channel_id == ch_main_hall && m.user_id == bob)
+        );
+        assert_eq!(
+            bob_rejoined
+                .self_state
+                .voice_authority
+                .map(|a| a.channel_id),
+            Some(ch_main_hall)
+        );
     }
 }

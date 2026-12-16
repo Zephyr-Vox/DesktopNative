@@ -91,8 +91,6 @@ pub enum AuthRevokedReason {
     PasswordChanged,
     /// Account password reset by an administrator.
     PasswordReset,
-    /// Account kicked by an administrator.
-    Kicked,
     /// Account banned by an administrator.
     Banned,
     /// Account deleted by an administrator.
@@ -246,8 +244,6 @@ pub enum Permission {
     UserUpdate,
     /// `user.delete` (server scope only).
     UserDelete,
-    /// `user.kick` (server scope only).
-    UserKick,
     /// `invite.manage` (server scope only).
     InviteManage,
     /// `group.create` (server scope only).
@@ -266,6 +262,8 @@ pub enum Permission {
     ChannelAnnounce,
     /// `member.mute` (server / group / channel scope).
     MemberMute,
+    /// `member.kick` (server / group / channel scope).
+    MemberKick,
 }
 
 impl Permission {
@@ -279,7 +277,6 @@ impl Permission {
             Self::UserRead => "user.read",
             Self::UserUpdate => "user.update",
             Self::UserDelete => "user.delete",
-            Self::UserKick => "user.kick",
             Self::InviteManage => "invite.manage",
             Self::GroupCreate => "group.create",
             Self::GroupManage => "group.manage",
@@ -289,6 +286,7 @@ impl Permission {
             Self::ChannelInvite => "channel.invite",
             Self::ChannelAnnounce => "channel.announce",
             Self::MemberMute => "member.mute",
+            Self::MemberKick => "member.kick",
         }
     }
 
@@ -302,7 +300,6 @@ impl Permission {
                 Self::UserRead,
                 Self::UserUpdate,
                 Self::UserDelete,
-                Self::UserKick,
                 Self::InviteManage,
                 Self::GroupCreate,
                 Self::GroupManage,
@@ -312,6 +309,7 @@ impl Permission {
                 Self::ChannelInvite,
                 Self::ChannelAnnounce,
                 Self::MemberMute,
+                Self::MemberKick,
             ],
             ScopeType::Group => vec![
                 Self::GroupManage,
@@ -321,12 +319,14 @@ impl Permission {
                 Self::ChannelInvite,
                 Self::ChannelAnnounce,
                 Self::MemberMute,
+                Self::MemberKick,
             ],
             ScopeType::Channel => vec![
                 Self::ChannelManage,
                 Self::ChannelInvite,
                 Self::ChannelAnnounce,
                 Self::MemberMute,
+                Self::MemberKick,
             ],
         }
     }

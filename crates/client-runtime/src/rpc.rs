@@ -1394,19 +1394,21 @@ impl ClientRuntime for SdkRuntime {
         })
     }
 
-    fn admin_kick_user(
+    fn kick_channel_member(
         &self,
         server_id: String,
+        channel_id: SnowflakeId,
         user_id: SnowflakeId,
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (_, client) = client_for(&shared, &server_id)?;
+            let ch_id = core_snowflake_to_sdk(channel_id)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
-                .users()
-                .kick(uid)
+                .channels()
+                .kick_member(ch_id, uid)
                 .await
                 .map(|_| ())
                 .map_err(|err| http_error_to_app_error(&err))

@@ -80,7 +80,7 @@ pub enum ServerSettingsTab {
     Overview,
     /// Channel groups, channels, and private ACL allowlists.
     Channels,
-    /// User management table (rename, reset password, kick, ban, delete).
+    /// User management table (rename, reset password, ban, delete).
     Members,
     /// Registration invite creation and revocation.
     Invites,

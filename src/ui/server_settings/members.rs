@@ -179,7 +179,7 @@ impl ServerSettingsView {
         self.render_mutes_tab(snap, window, cx).into_any_element()
     }
 
-    // Renders the server member management table (`user:read` / `user:update` / `user:kick` / `user:delete`).
+    // Renders the server member management table (`user:read` / `user:update` / `user:delete`).
     fn render_members_list(
         &self,
         snap: &ServerSnapshot,
@@ -211,7 +211,6 @@ impl ServerSettingsView {
                 .into_any_element();
         };
         let can_update = snap.has_server_perm(Permission::UserUpdate);
-        let can_kick = snap.has_server_perm(Permission::UserKick);
         let can_delete = snap.has_server_perm(Permission::UserDelete);
         let needle = self.members.search_query.trim().to_ascii_lowercase();
         let filtered_users: Vec<UserDetail> = users
@@ -377,42 +376,6 @@ impl ServerSettingsView {
                                                         store.clone(),
                                                         uid,
                                                         member_label.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
-                                        )
-                                    })
-                                    .when(can_kick && !destructive_protected, |row| {
-                                        let store = store.clone();
-                                        let member_label = member_label.clone();
-                                        row.child(
-                                            Button::new(("usr-kick", uid.raw() as u64))
-                                                .outline()
-                                                .small()
-                                                .disabled(row_busy)
-                                                .label(t!("app.server_settings.members.kick"))
-                                                .on_click(move |_, window, cx| {
-                                                    let store_confirm = store.clone();
-                                                    open_confirm_dialog(
-                                                        store.clone(),
-                                                        PendingOp::MemberAction(uid),
-                                                        "confirm-kick-member",
-                                                        t!("app.confirm.kick_member_title"),
-                                                        Some(member_label.clone().into()),
-                                                        t!("app.confirm.kick_member_desc"),
-                                                        t!("app.server_settings.members.kick"),
-                                                        move |window, cx| {
-                                                            with_store(
-                                                                &store_confirm,
-                                                                cx,
-                                                                |s, cx| {
-                                                                    s.admin_kick_user(
-                                                                        uid, true, window, cx,
-                                                                    );
-                                                                },
-                                                            );
-                                                        },
                                                         window,
                                                         cx,
                                                     );

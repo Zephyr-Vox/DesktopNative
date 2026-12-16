@@ -56,7 +56,7 @@ pub enum PendingOp {
     GroupAclMutate(SnowflakeId),
     /// Adding or removing a channel ACL entry (mutually exclusive per channel ETag).
     ChannelAclMutate(SnowflakeId),
-    /// Running an administrative action on a specific member (rename, reset, kick, ban, delete).
+    /// Running a moderation or administrative action on a specific member (rename, reset, voice kick, ban, delete).
     MemberAction(SnowflakeId),
     /// Creating a new registration invite code.
     CreateInvite,

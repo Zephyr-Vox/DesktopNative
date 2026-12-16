@@ -696,8 +696,12 @@ impl OnboardingView {
         let detail = match reason.trim() {
             "" => t!("app.onboarding.offline_desc").to_string(),
             "connection_replaced" => t!("app.onboarding.offline_reason_replaced").to_string(),
-            "tls_invalid_certificate" => t!("app.onboarding.offline_reason_tls_invalid").to_string(),
-            "session_limit_exceeded" => t!("app.onboarding.offline_reason_session_limit").to_string(),
+            "tls_invalid_certificate" => {
+                t!("app.onboarding.offline_reason_tls_invalid").to_string()
+            }
+            "session_limit_exceeded" => {
+                t!("app.onboarding.offline_reason_session_limit").to_string()
+            }
             other => format!("{} ({other})", t!("app.onboarding.offline_desc")),
         };
 

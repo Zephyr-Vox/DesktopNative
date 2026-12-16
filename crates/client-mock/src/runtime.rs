@@ -1187,9 +1187,10 @@ impl ClientRuntime for MockRuntime {
         })
     }
 
-    fn admin_kick_user(
+    fn kick_channel_member(
         &self,
         server_id: String,
+        channel_id: SnowflakeId,
         user_id: SnowflakeId,
     ) -> BoxFuture<'_, Result<(), AppError>> {
         self.inner.run_rpc(move |inner| {
@@ -1197,7 +1198,7 @@ impl ClientRuntime for MockRuntime {
                 .backend
                 .lock()
                 .expect("mock backend mutex poisoned")
-                .admin_kick_user(&server_id, user_id)?;
+                .kick_channel_member(&server_id, channel_id, user_id)?;
             inner.emit_full_state(&server_id);
             Ok(())
         })

@@ -218,8 +218,13 @@ pub trait ClientBackend: Send {
         new_password: &str,
     ) -> Result<(), AppError>;
 
-    /// Kicks a user from all active sessions.
-    fn admin_kick_user(&mut self, server_id: &str, user_id: SnowflakeId) -> Result<(), AppError>;
+    /// Kicks a member out of a voice channel without revoking their session.
+    fn kick_channel_member(
+        &mut self,
+        server_id: &str,
+        channel_id: SnowflakeId,
+        user_id: SnowflakeId,
+    ) -> Result<(), AppError>;
 
     /// Bans a user and revokes all active sessions.
     fn admin_ban_user(&mut self, server_id: &str, user_id: SnowflakeId) -> Result<(), AppError>;

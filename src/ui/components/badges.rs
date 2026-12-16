@@ -37,7 +37,6 @@ pub fn auth_revoked_message(reason: AuthRevokedReason) -> SharedString {
         AuthRevokedReason::RefreshReused => t!("app.auth_revoked.refresh_reused").into(),
         AuthRevokedReason::PasswordChanged => t!("app.auth_revoked.password_changed").into(),
         AuthRevokedReason::PasswordReset => t!("app.auth_revoked.password_reset").into(),
-        AuthRevokedReason::Kicked => t!("app.auth_revoked.kicked").into(),
         AuthRevokedReason::Banned => t!("app.auth_revoked.banned").into(),
         AuthRevokedReason::AccountDeleted => t!("app.auth_revoked.account_deleted").into(),
         AuthRevokedReason::AuthRevoked => t!("app.auth_revoked.auth_revoked").into(),

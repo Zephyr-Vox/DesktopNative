@@ -331,10 +331,11 @@ pub trait ClientRuntime: Send + Sync + 'static {
         new_password: String,
     ) -> BoxFuture<'_, Result<(), AppError>>;
 
-    /// Kicks a member from all active sessions.
-    fn admin_kick_user(
+    /// Kicks a member out of a voice channel without revoking their session.
+    fn kick_channel_member(
         &self,
         server_id: String,
+        channel_id: SnowflakeId,
         user_id: SnowflakeId,
     ) -> BoxFuture<'_, Result<(), AppError>>;
 

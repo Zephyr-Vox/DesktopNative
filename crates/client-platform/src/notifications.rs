@@ -8,7 +8,7 @@ pub enum NotificationUrgency {
     /// Standard informational desktop toast.
     #[default]
     Normal,
-    /// High-priority security or disconnection alert (e.g., kicked, banned, fingerprint mismatch).
+    /// High-priority security or disconnection alert (e.g., banned, fingerprint mismatch).
     Critical,
 }
 

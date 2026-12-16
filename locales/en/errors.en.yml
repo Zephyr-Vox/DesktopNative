@@ -20,7 +20,6 @@ app:
     toggle_syncing: "Syncing Indicator"
     inject_412: "Next Save 412 Conflict"
     revoke_private_channel: "Revoke Private Channel Access"
-    trigger_kicked: "Trigger Kicked Dialog"
     trigger_banned: "Trigger Banned Dialog"
     trigger_close_dialog: "Preview Close Dialog"
     reset_fixtures: "Reset Mock Data"

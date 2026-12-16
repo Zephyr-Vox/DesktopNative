@@ -189,7 +189,6 @@ pub fn localized_permission_label(perm: Permission) -> SharedString {
         Permission::UserRead => t!("app.server_settings.rbac.perm_user_read").into(),
         Permission::UserUpdate => t!("app.server_settings.rbac.perm_user_update").into(),
         Permission::UserDelete => t!("app.server_settings.rbac.perm_user_delete").into(),
-        Permission::UserKick => t!("app.server_settings.rbac.perm_user_kick").into(),
         Permission::InviteManage => t!("app.server_settings.rbac.perm_invite_manage").into(),
         Permission::GroupCreate => t!("app.server_settings.rbac.perm_group_create").into(),
         Permission::GroupManage => t!("app.server_settings.rbac.perm_group_manage").into(),
@@ -201,6 +200,7 @@ pub fn localized_permission_label(perm: Permission) -> SharedString {
         Permission::ChannelInvite => t!("app.server_settings.rbac.perm_channel_invite").into(),
         Permission::ChannelAnnounce => t!("app.server_settings.rbac.perm_channel_announce").into(),
         Permission::MemberMute => t!("app.server_settings.rbac.perm_member_mute").into(),
+        Permission::MemberKick => t!("app.server_settings.rbac.perm_member_kick").into(),
     }
 }
 

@@ -881,9 +881,10 @@ impl AppStore {
         );
     }
 
-    /// Kicks a user via admin action, optionally closing the active confirmation dialog.
-    pub fn admin_kick_user(
+    /// Kicks a member out of a voice channel, optionally closing the active confirmation dialog.
+    pub fn kick_channel_member(
         &mut self,
+        channel_id: SnowflakeId,
         user_id: SnowflakeId,
         close_dialog: bool,
         window: &mut Window,
@@ -895,9 +896,12 @@ impl AppStore {
             PendingOp::MemberAction(user_id),
             window,
             cx,
-            async move { runtime.admin_kick_user(server_id, user_id).await },
-            move |this, _unit, window, cx| {
-                this.refresh_loaded_users(cx);
+            async move {
+                runtime
+                    .kick_channel_member(server_id, channel_id, user_id)
+                    .await
+            },
+            move |_this, _unit, window, cx| {
                 if close_dialog {
                     window.close_dialog(cx);
                 }

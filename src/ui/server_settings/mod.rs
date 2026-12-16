@@ -344,7 +344,6 @@ impl ServerSettingsView {
                     .id("srv-members-workspace")
                     .keywords([
                         t!("app.server_settings.tab_members").to_string(),
-                        t!("app.server_settings.members.kick").to_string(),
                         t!("app.server_settings.members.ban").to_string(),
                         t!("app.server_settings.mutes.sub_muted").to_string(),
                         t!("app.server_settings.tab_mutes").to_string(),

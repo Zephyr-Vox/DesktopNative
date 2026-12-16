@@ -467,15 +467,15 @@ async fn auth_revoked_transitions_server_profile_and_clears_snapshot() {
         .expect("login");
     let ws_handle = ws_task.await.expect("ws ready");
 
-    ws_handle.send_auth_revoked(sdk::AuthRevokedReason::Kicked);
+    ws_handle.send_auth_revoked(sdk::AuthRevokedReason::Banned);
 
-    // Wait for `ServersChanged` carrying `ServerConnectionState::Revoked(Kicked)`.
+    // Wait for `ServersChanged` carrying `ServerConnectionState::Revoked(Banned)`.
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(ev) = channels.events.recv().await {
             if let RuntimeEvent::ServersChanged(servers) = ev
                 && servers.iter().any(|s| {
                     s.id == profile.id
-                        && s.connection == ServerConnectionState::Revoked(AuthRevokedReason::Kicked)
+                        && s.connection == ServerConnectionState::Revoked(AuthRevokedReason::Banned)
                 })
             {
                 return;
@@ -487,6 +487,206 @@ async fn auth_revoked_transitions_server_profile_and_clears_snapshot() {
     .expect("timed out waiting for auth.revoked transition");
 
     assert!(runtime.initial_snapshot(&profile.id).is_none());
+
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("voice-kicked");
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let control_id =
+        sdk::ControlConnectionId::parse_hex("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").expect("ctrl id");
+    let voice_sid_1 =
+        sdk::VoiceSessionId::parse_hex("cccccccccccccccccccccccccccccccc").expect("voice sid 1");
+    let voice_sid_2 =
+        sdk::VoiceSessionId::parse_hex("dddddddddddddddddddddddddddddddd").expect("voice sid 2");
+
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0_u8; 32]);
+    let mut udp_peer = MockUdpVoicePeer::bind(voice_sid_1, Some(&session_key))
+        .await
+        .expect("bind mock udp peer");
+    let udp_port = udp_peer.local_addr().port();
+
+    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    let profile = runtime.add_server(card).await.expect("add server");
+    runtime.set_active_server(&profile.id);
+
+    let snapshot = fixtures::sample_snapshot(uid, cid);
+    http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_handle = ws.enqueue_session();
+    let snap_for_ws = snapshot.clone();
+    let ws_task = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle, control_id, &snap_for_ws).await;
+        ws_handle
+    });
+    runtime
+        .login(profile.id.clone(), "alice".into(), "secret".into())
+        .await
+        .expect("login");
+    let ws_handle = ws_task.await.expect("ws ready");
+
+    // 1. Outbound channel voice kick triggers POST /api/v1/channels/{id}/members/{user_id}/kick.
+    http.enqueue_ok(204, &json!({}));
+    runtime
+        .kick_channel_member(
+            profile.id.clone(),
+            SnowflakeId::new(2001),
+            SnowflakeId::new(1002),
+        )
+        .await
+        .expect("kick_channel_member HTTP call");
+    assert!(http.recorded_requests().iter().any(|req| {
+        format!("{:?}", req.method).eq_ignore_ascii_case("post")
+            && req.url.path().ends_with("/channels/2001/members/1002/kick")
+    }));
+
+    // 2. Join voice locally, complete the initial UDP handshake, and confirm server authority projection.
+    let udp_task = tokio::spawn(async move {
+        udp_peer
+            .complete_handshake()
+            .await
+            .expect("complete udp handshake");
+        udp_peer
+    });
+    let join_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_1);
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let ws_handle = join_responder.await.expect("join responder");
+    let _udp_peer = udp_task.await.expect("udp task");
+
+    let authority_joined = sdk::VoiceAuthority {
+        channel_id: cid,
+        voice_session_id: voice_sid_1,
+        voice_authority_generation: 1.into(),
+        device_id: "desktop-test".to_owned(),
+        state: sdk::VoiceAuthorityState::Attached {
+            control_connection_id: control_id,
+        },
+    };
+    ws_handle.send_json(&json!({
+        "type": "state.event",
+        "data": {
+            "geid": "2",
+            "cursor": "cursor_2",
+            "scope": { "type": "server" },
+            "event_type": "voice.authority.updated",
+            "server_time": 2000,
+            "payload": {
+                "authority": authority_joined,
+                "previous_voice_session_id": null,
+                "reason": "joined"
+            }
+        }
+    }));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::SnapshotUpdated {
+                server_id,
+                snapshot: Some(snap),
+            } = ev
+                && server_id == profile.id
+                && snap.voice_stage == client_core::model::VoiceConnectionStage::Connected
+                && snap.self_state.voice_authority.is_some()
+            {
+                return;
+            }
+        }
+        panic!("event stream closed waiting for Connected voice stage");
+    })
+    .await
+    .expect("timed out waiting for Connected voice stage");
+
+    // 3. Server kicks local user from the voice channel: clears voice authority & stage while
+    // keeping WS control session `Ready` (never transitioning to Revoked/Unauthenticated).
+    ws_handle.send_json(&json!({
+        "type": "state.event",
+        "data": {
+            "geid": "3",
+            "cursor": "cursor_3",
+            "scope": { "type": "channel", "id": "2001" },
+            "event_type": "channel.member.left",
+            "server_time": 2001,
+            "payload": {
+                "user_id": "1001",
+                "channel_id": "2001"
+            }
+        }
+    }));
+    ws_handle.send_json(&json!({
+        "type": "state.event",
+        "data": {
+            "geid": "4",
+            "cursor": "cursor_4",
+            "scope": { "type": "server" },
+            "event_type": "voice.authority.updated",
+            "server_time": 2002,
+            "payload": {
+                "authority": null,
+                "previous_voice_session_id": voice_sid_1.to_hex(),
+                "reason": "kicked"
+            }
+        }
+    }));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(ev) = channels.events.recv().await {
+            match ev {
+                RuntimeEvent::ServersChanged(servers) => {
+                    if let Some(srv) = servers.iter().find(|s| s.id == profile.id) {
+                        assert_ne!(
+                            srv.connection,
+                            ServerConnectionState::Unauthenticated,
+                            "voice kick must not log user out"
+                        );
+                        assert!(
+                            !matches!(srv.connection, ServerConnectionState::Revoked(_)),
+                            "voice kick must not revoke auth session"
+                        );
+                    }
+                }
+                RuntimeEvent::SnapshotUpdated {
+                    server_id,
+                    snapshot: Some(snap),
+                } if server_id == profile.id
+                    && snap.self_state.voice_authority.is_none()
+                    && snap.voice_stage
+                        == client_core::model::VoiceConnectionStage::Disconnected =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("event stream closed waiting for voice eviction snapshot");
+    })
+    .await
+    .expect("timed out waiting for voice eviction snapshot");
+
+    assert_eq!(
+        runtime
+            .initial_servers()
+            .into_iter()
+            .find(|s| s.id == profile.id)
+            .expect("server present")
+            .connection,
+        ServerConnectionState::Ready
+    );
+
+    // 4. Immediately rejoin the same voice channel on the existing WS control session.
+    let rejoin_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_2);
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("immediate voice rejoin after kick must succeed");
+    let _ws_handle = rejoin_responder.await.expect("rejoin responder");
 
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);

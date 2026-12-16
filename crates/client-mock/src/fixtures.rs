@@ -100,12 +100,12 @@ pub fn default_server_permission_config() -> BTreeMap<String, BTreeSet<Permissio
         "moderator".to_string(),
         BTreeSet::from([
             Permission::UserRead,
-            Permission::UserKick,
             Permission::ChannelCreate,
             Permission::ChannelCreateTemporary,
             Permission::ChannelManage,
             Permission::ChannelInvite,
             Permission::MemberMute,
+            Permission::MemberKick,
         ]),
     );
     cfg.insert(

@@ -341,30 +341,6 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 }),
                         )
                         .child(
-                            Button::new("dbg-trigger-kicked")
-                                .danger()
-                                .outline()
-                                .small()
-                                .w_full()
-                                .label(t!("app.debug.trigger_kicked"))
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, _, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.run_debug(
-                                                |d, sid| {
-                                                    d.trigger_auth_revoked(
-                                                        sid,
-                                                        AuthRevokedReason::Kicked,
-                                                    );
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
                             Button::new("dbg-trigger-banned")
                                 .danger()
                                 .outline()

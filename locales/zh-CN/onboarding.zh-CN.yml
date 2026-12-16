@@ -57,7 +57,6 @@ app:
     refresh_reused: "检测到异常令牌复用，为保护账号安全已结束当前会话，请重新登录"
     password_changed: "账号密码已更新，请使用新密码重新登录"
     password_reset: "管理员已重置此账号的密码，请使用新密码重新登录"
-    kicked: "管理员已将此会话移出服务器，可重新登录以再次连接"
     banned: "此账号已被该服务器封禁"
     account_deleted: "此账号已被删除"
     auth_revoked: "登录凭证已失效，请重新登录"

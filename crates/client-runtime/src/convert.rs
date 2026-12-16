@@ -82,7 +82,6 @@ pub fn sdk_auth_revoked_reason(reason: &sdk::AuthRevokedReason) -> core::AuthRev
         sdk::AuthRevokedReason::RefreshReused => core::AuthRevokedReason::RefreshReused,
         sdk::AuthRevokedReason::PasswordChanged => core::AuthRevokedReason::PasswordChanged,
         sdk::AuthRevokedReason::PasswordReset => core::AuthRevokedReason::PasswordReset,
-        sdk::AuthRevokedReason::Kicked => core::AuthRevokedReason::Kicked,
         sdk::AuthRevokedReason::Banned => core::AuthRevokedReason::Banned,
         sdk::AuthRevokedReason::AccountDeleted => core::AuthRevokedReason::AccountDeleted,
         sdk::AuthRevokedReason::Unknown(_) => core::AuthRevokedReason::AuthRevoked,
@@ -199,7 +198,6 @@ pub fn core_permission_to_sdk(perm: core::Permission) -> sdk::Permission {
         core::Permission::UserRead => sdk::Permission::UserRead,
         core::Permission::UserUpdate => sdk::Permission::UserUpdate,
         core::Permission::UserDelete => sdk::Permission::UserDelete,
-        core::Permission::UserKick => sdk::Permission::UserKick,
         core::Permission::InviteManage => sdk::Permission::InviteManage,
         core::Permission::GroupCreate => sdk::Permission::GroupCreate,
         core::Permission::GroupManage => sdk::Permission::GroupManage,
@@ -209,6 +207,7 @@ pub fn core_permission_to_sdk(perm: core::Permission) -> sdk::Permission {
         core::Permission::ChannelInvite => sdk::Permission::ChannelInvite,
         core::Permission::ChannelAnnounce => sdk::Permission::ChannelAnnounce,
         core::Permission::MemberMute => sdk::Permission::MemberMute,
+        core::Permission::MemberKick => sdk::Permission::MemberKick,
     }
 }
 
@@ -223,7 +222,6 @@ pub fn sdk_permission_to_core(perm: &sdk::Permission) -> Option<core::Permission
         sdk::Permission::UserRead => Some(core::Permission::UserRead),
         sdk::Permission::UserUpdate => Some(core::Permission::UserUpdate),
         sdk::Permission::UserDelete => Some(core::Permission::UserDelete),
-        sdk::Permission::UserKick => Some(core::Permission::UserKick),
         sdk::Permission::InviteManage => Some(core::Permission::InviteManage),
         sdk::Permission::GroupCreate => Some(core::Permission::GroupCreate),
         sdk::Permission::GroupManage => Some(core::Permission::GroupManage),
@@ -233,6 +231,7 @@ pub fn sdk_permission_to_core(perm: &sdk::Permission) -> Option<core::Permission
         sdk::Permission::ChannelInvite => Some(core::Permission::ChannelInvite),
         sdk::Permission::ChannelAnnounce => Some(core::Permission::ChannelAnnounce),
         sdk::Permission::MemberMute => Some(core::Permission::MemberMute),
+        sdk::Permission::MemberKick => Some(core::Permission::MemberKick),
         sdk::Permission::Unknown(_) => None,
     }
 }

@@ -349,10 +349,12 @@ pub fn render_member_context_menu(
         && !target_detail_unknown
         && !target_is_owner
         && snap.has_server_perm(Permission::MemberMute);
+    let kick_channel_id = voice_ch_info.as_ref().map(|(ch_id, _)| *ch_id);
     let can_kick_member = !is_self
         && !target_detail_unknown
         && !target_is_owner
-        && snap.has_server_perm(Permission::UserKick);
+        && kick_channel_id
+            .is_some_and(|ch_id| snap.has_channel_perm(ch_id, Permission::MemberKick));
     let can_ban_member = !is_self
         && !target_detail_unknown
         && !target_is_owner
@@ -636,43 +638,51 @@ pub fn render_member_context_menu(
                                 .pt_2p5()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .when(can_kick_member, |list| {
-                                    list.child(
-                                        context_menu_button_loading(
-                                            "ctx-kick-member",
-                                            IconName::UserMinus,
-                                            t!("app.server_settings.members.kick"),
-                                            member_busy,
-                                        )
-                                        .ghost()
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                with_store(&store_kick, cx, |s, cx| {
-                                                    s.close_member_menu(cx);
-                                                });
-                                                let store_confirm = store_kick.clone();
-                                                open_confirm_dialog(
-                                                    store_kick.clone(),
-                                                    PendingOp::MemberAction(uid),
-                                                    "ctx-confirm-kick",
-                                                    t!("app.confirm.kick_member_title"),
-                                                    Some(nick_for_kick.clone().into()),
-                                                    t!("app.confirm.kick_member_desc"),
-                                                    t!("app.server_settings.members.kick"),
-                                                    move |window, cx| {
-                                                        with_store(&store_confirm, cx, |s, cx| {
-                                                            s.admin_kick_user(
-                                                                uid, true, window, cx,
+                                .when_some(
+                                    kick_channel_id.filter(|_| can_kick_member),
+                                    |list, kick_ch_id| {
+                                        list.child(
+                                            context_menu_button_loading(
+                                                "ctx-kick-member",
+                                                IconName::UserMinus,
+                                                t!("app.server_settings.members.kick"),
+                                                member_busy,
+                                            )
+                                            .ghost()
+                                            .on_click(
+                                                move |_, window, cx| {
+                                                    with_store(&store_kick, cx, |s, cx| {
+                                                        s.close_member_menu(cx);
+                                                    });
+                                                    let store_confirm = store_kick.clone();
+                                                    open_confirm_dialog(
+                                                        store_kick.clone(),
+                                                        PendingOp::MemberAction(uid),
+                                                        "ctx-confirm-kick",
+                                                        t!("app.confirm.kick_member_title"),
+                                                        Some(nick_for_kick.clone().into()),
+                                                        t!("app.confirm.kick_member_desc"),
+                                                        t!("app.server_settings.members.kick"),
+                                                        move |window, cx| {
+                                                            with_store(
+                                                                &store_confirm,
+                                                                cx,
+                                                                |s, cx| {
+                                                                    s.kick_channel_member(
+                                                                        kick_ch_id, uid, true,
+                                                                        window, cx,
+                                                                    );
+                                                                },
                                                             );
-                                                        });
-                                                    },
-                                                    window,
-                                                    cx,
-                                                );
-                                            },
-                                        ),
-                                    )
-                                })
+                                                        },
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            ),
+                                        )
+                                    },
+                                )
                                 .when(can_ban_member, |list| {
                                     list.child(
                                         context_menu_button(
