@@ -8,7 +8,7 @@ use crate::app::{
 use crate::ui::components::{
     HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status,
     danger_tag, hover_button, hover_expand_button, hover_labeled_button, hover_surface, lerp_oklab,
-    secondary_tag, signal_status_content, voice_member_mute_icons,
+    secondary_tag, signal_status_content, speaking_card_visual, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -27,7 +27,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Window, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -376,7 +377,9 @@ fn render_voice_stage(
                 } else if !is_self && mix.is_mic_muted() {
                     SpeakingRing::Muted
                 } else {
-                    SpeakingRing::Active
+                    SpeakingRing::Active {
+                        level: telemetry.speaking_level_for(active_sid, uid, is_self),
+                    }
                 };
                 let desktop_muted = !is_self && mix.is_desktop_muted();
                 let mute_icons = VoiceMemberMuteIcons::resolve(
@@ -390,6 +393,8 @@ fn render_voice_stage(
                 let store_right = store.clone();
                 let card_id = ("voice-card", uid.raw() as u64);
                 hover_surface(card_id, move |t, cx| {
+                    let base_bg = lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t);
+                    let card_visual = speaking_card_visual(speaking_ring, base_bg, cx);
                     v_flex()
                         .id(card_id)
                         .relative()
@@ -405,20 +410,22 @@ fn render_voice_stage(
                         .p_4()
                         .gap_3()
                         .rounded_xl()
-                        .bg(lerp_oklab(
-                            cx.theme().secondary,
-                            secondary_surface_hover(cx),
-                            t,
-                        ))
+                        .bg(card_visual.background)
                         .border_2()
-                        .border_color(match speaking_ring {
-                            SpeakingRing::Active => cx.theme().success,
-                            SpeakingRing::Muted => cx.theme().danger,
-                            SpeakingRing::None => cx.theme().border,
+                        .border_color(card_visual.border)
+                        .when(!card_visual.shadows.is_empty(), |card| {
+                            card.shadow(card_visual.shadows)
                         })
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
+                        .when_some(card_visual.backlight_bottom, |card, glow_bottom| {
+                            card.child(div().absolute().inset_0().rounded_xl().bg(linear_gradient(
+                                0.0,
+                                linear_color_stop(glow_bottom, 0.0),
+                                linear_color_stop(cx.theme().transparent, 0.45),
+                            )))
+                        })
                         .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                             cx.stop_propagation();
                             with_store(&store_left, cx, |s, cx| {

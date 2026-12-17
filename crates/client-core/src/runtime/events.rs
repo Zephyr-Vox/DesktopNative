@@ -4,7 +4,7 @@ use crate::model::{
     AppError, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings,
     LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId, SoundCue, VoiceStats,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// High-frequency, droppable voice diagnostic and speaking-activity projection.
@@ -17,6 +17,11 @@ pub struct VoiceTelemetry {
     pub server_id: String,
     /// User IDs currently detected as speaking in the active voice channel.
     pub speaking_users: BTreeSet<SnowflakeId>,
+    /// Per-speaker normalized perceptual loudness in `0.0..=1.0` for audio-reactive speaking UI.
+    ///
+    /// Local user reflects post-APM microphone RMS; remote peers reflect heard post-gain RMS
+    /// (locally muted or deafened peers are omitted so UI can fall back cleanly).
+    pub speaking_levels: BTreeMap<SnowflakeId, f32>,
     /// User IDs currently streaming desktop audio (`channel_type = 2`) in the active voice channel.
     pub desktop_audio_users: BTreeSet<SnowflakeId>,
     /// Filtered post-APM local microphone RMS level in dBFS while an active voice session owns capture.

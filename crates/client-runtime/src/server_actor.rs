@@ -75,6 +75,8 @@ pub struct RuntimeShared {
     pub local_speaking: AtomicBool,
     /// Filtered post-APM local microphone RMS level in dBFS (`f32::NAN` sentinel = unavailable).
     pub local_input_dbfs_bits: AtomicU32,
+    /// Latest audible post-gain remote voice RMS levels in dBFS keyed by participant Snowflake ID.
+    pub remote_voice_dbfs: StdMutex<BTreeMap<SnowflakeId, f32>>,
     /// Guard ensuring [`Self::shutdown_async`] executes at most once.
     pub shutdown_started: AtomicBool,
 }
@@ -469,6 +471,10 @@ impl RuntimeShared {
             self.local_speaking.store(false, Ordering::Release);
             self.local_input_dbfs_bits
                 .store(f32::NAN.to_bits(), Ordering::Release);
+            self.remote_voice_dbfs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.audio.set_server_mute_state(false, false);
             self.audio.set_server_overloaded(false);
             self.audio.attach_voice_session(None);
@@ -1172,6 +1178,22 @@ fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTele
     } else {
         None
     };
+    let mut speaking_levels: BTreeMap<SnowflakeId, f32> = BTreeMap::new();
+    if owns_voice {
+        let remote_dbfs = shared
+            .remote_voice_dbfs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        for &uid in &speaking_users {
+            if Some(uid) == self_voice_id {
+                if let Some(db) = local_input_dbfs {
+                    speaking_levels.insert(uid, client_core::model::dbfs_to_speaking_level(db));
+                }
+            } else if let Some(&db) = remote_dbfs.get(&uid) {
+                speaking_levels.insert(uid, client_core::model::dbfs_to_speaking_level(db));
+            }
+        }
+    }
     let desktop_audio_users = active
         .speakers(sdk::StreamTypeId::DESKTOP_AUDIO)
         .map(|set| {
@@ -1193,6 +1215,7 @@ fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTele
     VoiceTelemetry {
         server_id: slot.id.clone(),
         speaking_users,
+        speaking_levels,
         desktop_audio_users,
         local_input_dbfs,
         stats: stats_opt,

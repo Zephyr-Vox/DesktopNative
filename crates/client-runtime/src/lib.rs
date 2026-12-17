@@ -22,12 +22,12 @@ use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
 };
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
-use client_core::model::{AppError, ServerConnectionState, VoiceStats};
+use client_core::model::{AppError, ServerConnectionState, SnowflakeId, VoiceStats};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
 };
 use client_platform::{AudioDeviceInventory, PlatformBundle, PowerNetworkEvent};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, RwLock, Weak};
 use std::time::Duration;
@@ -170,6 +170,7 @@ impl SdkRuntime {
             audio_self_state: StdMutex::new(initial_audio_self_state),
             local_speaking: AtomicBool::new(false),
             local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
+            remote_voice_dbfs: StdMutex::new(BTreeMap::new()),
             shutdown_started: AtomicBool::new(false),
         });
 
@@ -329,6 +330,21 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
             _ => f32::NAN.to_bits(),
         };
         shared.local_input_dbfs_bits.store(bits, Ordering::Release);
+        if let Some(owner_sid) = shared.voice_owner_server_id()
+            && let Ok(slot) = shared.slot(&owner_sid)
+        {
+            shared.emit_telemetry_if_active(&slot);
+        }
+    }
+
+    fn on_remote_voice_levels_changed(&self, levels: BTreeMap<SnowflakeId, f32>) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        *shared
+            .remote_voice_dbfs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = levels;
         if let Some(owner_sid) = shared.voice_owner_server_id()
             && let Ok(slot) = shared.slot(&owner_sid)
         {

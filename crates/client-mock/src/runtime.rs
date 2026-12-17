@@ -187,9 +187,20 @@ impl MockRuntimeInner {
                 ..VoiceTelemetry::default()
             };
         };
+        let speaking_levels = snap
+            .speaking_users
+            .iter()
+            .enumerate()
+            .map(|(idx, &uid)| {
+                let phase = (snap.voice_stats.latency_ms as f32 * 0.45) + (idx as f32 * 1.7);
+                let wave = 0.5 + 0.5 * phase.sin();
+                (uid, 0.30 + 0.65 * wave)
+            })
+            .collect();
         VoiceTelemetry {
             server_id: server_id.to_string(),
             speaking_users: snap.speaking_users,
+            speaking_levels,
             desktop_audio_users: snap.desktop_audio_users,
             local_input_dbfs: None,
             stats: Some(snap.voice_stats),

@@ -309,15 +309,18 @@ pub fn render_member_context_menu(
         && store_ref.is_ptt_active()
         && !local_audio.is_mic_muted()
         && !self_server_voice_muted;
+    let telemetry = store_ref.telemetry().read(cx);
     let speaking = same_local_voice
         && !self_server_voice_muted
-        && (store_ref.telemetry().read(cx).is_speaking(active_sid, uid) || is_ptt_speaking);
+        && (telemetry.is_speaking(active_sid, uid) || is_ptt_speaking);
     let speaking_ring = if !speaking {
         SpeakingRing::None
     } else if !is_self && mix.is_mic_muted() {
         SpeakingRing::Muted
     } else {
-        SpeakingRing::Active
+        SpeakingRing::Active {
+            level: telemetry.speaking_level_for(active_sid, uid, is_self),
+        }
     };
     let voice_ch_info = voice_channel.map(|ch| (ch.id, ch.name.clone()));
 

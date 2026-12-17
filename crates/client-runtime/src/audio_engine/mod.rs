@@ -30,6 +30,12 @@ pub trait AudioRuntimeCallback: Send + Sync + 'static {
         let _ = input_dbfs;
     }
 
+    /// Notifies the runtime when audible post-gain remote voice loudness (in dBFS) changes
+    /// significantly for any participant, or clears to an empty map on detach.
+    fn on_remote_voice_levels_changed(&self, levels: BTreeMap<SnowflakeId, f32>) {
+        let _ = levels;
+    }
+
     /// Notifies the runtime when local desktop audio capture stops (explicitly, on failed start,
     /// or because the target process exited).
     fn on_desktop_capture_ended(&self, reason: Option<String>);

@@ -511,7 +511,9 @@ fn render_channel_block(
                         } else if !is_self && mix.is_mic_muted() {
                             SpeakingRing::Muted
                         } else {
-                            SpeakingRing::Active
+                            SpeakingRing::Active {
+                                level: telemetry.speaking_level_for(active_sid, uid, is_self),
+                            }
                         };
                         let desktop_muted = !is_self && mix.is_desktop_muted();
                         let mute_icons = VoiceMemberMuteIcons::resolve(

@@ -4,7 +4,7 @@
 //! settings and onboarding overlays to ignore 30Hz voice telemetry ticks completely while the
 //! live workspace stays responsive.
 
-use client_core::model::{SnowflakeId, VoiceStats};
+use client_core::model::{SnowflakeId, VoiceStats, dbfs_to_speaking_level};
 use client_core::runtime::VoiceTelemetry;
 use gpui_kit::Context;
 
@@ -30,6 +30,37 @@ impl VoiceTelemetryStore {
     /// Returns `true` when `user_id` is currently reported as speaking on `server_id`.
     pub fn is_speaking(&self, server_id: &str, user_id: SnowflakeId) -> bool {
         self.current.server_id == server_id && self.current.speaking_users.contains(&user_id)
+    }
+
+    /// Returns the normalized perceptual speaking loudness (`0.0..=1.0`) for `user_id` on
+    /// `server_id`, if live post-APM (local) or post-gain (remote) metering is available.
+    pub fn speaking_level(&self, server_id: &str, user_id: SnowflakeId) -> Option<f32> {
+        if self.current.server_id != server_id {
+            return None;
+        }
+        self.current
+            .speaking_levels
+            .get(&user_id)
+            .copied()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 1.0))
+    }
+
+    /// Returns the normalized perceptual speaking loudness (`0.0..=1.0`) for `user_id` on
+    /// `server_id`, falling back to live local microphone RMS for `is_self` (e.g. during Push-to-Talk
+    /// onset before `local_speaking` round-trips).
+    pub fn speaking_level_for(
+        &self,
+        server_id: &str,
+        user_id: SnowflakeId,
+        is_self: bool,
+    ) -> Option<f32> {
+        self.speaking_level(server_id, user_id).or_else(|| {
+            is_self
+                .then(|| self.local_input_dbfs())
+                .flatten()
+                .map(dbfs_to_speaking_level)
+        })
     }
 
     /// Returns `true` when `user_id` is currently streaming remote desktop audio on `server_id`.

@@ -884,6 +884,25 @@ pub const VAD_METER_MAX_DBFS: f32 = -5.0;
 /// Default voice activity activation threshold in dBFS (`-36.0 dB`).
 pub const DEFAULT_VAD_THRESHOLD_DBFS: f32 = -36.0;
 
+/// Lower dBFS bound mapped to `0.0` for audio-reactive speaking glow intensity (`-55.0 dB`).
+pub const SPEAKING_LEVEL_MIN_DBFS: f32 = -55.0;
+
+/// Upper dBFS bound mapped to `1.0` for audio-reactive speaking glow intensity (`-10.0 dB`).
+pub const SPEAKING_LEVEL_MAX_DBFS: f32 = -10.0;
+
+/// Maps a filtered RMS loudness value in dBFS into a perceptual speaking intensity in `0.0..=1.0`.
+///
+/// Uses a gentle `0.85` gamma curve across `-55.0..=-10.0 dBFS` so quiet whispers sit visibly
+/// above zero, normal conversational speech lands around `0.55..=0.75`, and loud peaks reach `1.0`.
+pub fn dbfs_to_speaking_level(dbfs: f32) -> f32 {
+    if !dbfs.is_finite() {
+        return 0.0;
+    }
+    let span = (SPEAKING_LEVEL_MAX_DBFS - SPEAKING_LEVEL_MIN_DBFS).max(1.0);
+    let linear = ((dbfs - SPEAKING_LEVEL_MIN_DBFS) / span).clamp(0.0, 1.0);
+    linear.powf(0.85)
+}
+
 /// Normalizes a persisted or UI VAD activation threshold into dBFS (`-65.0..=-5.0`).
 ///
 /// Legacy `settings.json` files stored a non-negative `0.0..=100.0` sensitivity percentage
@@ -2122,6 +2141,23 @@ mod tests {
             normalize_vad_threshold_dbfs(f32::INFINITY),
             DEFAULT_VAD_THRESHOLD_DBFS
         );
+    }
+
+    #[test]
+    fn dbfs_to_speaking_level_maps_speech_range_monotonically() {
+        assert_eq!(dbfs_to_speaking_level(f32::NAN), 0.0);
+        assert_eq!(dbfs_to_speaking_level(f32::NEG_INFINITY), 0.0);
+        assert_eq!(dbfs_to_speaking_level(-80.0), 0.0);
+        assert_eq!(dbfs_to_speaking_level(SPEAKING_LEVEL_MIN_DBFS), 0.0);
+        assert_eq!(dbfs_to_speaking_level(SPEAKING_LEVEL_MAX_DBFS), 1.0);
+        assert_eq!(dbfs_to_speaking_level(0.0), 1.0);
+
+        let whisper = dbfs_to_speaking_level(-46.0);
+        let normal = dbfs_to_speaking_level(-28.0);
+        let loud = dbfs_to_speaking_level(-15.0);
+        assert!(whisper > 0.15 && whisper < 0.35, "whisper={whisper}");
+        assert!(normal > 0.55 && normal < 0.75, "normal={normal}");
+        assert!(loud > 0.85 && loud < 0.96, "loud={loud}");
     }
 
     #[test]

@@ -190,6 +190,15 @@ pub fn source_key_for(user_id: SnowflakeId, stream_type: StreamTypeId) -> Option
     Some(SourceKey { source, stream })
 }
 
+/// Recovers the participant [`SnowflakeId`] from a remote voice (`StreamTypeId::MIC`) [`SourceKey`].
+pub fn user_id_from_voice_source_key(key: SourceKey) -> Option<SnowflakeId> {
+    if key.stream.get() != u16::from(StreamTypeId::MIC.get()) {
+        return None;
+    }
+    let raw = i64::try_from(key.source.get()).ok()?;
+    Some(SnowflakeId::new(raw))
+}
+
 /// Maps an inbound ZVX1 [`StreamTypeId`] to its AudioKit [`StreamKind`].
 pub const fn stream_kind_for(stream_type: StreamTypeId) -> Option<StreamKind> {
     match stream_type.get() {
@@ -471,5 +480,15 @@ mod tests {
         assert_eq!(inspect_opus_packet_duration(&[]), None);
         assert_eq!(inspect_opus_packet_duration(&[0x03]), None);
         assert_eq!(inspect_opus_packet_duration(&[0x03, 0x00]), None);
+    }
+
+    #[test]
+    fn voice_source_key_round_trips_user_id_and_ignores_desktop_stream() {
+        let uid = SnowflakeId::new(987_654_321);
+        let mic_key = source_key_for(uid, StreamTypeId::MIC).expect("mic key");
+        let desktop_key = source_key_for(uid, StreamTypeId::DESKTOP_AUDIO).expect("desktop key");
+
+        assert_eq!(user_id_from_voice_source_key(mic_key), Some(uid));
+        assert_eq!(user_id_from_voice_source_key(desktop_key), None);
     }
 }

@@ -4,7 +4,7 @@ use crate::audio_engine::cues::{DecodedCueBank, decode_embedded_cues};
 use crate::audio_engine::mapping::{
     DEFAULT_MAX_PAYLOAD_BYTES, inspect_opus_packet_duration, map_device_id, map_settings,
     parse_desktop_capture_target, percent_to_gain, source_key_for, stream_kind_for,
-    stream_type_for,
+    stream_type_for, user_id_from_voice_source_key,
 };
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
@@ -25,7 +25,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 use zephyrvox_sdk::{OutboundMedia, StreamTypeId, VoiceSession};
 
-// Minimum dB delta required before forwarding a new local input level sample to UI telemetry.
+// Minimum dB delta required before forwarding a new local/remote voice level sample to UI telemetry.
 const INPUT_METER_DELTA_DB: f32 = 0.8;
 
 fn encode_opt_dbfs(value: Option<f32>) -> u32 {
@@ -46,6 +46,7 @@ struct BridgeShared {
     callback: RwLock<Option<Arc<dyn AudioRuntimeCallback>>>,
     last_local_speaking: AtomicBool,
     last_local_input_dbfs_bits: AtomicU32,
+    last_remote_voice_dbfs: StdMutex<BTreeMap<SnowflakeId, f32>>,
 }
 
 impl BridgeShared {
@@ -55,6 +56,7 @@ impl BridgeShared {
             callback: RwLock::new(None),
             last_local_speaking: AtomicBool::new(false),
             last_local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
+            last_remote_voice_dbfs: StdMutex::new(BTreeMap::new()),
         }
     }
 
@@ -64,7 +66,16 @@ impl BridgeShared {
             self.last_local_input_dbfs_bits
                 .swap(f32::NAN.to_bits(), Ordering::AcqRel),
         );
-        if (speaking_changed || prev_dbfs.is_some())
+        let remote_cleared = {
+            let mut guard = self
+                .last_remote_voice_dbfs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let had_any = !guard.is_empty();
+            guard.clear();
+            had_any
+        };
+        if (speaking_changed || prev_dbfs.is_some() || remote_cleared)
             && let Some(cb) = self
                 .callback
                 .read()
@@ -76,6 +87,9 @@ impl BridgeShared {
             }
             if prev_dbfs.is_some() {
                 cb.on_local_input_level_changed(None);
+            }
+            if remote_cleared {
+                cb.on_remote_voice_levels_changed(BTreeMap::new());
             }
         }
     }
@@ -156,7 +170,32 @@ impl EngineEventSink for AudioKitSink {
                 .store(encode_opt_dbfs(next_dbfs), Ordering::Release);
         }
 
-        if (speaking_changed || level_changed)
+        let mut next_remote: BTreeMap<SnowflakeId, f32> = BTreeMap::new();
+        for (key, db) in telemetry.remote_voice_levels {
+            if db.is_finite()
+                && let Some(uid) = user_id_from_voice_source_key(key)
+            {
+                next_remote.insert(uid, db);
+            }
+        }
+        let remote_changed = {
+            let mut prev = self
+                .shared
+                .last_remote_voice_dbfs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let changed = prev.len() != next_remote.len()
+                || next_remote.iter().any(|(uid, &db)| {
+                    prev.get(uid)
+                        .is_none_or(|&old| (old - db).abs() >= INPUT_METER_DELTA_DB)
+                });
+            if changed {
+                *prev = next_remote.clone();
+            }
+            changed
+        };
+
+        if (speaking_changed || level_changed || remote_changed)
             && let Some(cb) = self
                 .shared
                 .callback
@@ -169,6 +208,9 @@ impl EngineEventSink for AudioKitSink {
             }
             if level_changed {
                 cb.on_local_input_level_changed(next_dbfs);
+            }
+            if remote_changed {
+                cb.on_remote_voice_levels_changed(next_remote);
             }
         }
     }
