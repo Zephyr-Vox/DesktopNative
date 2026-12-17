@@ -38,20 +38,22 @@ fn clamped_move_policy(duration: Duration, cx: &App) -> Transition {
     Transition::new(duration).ease(move |progress| easing.sample(progress).clamp(0.0, 1.0))
 }
 
-// Tracks pointer hover per `ElementId` and samples eased `0.0..=1.0` transition progress.
+// Tracks pointer hover per `ElementId` while `track_hover` holds and samples eased
+// `0.0..=1.0` color transition progress while `animate_color` holds.
 fn sample_hover_progress(
     id: &ElementId,
-    enabled: bool,
+    animate_color: bool,
+    track_hover: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> (Entity<bool>, f32) {
     let hovered_state = window.use_keyed_state((id.clone(), "hover-state"), cx, |_, _| false);
-    // Clear stale hover state when interactivity disables mid-hover so a subsequent re-enable
-    // starts from rest without reading an outdated `true` flag.
-    if !enabled && *hovered_state.read(cx) {
+    // Clear stale hover state when hover tracking stops so subsequent re-enables start from rest
+    // without reading an outdated `true` flag.
+    if !track_hover && *hovered_state.read(cx) {
         hovered_state.update(cx, |hovered, _| *hovered = false);
     }
-    let target = if enabled && *hovered_state.read(cx) {
+    let target = if animate_color && *hovered_state.read(cx) {
         1.0_f32
     } else {
         0.0_f32
@@ -125,7 +127,8 @@ where
     F: FnOnce(f32, &App) -> Stateful<Div> + 'static,
 {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (hovered_state, progress) = sample_hover_progress(&self.id, self.enabled, window, cx);
+        let (hovered_state, progress) =
+            sample_hover_progress(&self.id, self.enabled, self.enabled, window, cx);
         let element = (self.build)(progress, cx);
         let enabled = self.enabled;
         let extra = self.on_hover;
@@ -360,7 +363,8 @@ impl HoverButton {
         self
     }
 
-    /// Disables the button and pauses hover animation while preserving native disabled colors.
+    /// Disables the button and pauses hover color animation while preserving native disabled colors.
+    /// Expanding hover buttons continue tracking pointer hover to reveal their label when disabled.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -396,11 +400,11 @@ impl Selectable for HoverButton {
 impl RenderOnce for HoverButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let interactive = !(self.disabled || self.loading || self.selected || self.open);
-        let (hovered_state, progress) = sample_hover_progress(&self.id, interactive, window, cx);
+        let track_hover = interactive || (self.expand_on_hover && !self.loading);
+        let (hovered_state, progress) =
+            sample_hover_progress(&self.id, interactive, track_hover, window, cx);
         let expand_t = if self.expand_on_hover {
-            let target = if !(self.disabled || self.loading)
-                && (self.keep_expanded || *hovered_state.read(cx))
-            {
+            let target = if !self.loading && (self.keep_expanded || *hovered_state.read(cx)) {
                 1.0_f32
             } else {
                 0.0_f32
@@ -423,7 +427,7 @@ impl RenderOnce for HoverButton {
             .selected(self.selected)
             .open(self.open);
 
-        if interactive {
+        button = if interactive {
             let palette = self.kind.palette(cx);
             let bg = lerp_oklab(palette.idle_bg, palette.hover_bg, progress);
             let fg = lerp_oklab(palette.idle_fg, palette.hover_fg, progress);
@@ -438,26 +442,31 @@ impl RenderOnce for HoverButton {
                 .hover(bg)
                 .hover_foreground(fg)
                 .active(palette.active_bg);
-            button = button
+            button
                 .custom(variant)
                 .bg(bg)
                 .text_color(fg)
                 .when_some(palette.border, |btn, border| {
                     btn.border_1().border_color(border)
-                });
+                })
+        } else {
+            self.kind.apply_static(button, cx)
+        };
+
+        let built = (self.build)(button, expand_t, window);
+        if track_hover {
             // Observe pointer hover via a transparent `Normal` hitbox wrapper instead of
             // `Button::on_hover`: `gpui-component`'s `Button::render` registers a second
             // `.on_hover` inside `ManagedTooltipExt::managed_tooltip_with` whenever a button has
             // a tooltip, which triggers GPUI's single-`on_hover`-per-element debug panic.
             return HoverObserver {
                 hovered_state,
-                child: (self.build)(button, expand_t, window),
+                child: built,
             }
             .into_any_element();
         }
 
-        button = self.kind.apply_static(button, cx);
-        (self.build)(button, expand_t, window)
+        built
     }
 }
 

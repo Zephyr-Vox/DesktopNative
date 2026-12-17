@@ -30,6 +30,8 @@ app:
     desktop_audio_badge: "Desktop Audio"
     audio_settings: "Audio Settings"
     share_audio: "Share Audio"
+    record: "Record"
+    soundboard: "Soundboard"
     speaking: "Speaking"
     diagnostics_title: "Voice Quality"
     latency: "Latency"

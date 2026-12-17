@@ -778,6 +778,13 @@ fn render_floating_voice_capsule(
                         cx,
                     )
                 })
+                .child(
+                    hover_button("capsule-record", HoverButtonKind::Secondary, |btn| {
+                        btn.icon(Icon::new(IconName::Disc))
+                            .accessibility_label(t!("app.voice.record"))
+                    })
+                    .disabled(true),
+                )
                 .child({
                     let store_btn = store.clone();
                     let audio_proc_open = active_flyout == Some(CapsuleFlyout::AudioProcessing);
@@ -860,6 +867,16 @@ fn render_floating_voice_capsule(
                         cx,
                     )
                 })
+                .child(
+                    hover_expand_button(
+                        "capsule-soundboard",
+                        HoverButtonKind::Secondary,
+                        IconName::Sparkles,
+                        t!("app.voice.soundboard"),
+                        |btn| btn,
+                    )
+                    .disabled(true),
+                )
                 .child(render_capsule_hover_slot(
                     "capsule-signal-slot",
                     CapsuleFlyout::Signal,

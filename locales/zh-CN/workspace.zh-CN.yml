@@ -30,6 +30,8 @@ app:
     desktop_audio_badge: "桌面音频"
     audio_settings: "音频设置"
     share_audio: "共享音频"
+    record: "录制"
+    soundboard: "语音包"
     speaking: "正在说话"
     diagnostics_title: "语音连接质量"
     latency: "延迟"
