@@ -881,8 +881,8 @@ pub const VAD_METER_MIN_DBFS: f32 = -65.0;
 /// Maximum dBFS represented on the Settings real-time microphone input meter and VAD threshold slider.
 pub const VAD_METER_MAX_DBFS: f32 = -5.0;
 
-/// Default voice activity activation threshold in dBFS (`-36.0 dB`).
-pub const DEFAULT_VAD_THRESHOLD_DBFS: f32 = -36.0;
+/// Default voice activity activation threshold in dBFS (`-40.0 dB`).
+pub const DEFAULT_VAD_THRESHOLD_DBFS: f32 = -40.0;
 
 /// Lower dBFS bound mapped to `0.0` for audio-reactive speaking glow intensity (`-55.0 dB`).
 pub const SPEAKING_LEVEL_MIN_DBFS: f32 = -55.0;

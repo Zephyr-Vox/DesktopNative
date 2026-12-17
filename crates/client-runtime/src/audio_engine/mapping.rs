@@ -49,7 +49,7 @@ pub fn vad_threshold_to_input_mode(threshold_dbfs: f32) -> InputMode {
     let enter_dbfs = normalize_vad_threshold_dbfs(threshold_dbfs);
     let exit_dbfs = (enter_dbfs - VAD_HYSTERESIS_DB).max(-100.0);
     // Scale RNN speech probability from 0.65 (-65 dBFS easiest) up to 0.90 (-5 dBFS strictest),
-    // landing near 0.77 at the -36 dBFS default to suppress stationary fan/room floor noise.
+    // landing near 0.75 at the -40 dBFS default to suppress stationary fan/room floor noise.
     let span = (VAD_METER_MAX_DBFS - VAD_METER_MIN_DBFS).max(1.0);
     let strictness = ((enter_dbfs - VAD_METER_MIN_DBFS) / span).clamp(0.0, 1.0);
     let speech_probability_threshold = (0.65 + 0.25 * strictness).clamp(0.65, 0.90);
