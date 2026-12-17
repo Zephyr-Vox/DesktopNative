@@ -28,6 +28,8 @@ app:
     desktop_audio_on: "Share Desktop Audio"
     desktop_audio_off: "Stop Desktop Audio"
     desktop_audio_badge: "Desktop Audio"
+    audio_settings: "Audio Settings"
+    share_audio: "Share Audio"
     speaking: "Speaking"
     diagnostics_title: "Voice Quality"
     latency: "Latency"

@@ -17,6 +17,7 @@ use gpui_kit::{
     Window, prelude::FluentBuilder as _, transparent_white,
 };
 use std::rc::Rc;
+use std::time::Duration;
 
 // Updates a keyed boolean flag and notifies observers only when its value changes.
 pub(super) fn set_flag(flag: &Entity<bool>, value: bool, cx: &mut App) {
@@ -31,12 +32,10 @@ pub(super) fn set_flag(flag: &Entity<bool>, value: bool, cx: &mut App) {
 // Extra hover callback composed alongside internal hover tracking.
 type HoverListener = Rc<dyn Fn(&bool, &mut Window, &mut App)>;
 
-// Returns GPUI-kit's fast hover color transition policy with output clamped to `[0, 1]`.
-fn hover_transition_policy(cx: &App) -> Transition {
-    let motion = cx.theme().motion_tokens();
-    let easing = motion.easing_move.clone();
-    Transition::new(motion.duration_fast)
-        .ease(move |progress| easing.sample(progress).clamp(0.0, 1.0))
+// Returns a clamped `easing_move` transition policy over `duration`.
+fn clamped_move_policy(duration: Duration, cx: &App) -> Transition {
+    let easing = cx.theme().motion_tokens().easing_move.clone();
+    Transition::new(duration).ease(move |progress| easing.sample(progress).clamp(0.0, 1.0))
 }
 
 // Tracks pointer hover per `ElementId` and samples eased `0.0..=1.0` transition progress.
@@ -60,7 +59,7 @@ fn sample_hover_progress(
     let progress = transition(
         (id.clone(), "hover-progress"),
         target,
-        hover_transition_policy(cx),
+        clamped_move_policy(cx.theme().motion_tokens().duration_fast, cx),
         window,
         cx,
     )
@@ -298,6 +297,9 @@ impl ButtonPalette {
     }
 }
 
+// Boxed `Button` builder invoked with resolved hover expansion (`0.0..=1.0`) and window context.
+type HoverButtonBuilder = Box<dyn FnOnce(Button, f32, &Window) -> AnyElement>;
+
 /// Renders a `gpui-kit` [`Button`] with smooth Oklab background and foreground hover transitions
 /// while preserving native disabled, loading, selected, active-press, focus-ring, and popover
 /// trigger behavior.
@@ -309,7 +311,9 @@ pub struct HoverButton {
     loading: bool,
     selected: bool,
     open: bool,
-    build: Box<dyn FnOnce(Button) -> AnyElement>,
+    expand_on_hover: bool,
+    keep_expanded: bool,
+    build: HoverButtonBuilder,
 }
 
 impl HoverButton {
@@ -319,6 +323,22 @@ impl HoverButton {
         R: IntoElement + 'static,
         F: FnOnce(Button) -> R + 'static,
     {
+        let mut button = Self::new_expanding(id, kind, move |btn, _, _| build(btn));
+        button.expand_on_hover = false;
+        button
+    }
+
+    // Creates an expanding [`HoverButton`] passing live expansion progress (`0.0..=1.0`) from the
+    // same keyed hover state so color and width animations always move in lockstep.
+    pub(super) fn new_expanding<F, R>(
+        id: impl Into<ElementId>,
+        kind: HoverButtonKind,
+        build: F,
+    ) -> Self
+    where
+        R: IntoElement + 'static,
+        F: FnOnce(Button, f32, &Window) -> R + 'static,
+    {
         Self {
             id: id.into(),
             kind,
@@ -326,8 +346,18 @@ impl HoverButton {
             loading: false,
             selected: false,
             open: false,
-            build: Box::new(move |btn| build(btn).into_any_element()),
+            expand_on_hover: true,
+            keep_expanded: false,
+            build: Box::new(move |btn, expand_t, window| {
+                build(btn, expand_t, window).into_any_element()
+            }),
         }
+    }
+
+    /// Keeps an expanding hover button open while an associated popover or flyout remains visible.
+    pub fn keep_expanded(mut self, keep_expanded: bool) -> Self {
+        self.keep_expanded = keep_expanded;
+        self
     }
 
     /// Disables the button and pauses hover animation while preserving native disabled colors.
@@ -367,6 +397,25 @@ impl RenderOnce for HoverButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let interactive = !(self.disabled || self.loading || self.selected || self.open);
         let (hovered_state, progress) = sample_hover_progress(&self.id, interactive, window, cx);
+        let expand_t = if self.expand_on_hover {
+            let target = if !(self.disabled || self.loading)
+                && (self.keep_expanded || *hovered_state.read(cx))
+            {
+                1.0_f32
+            } else {
+                0.0_f32
+            };
+            transition(
+                (self.id.clone(), "hover-expand"),
+                target,
+                clamped_move_policy(cx.theme().motion_tokens().duration_normal, cx),
+                window,
+                cx,
+            )
+            .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
         let mut button = Button::new(self.id)
             .disabled(self.disabled)
@@ -402,13 +451,13 @@ impl RenderOnce for HoverButton {
             // a tooltip, which triggers GPUI's single-`on_hover`-per-element debug panic.
             return HoverObserver {
                 hovered_state,
-                child: (self.build)(button),
+                child: (self.build)(button, expand_t, window),
             }
             .into_any_element();
         }
 
         button = self.kind.apply_static(button, cx);
-        (self.build)(button)
+        (self.build)(button, expand_t, window)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Standardized icon-label buttons, menu rows, signal meters, and settings dropdown triggers.
 
+use crate::fonts::app_root_font;
 use crate::ui::components::hover::{HoverButton, HoverButtonKind, hover_button, set_flag};
 use crate::ui::tokens::tabular_numerals;
 use client_core::model::CongestionLevel;
@@ -12,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    RenderOnce, SharedString, Styled as _, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::rc::Rc;
 
@@ -278,6 +279,88 @@ where
         build(apply_context_menu_button(btn, icon, label, loading))
     })
     .loading(loading)
+}
+
+// Measures single-line `text_sm` (`0.875rem`) label width in pixels using the app root font so
+// collapsed-to-expanded button sizing stays exact across locales without hardcoded widths.
+fn measure_button_label_width(label: &SharedString, window: &Window) -> f32 {
+    if label.is_empty() {
+        return 0.0;
+    }
+    let run = TextRun {
+        len: label.len(),
+        font: app_root_font(),
+        color: Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let font_size = window.rem_size() * 0.875;
+    let layout = window
+        .text_system()
+        .layout_line(label.clone(), font_size, &[run], None);
+    f32::from(layout.width).ceil()
+}
+
+/// Creates a compact `32px` icon [`HoverButton`] that smoothly expands horizontally on pointer
+/// hover (or while [`HoverButton::keep_expanded`] holds) to reveal `label`, then contracts back
+/// to an icon at rest.
+pub fn hover_expand_button<F, R>(
+    id: impl Into<ElementId>,
+    kind: HoverButtonKind,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    build: F,
+) -> HoverButton
+where
+    R: IntoElement + 'static,
+    F: FnOnce(Button) -> R + 'static,
+{
+    let label = label.into();
+    HoverButton::new_expanding(id, kind, move |btn, expand_t, window| {
+        const COLLAPSED_PAD_PX: f32 = 8.0;
+        const EXPANDED_PAD_PX: f32 = 10.0;
+
+        let label_gap = icon_label_gap(Size::Medium);
+        let pad_x = px(COLLAPSED_PAD_PX + (EXPANDED_PAD_PX - COLLAPSED_PAD_PX) * expand_t);
+        let accessible_label = label.clone();
+
+        let content = h_flex()
+            .items_center()
+            .child(Icon::new(icon).with_size(Size::Medium).flex_shrink_0())
+            .when(expand_t > 0.0, |row| {
+                let label_w = measure_button_label_width(&label, window);
+                let label_slot_w = px((f32::from(label_gap) + label_w) * expand_t);
+                let label_alpha = ((expand_t - 0.1) / 0.9).clamp(0.0, 1.0);
+                row.child(
+                    div()
+                        .w(label_slot_w)
+                        .overflow_hidden()
+                        .flex_shrink_0()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .pl(label_gap)
+                                .opacity(label_alpha)
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .line_height(icon_label_line_height(Size::Medium))
+                                        .text_sm()
+                                        .whitespace_nowrap()
+                                        .child(label),
+                                ),
+                        ),
+                )
+            });
+
+        build(
+            btn.with_size(Size::Medium)
+                .px(pad_x)
+                .accessibility_label(accessible_label)
+                .child(content),
+        )
+    })
 }
 
 /// Builds the balanced 5-bar signal strength meter and tabular-numeral status label row.

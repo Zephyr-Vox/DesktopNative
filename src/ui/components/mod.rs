@@ -28,8 +28,8 @@ pub use badges::{
     voice_member_mute_icons, warning_tag,
 };
 pub use buttons::{
-    IconLabel, hover_context_menu_button, hover_labeled_button, setting_dropdown_button,
-    signal_status_content,
+    IconLabel, hover_context_menu_button, hover_expand_button, hover_labeled_button,
+    setting_dropdown_button, signal_status_content,
 };
 pub use forms::{
     inline_notice, render_server_card_preview, searchable_select, setting_divided_row,

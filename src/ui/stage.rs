@@ -7,8 +7,8 @@ use crate::app::{
 };
 use crate::ui::components::{
     HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status,
-    danger_tag, hover_button, hover_labeled_button, hover_surface, lerp_oklab, secondary_tag,
-    signal_status_content, voice_member_mute_icons,
+    danger_tag, hover_button, hover_expand_button, hover_labeled_button, hover_surface, lerp_oklab,
+    secondary_tag, signal_status_content, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -780,28 +780,30 @@ fn render_floating_voice_capsule(
                 })
                 .child({
                     let store_btn = store.clone();
+                    let audio_proc_open = active_flyout == Some(CapsuleFlyout::AudioProcessing);
                     render_capsule_hover_slot(
                         "capsule-audio-proc-slot",
                         CapsuleFlyout::AudioProcessing,
                         Anchor::BottomLeft,
                         store,
-                        hover_button(
+                        hover_expand_button(
                             "capsule-audio-proc",
                             HoverButtonKind::Secondary,
+                            IconName::AudioLines,
+                            t!("app.voice.audio_settings"),
                             move |btn| {
-                                btn.icon(Icon::new(IconName::AudioLines)).on_click(
-                                    move |_, _, cx| {
-                                        with_store(&store_btn, cx, |s, cx| {
-                                            s.close_capsule_flyout(cx);
-                                            s.set_overlay(
-                                                ActiveOverlay::AppSettings(AppSettingsTab::Audio),
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                )
+                                btn.on_click(move |_, _, cx| {
+                                    with_store(&store_btn, cx, |s, cx| {
+                                        s.close_capsule_flyout(cx);
+                                        s.set_overlay(
+                                            ActiveOverlay::AppSettings(AppSettingsTab::Audio),
+                                            cx,
+                                        );
+                                    });
+                                })
                             },
-                        ),
+                        )
+                        .keep_expanded(audio_proc_open),
                         audio_proc_flyout,
                         cx,
                     )
@@ -809,6 +811,8 @@ fn render_floating_voice_capsule(
                 .child({
                     let server_muted_desktop = snap.is_self_server_muted_desktop();
                     let desktop_disabled = !desktop_supported || server_muted_desktop;
+                    let desktop_open =
+                        active_flyout == Some(CapsuleFlyout::DesktopAudio) && desktop_supported;
                     let sharing_desktop = desktop_supported
                         && local_audio.local_desktop_audio_sharing
                         && !server_muted_desktop;
@@ -827,24 +831,30 @@ fn render_floating_voice_capsule(
                         CapsuleFlyout::DesktopAudio,
                         Anchor::BottomLeft,
                         store,
-                        hover_button("capsule-desktop-audio", kind, move |btn| {
-                            btn.when(!desktop_supported, |btn| {
-                                btn.tooltip(t!("app.voice.desktop_audio_unsupported"))
-                            })
-                            .when(desktop_supported && server_muted_desktop, |btn| {
-                                btn.tooltip(t!("app.voice.self_muted_desktop"))
-                            })
-                            .icon(Icon::new(if sharing_desktop {
+                        hover_expand_button(
+                            "capsule-desktop-audio",
+                            kind,
+                            if sharing_desktop {
                                 IconName::Monitor
                             } else {
                                 IconName::MonitorOff
-                            }))
-                            .on_click(move |_, _, cx| {
-                                with_store(&store_btn, cx, |s, cx| {
-                                    s.toggle_desktop_audio_flyout(cx)
-                                });
-                            })
-                        })
+                            },
+                            t!("app.voice.share_audio"),
+                            move |btn| {
+                                btn.when(!desktop_supported, |btn| {
+                                    btn.tooltip(t!("app.voice.desktop_audio_unsupported"))
+                                })
+                                .when(desktop_supported && server_muted_desktop, |btn| {
+                                    btn.tooltip(t!("app.voice.self_muted_desktop"))
+                                })
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store_btn, cx, |s, cx| {
+                                        s.toggle_desktop_audio_flyout(cx)
+                                    });
+                                })
+                            },
+                        )
+                        .keep_expanded(desktop_open)
                         .disabled(desktop_disabled),
                         desktop_flyout,
                         cx,

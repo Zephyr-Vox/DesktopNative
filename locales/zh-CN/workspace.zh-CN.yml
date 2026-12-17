@@ -28,6 +28,8 @@ app:
     desktop_audio_on: "共享桌面音频"
     desktop_audio_off: "停止桌面音频"
     desktop_audio_badge: "桌面音频"
+    audio_settings: "音频设置"
+    share_audio: "共享音频"
     speaking: "正在说话"
     diagnostics_title: "语音连接质量"
     latency: "延迟"
