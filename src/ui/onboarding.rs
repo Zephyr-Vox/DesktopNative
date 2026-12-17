@@ -678,9 +678,9 @@ impl OnboardingView {
                 .no_truncate(),
             )
             .child(modal_body_text(
-                format!(
-                    "{} (v{server_version})",
-                    t!("app.onboarding.protocol_mismatch_desc")
+                t!(
+                    "app.onboarding.protocol_mismatch_desc",
+                    version = server_version
                 ),
                 cx,
             ))
