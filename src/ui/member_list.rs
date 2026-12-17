@@ -3,6 +3,7 @@
 use crate::app::{AppStore, MemberContextMenu, with_store};
 use crate::ui::components::{
     IconLabel, SpeakingRing, avatar_with_status, compact_role_tag, format_activity_text,
+    hover_surface, lerp_oklab,
 };
 use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
 use client_core::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
@@ -105,7 +106,9 @@ fn render_member_section(
                 .as_ref()
                 .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
-            let primary_role = store_ref.user_primary_role(snap, uid);
+            let primary_role = store_ref
+                .user_primary_role(snap, uid)
+                .map(|role| (role.key.clone(), role.display_name.clone()));
             let avatar_name = if is_self {
                 snap.self_state.avatar.as_deref()
             } else {
@@ -114,22 +117,28 @@ fn render_member_section(
             let avatar_image = store_ref.avatar_source(avatar_name);
             let status = presence.status;
 
-            h_flex()
-                .id(("dir-member-row", uid.raw() as u64))
-                .w_full()
-                .min_w_0()
-                .h(MEMBER_ROW_HEIGHT)
-                .px_2()
-                .gap_2()
-                .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                .on_mouse_down(MouseButton::Left, {
-                    let store = store.clone();
-                    move |event, _, cx| {
+            let row_id = ("dir-member-row", uid.raw() as u64);
+            let store_left = store.clone();
+            let store_right = store.clone();
+            hover_surface(row_id, move |t, cx| {
+                h_flex()
+                    .id(row_id)
+                    .w_full()
+                    .min_w_0()
+                    .h(MEMBER_ROW_HEIGHT)
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(lerp_oklab(
+                        cx.theme().transparent,
+                        cx.theme().sidebar_accent,
+                        t,
+                    ))
+                    .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                         cx.stop_propagation();
-                        with_store(&store, cx, |s, cx| {
+                        with_store(&store_left, cx, |s, cx| {
                             s.open_member_menu(
                                 MemberContextMenu {
                                     user_id: uid,
@@ -139,13 +148,10 @@ fn render_member_section(
                                 cx,
                             );
                         });
-                    }
-                })
-                .on_mouse_down(MouseButton::Right, {
-                    let store = store.clone();
-                    move |event, _, cx| {
+                    })
+                    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                         cx.stop_propagation();
-                        with_store(&store, cx, |s, cx| {
+                        with_store(&store_right, cx, |s, cx| {
                             s.open_member_menu(
                                 MemberContextMenu {
                                     user_id: uid,
@@ -155,61 +161,60 @@ fn render_member_section(
                                 cx,
                             );
                         });
-                    }
-                })
-                .child(avatar_with_status(
-                    &nick,
-                    avatar_image,
-                    Size::Small,
-                    Some(status),
-                    SpeakingRing::None,
-                    cx,
-                ))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .line_height(px(16.))
-                                        .truncate()
-                                        .text_xs()
-                                        .font_medium()
-                                        .text_color(cx.theme().sidebar_foreground)
-                                        .child(nick),
-                                )
-                                .when_some(primary_role, |row, role| {
-                                    row.child(
-                                        compact_role_tag(&role.key, role.display_name.clone())
-                                            .flex_shrink_0(),
+                    })
+                    .child(avatar_with_status(
+                        &nick,
+                        avatar_image,
+                        Size::Small,
+                        Some(status),
+                        SpeakingRing::None,
+                        cx,
+                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .font_medium()
+                                            .text_color(cx.theme().sidebar_foreground)
+                                            .child(nick),
                                     )
-                                }),
-                        )
-                        .when_some(act_text, |col, text| {
-                            if is_private_act {
-                                col.child(
-                                    IconLabel::new(IconName::EyeOff, text)
-                                        .xsmall()
-                                        .color(cx.theme().muted_foreground),
-                                )
-                            } else {
-                                col.child(
-                                    div()
-                                        .line_height(px(16.))
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(text),
-                                )
-                            }
-                        }),
-                )
+                                    .when_some(primary_role, |row, (role_key, role_name)| {
+                                        row.child(
+                                            compact_role_tag(&role_key, role_name).flex_shrink_0(),
+                                        )
+                                    }),
+                            )
+                            .when_some(act_text, |col, text| {
+                                if is_private_act {
+                                    col.child(
+                                        IconLabel::new(IconName::EyeOff, text)
+                                            .xsmall()
+                                            .color(cx.theme().muted_foreground),
+                                    )
+                                } else {
+                                    col.child(
+                                        div()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(text),
+                                    )
+                                }
+                            }),
+                    )
+            })
         }))
 }

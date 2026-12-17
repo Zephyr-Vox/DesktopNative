@@ -4,21 +4,16 @@ use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
 };
 use crate::ui::components::{
-    context_menu_button, context_menu_button_loading, server_monogram, success_tag, warning_tag,
+    HoverButtonKind, hover_button, hover_context_menu_button, hover_surface, lerp_oklab,
+    server_monogram, success_tag, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
-use crate::ui::tokens::{
-    POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_active, secondary_surface_hover,
-};
+use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover};
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, StyledExt as _, ThemeMode, ThemeStyled as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
-    h_flex,
-    scroll::ScrollableElement as _,
-    tooltip::Tooltip,
-    v_flex,
+    ActiveTheme as _, Icon, StyledExt as _, ThemeMode, ThemeStyled as _, h_flex,
+    scroll::ScrollableElement as _, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -49,14 +44,6 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
         ThemeMode::Dark => IconName::Sun,
         ThemeMode::Light => IconName::Moon,
     };
-
-    // High-contrast full-tile hover style matching the 38x38 server tiles above.
-    let rail_tool_variant = ButtonCustomVariant::new(cx)
-        .color(cx.theme().transparent)
-        .foreground(cx.theme().muted_foreground)
-        .hover(secondary_surface_hover(cx))
-        .hover_foreground(cx.theme().foreground)
-        .active(secondary_surface_active(cx));
 
     v_flex()
         .w(SERVER_RAIL_WIDTH)
@@ -137,64 +124,69 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                     .bg(cx.theme().primary),
                             )
                         })
-                        .child(
-                            div()
-                                .relative()
-                                .size(RAIL_TILE_SIZE)
-                                .rounded_lg()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .font_semibold()
-                                .bg(if is_active {
-                                    cx.theme().primary
-                                } else {
-                                    cx.theme().secondary
-                                })
-                                .text_color(if is_active {
-                                    cx.theme().primary_foreground
-                                } else {
-                                    cx.theme().secondary_foreground
-                                })
-                                .when(!is_active, |this| {
-                                    this.hover(|s| {
-                                        s.bg(secondary_surface_hover(cx))
-                                            .text_color(cx.theme().foreground)
+                        .child({
+                            let monogram = server_monogram(&srv.display_name);
+                            hover_surface(("server-rail-tile", idx), move |t, cx| {
+                                div()
+                                    .id(("server-rail-tile", idx))
+                                    .relative()
+                                    .size(RAIL_TILE_SIZE)
+                                    .rounded_lg()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .bg(if is_active {
+                                        cx.theme().primary
+                                    } else {
+                                        lerp_oklab(
+                                            cx.theme().secondary,
+                                            secondary_surface_hover(cx),
+                                            t,
+                                        )
                                     })
-                                })
-                                .child(server_monogram(&srv.display_name))
-                                .when_some(badge_color, |this, color| {
-                                    this.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(-2.))
-                                            .right(px(-2.))
-                                            .size(px(10.))
-                                            .rounded_full()
-                                            .bg(color)
-                                            .border_2()
-                                            .border_color(cx.theme().title_bar),
-                                    )
-                                }),
-                        )
+                                    .text_color(if is_active {
+                                        cx.theme().primary_foreground
+                                    } else {
+                                        lerp_oklab(
+                                            cx.theme().secondary_foreground,
+                                            cx.theme().foreground,
+                                            t,
+                                        )
+                                    })
+                                    .child(monogram)
+                                    .when_some(badge_color, |this, color| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(-2.))
+                                                .right(px(-2.))
+                                                .size(px(10.))
+                                                .rounded_full()
+                                                .bg(color)
+                                                .border_2()
+                                                .border_color(cx.theme().title_bar),
+                                        )
+                                    })
+                            })
+                            .enabled(!is_active)
+                        })
                 }))
-                .child(
-                    Button::new("rail-add-server")
-                        .outline()
-                        .size(RAIL_TILE_SIZE)
-                        .rounded_lg()
-                        .icon(Icon::new(IconName::Plus).size(px(18.)))
-                        .tooltip(t!("app.rail.add_server"))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
+                .child({
+                    let store = store.clone();
+                    hover_button("rail-add-server", HoverButtonKind::Outline, move |btn| {
+                        btn.size(RAIL_TILE_SIZE)
+                            .rounded_lg()
+                            .icon(Icon::new(IconName::Plus).size(px(18.)))
+                            .tooltip(t!("app.rail.add_server"))
+                            .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.set_overlay(ActiveOverlay::AddServer, cx);
                                 });
-                            }
-                        }),
-                ),
+                            })
+                    })
+                }),
         )
         .child(
             v_flex()
@@ -208,28 +200,26 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                     #[cfg(feature = "mock-runtime")]
                     {
                         this.when(has_debug, |this| {
-                            this.child(
-                                Button::new("rail-debug-panel")
-                                    .map(|btn| {
-                                        if debug_open {
-                                            btn.primary()
-                                        } else {
-                                            btn.custom(rail_tool_variant)
-                                        }
-                                    })
-                                    .size(RAIL_TILE_SIZE)
-                                    .rounded_lg()
-                                    .icon(Icon::new(IconName::Bug).size(px(18.)))
-                                    .tooltip(t!("app.rail.debug_panel"))
-                                    .on_click({
-                                        let store = store.clone();
-                                        move |_, _, cx| {
+                            let store = store.clone();
+                            this.child(hover_button(
+                                "rail-debug-panel",
+                                if debug_open {
+                                    HoverButtonKind::Primary
+                                } else {
+                                    HoverButtonKind::RailTool
+                                },
+                                move |btn| {
+                                    btn.size(RAIL_TILE_SIZE)
+                                        .rounded_lg()
+                                        .icon(Icon::new(IconName::Bug).size(px(18.)))
+                                        .tooltip(t!("app.rail.debug_panel"))
+                                        .on_click(move |_, _, cx| {
                                             with_store(&store, cx, |s, cx| {
                                                 s.toggle_debug_panel(cx)
                                             });
-                                        }
-                                    }),
-                            )
+                                        })
+                                },
+                            ))
                         })
                     }
                     #[cfg(not(feature = "mock-runtime"))]
@@ -237,41 +227,37 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                         this
                     }
                 })
-                .child(
-                    Button::new("rail-theme-toggle")
-                        .custom(rail_tool_variant)
-                        .size(RAIL_TILE_SIZE)
-                        .rounded_lg()
-                        .icon(Icon::new(theme_icon).size(px(18.)))
-                        .tooltip(t!("app.title_bar.toggle_theme"))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
+                .child({
+                    let store = store.clone();
+                    hover_button("rail-theme-toggle", HoverButtonKind::RailTool, move |btn| {
+                        btn.size(RAIL_TILE_SIZE)
+                            .rounded_lg()
+                            .icon(Icon::new(theme_icon).size(px(18.)))
+                            .tooltip(t!("app.title_bar.toggle_theme"))
+                            .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.set_theme_mode(next_theme, cx);
                                 });
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("rail-app-settings")
-                        .custom(rail_tool_variant)
-                        .size(RAIL_TILE_SIZE)
-                        .rounded_lg()
-                        .icon(Icon::new(IconName::Settings).size(px(18.)))
-                        .tooltip(t!("app.rail.app_settings"))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
+                            })
+                    })
+                })
+                .child({
+                    let store = store.clone();
+                    hover_button("rail-app-settings", HoverButtonKind::RailTool, move |btn| {
+                        btn.size(RAIL_TILE_SIZE)
+                            .rounded_lg()
+                            .icon(Icon::new(IconName::Settings).size(px(18.)))
+                            .tooltip(t!("app.rail.app_settings"))
+                            .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.set_overlay(
                                         ActiveOverlay::AppSettings(AppSettingsTab::default()),
                                         cx,
                                     );
                                 });
-                            }
-                        }),
-                ),
+                            })
+                    })
+                }),
         )
 }
 
@@ -410,55 +396,63 @@ pub fn render_server_context_menu(
                             .pt_2p5()
                             .border_t_1()
                             .border_color(cx.theme().border)
+                            .child(hover_context_menu_button(
+                                "srv-ctx-copy-card",
+                                HoverButtonKind::Ghost,
+                                IconName::Copy,
+                                t!("app.server_menu.copy_card"),
+                                false,
+                                move |btn| {
+                                    btn.on_click(move |_, window, cx| {
+                                        with_store(&store_copy, cx, |s, cx| {
+                                            s.close_server_menu(cx)
+                                        });
+                                        AppStore::copy_text(card_url.clone(), window, cx);
+                                    })
+                                },
+                            ))
                             .child(
-                                context_menu_button(
-                                    "srv-ctx-copy-card",
-                                    IconName::Copy,
-                                    t!("app.server_menu.copy_card"),
-                                )
-                                .ghost()
-                                .on_click(move |_, window, cx| {
-                                    with_store(&store_copy, cx, |s, cx| s.close_server_menu(cx));
-                                    AppStore::copy_text(card_url.clone(), window, cx);
-                                }),
-                            )
-                            .child(
-                                context_menu_button(
+                                hover_context_menu_button(
                                     "srv-ctx-edit-card",
+                                    HoverButtonKind::Ghost,
                                     IconName::Pencil,
                                     t!("app.server_menu.edit_connection"),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store_edit, cx, |s, cx| {
+                                                s.close_server_menu(cx)
+                                            });
+                                            open_edit_server_dialog(
+                                                store_edit.clone(),
+                                                profile_for_edit.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    },
                                 )
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(move |_, window, cx| {
-                                    with_store(&store_edit, cx, |s, cx| s.close_server_menu(cx));
-                                    open_edit_server_dialog(
-                                        store_edit.clone(),
-                                        profile_for_edit.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                }),
+                                .disabled(busy),
                             )
                             .when(is_authenticated, |list| {
                                 list.child(
-                                    context_menu_button_loading(
+                                    hover_context_menu_button(
                                         "srv-ctx-logout",
+                                        HoverButtonKind::Ghost,
                                         IconName::LogOut,
                                         t!("app.server_menu.logout"),
                                         logging_out,
-                                    )
-                                    .ghost()
-                                    .disabled(busy && !logging_out)
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let sid = server_id_logout.clone();
-                                            with_store(&store_logout, cx, |s, cx| {
-                                                s.close_server_menu(cx);
-                                                s.logout_server(sid, window, cx);
-                                            });
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                let sid = server_id_logout.clone();
+                                                with_store(&store_logout, cx, |s, cx| {
+                                                    s.close_server_menu(cx);
+                                                    s.logout_server(sid, window, cx);
+                                                });
+                                            })
                                         },
-                                    ),
+                                    )
+                                    .disabled(busy && !logging_out),
                                 )
                             }),
                     )
@@ -469,36 +463,40 @@ pub fn render_server_context_menu(
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(
-                                context_menu_button(
+                                hover_context_menu_button(
                                     "srv-ctx-remove",
+                                    HoverButtonKind::Ghost,
                                     IconName::Trash,
                                     t!("app.server_menu.remove_server"),
-                                )
-                                .danger()
-                                .ghost()
-                                .disabled(busy)
-                                .on_click(move |_, window, cx| {
-                                    with_store(&store_remove, cx, |s, cx| s.close_server_menu(cx));
-                                    let sid = server_id_remove.clone();
-                                    let store_confirm = store_remove.clone();
-                                    open_confirm_dialog(
-                                        store_remove.clone(),
-                                        PendingOp::RemoveServer(sid.clone()),
-                                        "confirm-remove-server",
-                                        t!("app.confirm.remove_server_title"),
-                                        Some(display_name_remove.clone().into()),
-                                        t!("app.confirm.remove_server_desc"),
-                                        t!("app.server_menu.remove_server"),
-                                        move |window, cx| {
-                                            let sid = sid.clone();
-                                            with_store(&store_confirm, cx, |s, cx| {
-                                                s.remove_server(sid, true, window, cx);
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store_remove, cx, |s, cx| {
+                                                s.close_server_menu(cx)
                                             });
-                                        },
-                                        window,
-                                        cx,
-                                    );
-                                }),
+                                            let sid = server_id_remove.clone();
+                                            let store_confirm = store_remove.clone();
+                                            open_confirm_dialog(
+                                                store_remove.clone(),
+                                                PendingOp::RemoveServer(sid.clone()),
+                                                "confirm-remove-server",
+                                                t!("app.confirm.remove_server_title"),
+                                                Some(display_name_remove.clone().into()),
+                                                t!("app.confirm.remove_server_desc"),
+                                                t!("app.server_menu.remove_server"),
+                                                move |window, cx| {
+                                                    let sid = sid.clone();
+                                                    with_store(&store_confirm, cx, |s, cx| {
+                                                        s.remove_server(sid, true, window, cx);
+                                                    });
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    },
+                                )
+                                .disabled(busy),
                             ),
                     ),
             ),

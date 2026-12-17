@@ -5,14 +5,15 @@
 //! interactive stage (`AvatarCropperView`, `open_avatar_cropper_dialog`) so coordinate math and
 //! image transcoding remain unit-testable without a window.
 
+use crate::ui::components::hover::{HoverButtonKind, hover_button};
 use crate::ui::dialogs::{
     STANDARD_DIALOG_WIDTH, standard_dialog_footer_loading, standard_dialog_loading,
 };
 use client_core::model::{AppError, AvatarImageFormat, AvatarUploadInput, MAX_AVATAR_UPLOAD_BYTES};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    ActiveTheme as _, Sizable as _, WindowExt as _,
+    button::ButtonVariant,
     h_flex,
     notification::Notification,
     slider::{Slider, SliderEvent, SliderState},
@@ -690,62 +691,67 @@ impl AvatarCropperView {
             && self.viewport.pan() == (0.0, 0.0)
             && self.viewport.quarter_turns() == 0;
 
+        let on_zoom_out = cx.listener(|this, _, window, cx| {
+            this.apply_zoom(
+                this.viewport.zoom() - AVATAR_CROP_BUTTON_ZOOM_DELTA,
+                window,
+                cx,
+            );
+        });
+        let on_zoom_in = cx.listener(|this, _, window, cx| {
+            this.apply_zoom(
+                this.viewport.zoom() + AVATAR_CROP_BUTTON_ZOOM_DELTA,
+                window,
+                cx,
+            );
+        });
+        let on_rotate = cx.listener(|this, _, _, cx| {
+            this.rotate_cw(cx);
+        });
+        let on_reset = cx.listener(|this, _, window, cx| {
+            this.reset_all(window, cx);
+        });
+
         h_flex()
             .w_full()
             .items_center()
             .gap_2()
             .child(
-                Button::new("avatar-crop-zoom-out")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ZoomOut)
-                    .tooltip(t!("app.avatar_cropper.zoom_out"))
-                    .disabled(disabled || zoom <= AVATAR_CROP_MIN_ZOOM + 0.001)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.apply_zoom(
-                            this.viewport.zoom() - AVATAR_CROP_BUTTON_ZOOM_DELTA,
-                            window,
-                            cx,
-                        );
-                    })),
+                hover_button("avatar-crop-zoom-out", HoverButtonKind::Ghost, move |btn| {
+                    btn.small()
+                        .icon(IconName::ZoomOut)
+                        .tooltip(t!("app.avatar_cropper.zoom_out"))
+                        .on_click(on_zoom_out)
+                })
+                .disabled(disabled || zoom <= AVATAR_CROP_MIN_ZOOM + 0.001),
             )
             .child(div().flex_1().child(Slider::new(&self.slider).horizontal()))
             .child(
-                Button::new("avatar-crop-zoom-in")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ZoomIn)
-                    .tooltip(t!("app.avatar_cropper.zoom_in"))
-                    .disabled(disabled || zoom >= AVATAR_CROP_MAX_ZOOM - 0.001)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.apply_zoom(
-                            this.viewport.zoom() + AVATAR_CROP_BUTTON_ZOOM_DELTA,
-                            window,
-                            cx,
-                        );
-                    })),
+                hover_button("avatar-crop-zoom-in", HoverButtonKind::Ghost, move |btn| {
+                    btn.small()
+                        .icon(IconName::ZoomIn)
+                        .tooltip(t!("app.avatar_cropper.zoom_in"))
+                        .on_click(on_zoom_in)
+                })
+                .disabled(disabled || zoom >= AVATAR_CROP_MAX_ZOOM - 0.001),
             )
             .child(
-                Button::new("avatar-crop-rotate")
-                    .outline()
-                    .small()
-                    .icon(IconName::RotateCw)
-                    .tooltip(t!("app.avatar_cropper.rotate"))
-                    .disabled(disabled)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.rotate_cw(cx);
-                    })),
+                hover_button("avatar-crop-rotate", HoverButtonKind::Outline, move |btn| {
+                    btn.small()
+                        .icon(IconName::RotateCw)
+                        .tooltip(t!("app.avatar_cropper.rotate"))
+                        .on_click(on_rotate)
+                })
+                .disabled(disabled),
             )
             .child(
-                Button::new("avatar-crop-reset")
-                    .outline()
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(t!("app.avatar_cropper.reset"))
-                    .disabled(disabled || is_default_state)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.reset_all(window, cx);
-                    })),
+                hover_button("avatar-crop-reset", HoverButtonKind::Outline, move |btn| {
+                    btn.small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(t!("app.avatar_cropper.reset"))
+                        .on_click(on_reset)
+                })
+                .disabled(disabled || is_default_state),
             )
     }
 }

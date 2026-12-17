@@ -4,8 +4,9 @@
 
 use crate::app::{PendingOp, with_store};
 use crate::ui::components::{
-    format_relative_expiry, labeled_button, labeled_button_loading, render_list_skeleton,
-    render_resource_error, secondary_tag, setting_divided_row, setting_select_row, warning_tag,
+    HoverButtonKind, format_relative_expiry, hover_button, hover_labeled_button,
+    render_list_skeleton, render_resource_error, secondary_tag, setting_divided_row,
+    setting_select_row, warning_tag,
 };
 use crate::ui::dialogs::{open_create_mute_dialog, open_edit_mute_dialog};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
@@ -13,8 +14,8 @@ use crate::ui::server_settings::ServerSettingsView;
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, Size, StyledExt as _,
-    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
+    button::{Toggle, ToggleGroup, ToggleVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     select::{SearchableVec, SelectEvent, SelectGroup, SelectState},
@@ -166,26 +167,27 @@ impl ServerSettingsView {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .child(
-                                    labeled_button(
-                                        "mutes-create-btn",
-                                        IconName::Plus,
-                                        t!("app.server_settings.mutes.create_mute"),
-                                        Size::Small,
-                                    )
-                                    .primary()
-                                    .on_click({
+                                .child(hover_labeled_button(
+                                    "mutes-create-btn",
+                                    HoverButtonKind::Primary,
+                                    IconName::Plus,
+                                    t!("app.server_settings.mutes.create_mute"),
+                                    Size::Small,
+                                    false,
+                                    {
                                         let store = store.clone();
-                                        move |_, window, cx| {
-                                            open_create_mute_dialog(
-                                                store.clone(),
-                                                scope,
-                                                window,
-                                                cx,
-                                            );
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                open_create_mute_dialog(
+                                                    store.clone(),
+                                                    scope,
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
                                         }
-                                    }),
-                                ),
+                                    },
+                                )),
                         ),
                 ),
             )
@@ -295,44 +297,51 @@ impl ServerSettingsView {
                                                 )
                                             })
                                             .child(
-                                                Button::new(("mute-edit", mid.raw() as u64))
-                                                    .outline()
-                                                    .small()
-                                                    .disabled(row_busy)
-                                                    .label(t!("app.common.edit"))
-                                                    .on_click({
+                                                hover_button(
+                                                    ("mute-edit", mid.raw() as u64),
+                                                    HoverButtonKind::Outline,
+                                                    {
                                                         let store = store.clone();
-                                                        move |_, window, cx| {
-                                                            open_edit_mute_dialog(
-                                                                store.clone(),
-                                                                mute_for_edit.clone(),
-                                                                nick_for_edit.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
+                                                        move |btn| {
+                                                            btn.small()
+                                                                .label(t!("app.common.edit"))
+                                                                .on_click(move |_, window, cx| {
+                                                                    open_edit_mute_dialog(
+                                                                        store.clone(),
+                                                                        mute_for_edit.clone(),
+                                                                        nick_for_edit.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })
                                                         }
-                                                    }),
+                                                    },
+                                                )
+                                                .disabled(row_busy),
                                             )
                                             .child(
-                                                labeled_button_loading(
+                                                hover_labeled_button(
                                                     ("mute-del", mid.raw() as u64),
+                                                    HoverButtonKind::DangerOutline,
                                                     IconName::Mic,
                                                     t!("app.server_settings.mutes.unmute"),
                                                     Size::Small,
                                                     false,
+                                                    {
+                                                        let store = store.clone();
+                                                        let etag = etag.clone();
+                                                        move |btn| {
+                                                            btn.on_click(move |_, window, cx| {
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.delete_mute(
+                                                                        mid, &etag, window, cx,
+                                                                    );
+                                                                });
+                                                            })
+                                                        }
+                                                    },
                                                 )
-                                                .danger()
-                                                .outline()
-                                                .disabled(row_busy)
-                                                .on_click({
-                                                    let store = store.clone();
-                                                    let etag = etag.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.delete_mute(mid, &etag, window, cx);
-                                                        });
-                                                    }
-                                                }),
+                                                .disabled(row_busy),
                                             ),
                                     )
                             }))

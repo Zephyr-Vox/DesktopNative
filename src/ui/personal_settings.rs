@@ -3,9 +3,9 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    audio_device_label, close_hide_action_label, desktop_quick_source_label, desktop_source_icon,
-    hotkey_setting_field, labeled_button, noise_suppression_label, setting_dropdown_button,
-    status_dot,
+    HoverButtonKind, audio_device_label, close_hide_action_label, desktop_quick_source_label,
+    desktop_source_icon, hotkey_setting_field, hover_labeled_button, noise_suppression_label,
+    setting_dropdown_button, status_dot,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
@@ -1262,23 +1262,24 @@ impl Render for AppSettingsView {
             .child(
                 header_bar(cx)
                     .child(section_heading(t!("app.personal_settings.title")))
-                    .child(
-                        labeled_button(
-                            "app-settings-close",
-                            IconName::X,
-                            t!("app.common.close"),
-                            Size::Small,
-                        )
-                        .outline()
-                        .on_click({
+                    .child(hover_labeled_button(
+                        "app-settings-close",
+                        HoverButtonKind::Outline,
+                        IconName::X,
+                        t!("app.common.close"),
+                        Size::Small,
+                        false,
+                        {
                             let store = self.store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(ActiveOverlay::None, cx);
-                                });
+                            move |btn| {
+                                btn.on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::None, cx);
+                                    });
+                                })
                             }
-                        }),
-                    ),
+                        },
+                    )),
             )
             .child(div().flex_1().min_h_0().w_full().child(settings))
     }

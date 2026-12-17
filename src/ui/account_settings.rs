@@ -7,7 +7,8 @@
 use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    labeled_button, labeled_button_loading, secondary_tag, setting_dropdown_button, user_avatar,
+    HoverButtonKind, hover_button, hover_labeled_button, secondary_tag, setting_dropdown_button,
+    user_avatar,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
@@ -16,8 +17,7 @@ use crate::ui::tokens::{
 use client_core::model::ActivityPrivacy;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, Size, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Sizable as _, Size, WindowExt as _,
     group_box::GroupBoxVariant,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -298,46 +298,51 @@ impl AccountSettingsView {
                                                 cx,
                                             ))
                                             .child(
-                                                Button::new("profile-upload-avatar")
-                                                    .primary()
-                                                    .with_size(size)
-                                                    .loading(uploading)
-                                                    .disabled(deleting)
-                                                    .label(t!(
-                                                        "app.personal_settings.upload_avatar"
-                                                    ))
-                                                    .on_click({
+                                                hover_button(
+                                                    "profile-upload-avatar",
+                                                    HoverButtonKind::Primary,
+                                                    {
                                                         let store = store.clone();
-                                                        move |_, window, cx| {
-                                                            with_store(&store, cx, |s, cx| {
-                                                                s.pick_and_upload_self_avatar(
-                                                                    window, cx,
-                                                                );
-                                                            });
+                                                        move |btn| {
+                                                            btn.with_size(size)
+                                                                .label(t!(
+                                                                    "app.personal_settings.upload_avatar"
+                                                                ))
+                                                                .on_click(move |_, window, cx| {
+                                                                    with_store(&store, cx, |s, cx| {
+                                                                        s.pick_and_upload_self_avatar(
+                                                                            window, cx,
+                                                                        );
+                                                                    });
+                                                                })
                                                         }
-                                                    }),
+                                                    },
+                                                )
+                                                .loading(uploading)
+                                                .disabled(deleting),
                                             )
                                             .when(has_avatar, |row| {
+                                                let store = store.clone();
                                                 row.child(
-                                                    Button::new("profile-delete-avatar")
-                                                        .danger()
-                                                        .outline()
-                                                        .with_size(size)
-                                                        .loading(deleting)
-                                                        .disabled(uploading)
-                                                        .label(t!(
-                                                            "app.personal_settings.delete_avatar"
-                                                        ))
-                                                        .on_click({
-                                                            let store = store.clone();
-                                                            move |_, window, cx| {
-                                                                with_store(&store, cx, |s, cx| {
-                                                                    s.set_self_avatar(
-                                                                        None, window, cx,
-                                                                    );
-                                                                });
-                                                            }
-                                                        }),
+                                                    hover_button(
+                                                        "profile-delete-avatar",
+                                                        HoverButtonKind::DangerOutline,
+                                                        move |btn| {
+                                                            btn.with_size(size)
+                                                                .label(t!(
+                                                                    "app.personal_settings.delete_avatar"
+                                                                ))
+                                                                .on_click(move |_, window, cx| {
+                                                                    with_store(&store, cx, |s, cx| {
+                                                                        s.set_self_avatar(
+                                                                            None, window, cx,
+                                                                        );
+                                                                    });
+                                                                })
+                                                        },
+                                                    )
+                                                    .loading(deleting)
+                                                    .disabled(uploading),
                                                 )
                                             }),
                                         cx,
@@ -414,23 +419,29 @@ impl AccountSettingsView {
                                                 .disabled(saving),
                                         )
                                         .child(
-                                            Button::new("profile-save-nickname")
-                                                .primary()
-                                                .with_size(size)
-                                                .loading(saving)
-                                                .label(t!("app.common.save"))
-                                                .on_click({
+                                            hover_button(
+                                                "profile-save-nickname",
+                                                HoverButtonKind::Primary,
+                                                {
                                                     let store = store.clone();
                                                     let nickname_input = nickname_input.clone();
-                                                    move |_, window, cx| {
-                                                        let nick = nickname_input.read(cx).value();
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.update_self_nickname(
-                                                                &nick, window, cx,
-                                                            );
-                                                        });
+                                                    move |btn| {
+                                                        btn.with_size(size)
+                                                            .label(t!("app.common.save"))
+                                                            .on_click(move |_, window, cx| {
+                                                                let nick = nickname_input
+                                                                    .read(cx)
+                                                                    .value();
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.update_self_nickname(
+                                                                        &nick, window, cx,
+                                                                    );
+                                                                });
+                                                            })
                                                     }
-                                                }),
+                                                },
+                                            )
+                                            .loading(saving),
                                         )
                                 }
                             }),
@@ -617,29 +628,30 @@ impl AccountSettingsView {
                                     title.clone(),
                                     Some(desc.clone()),
                                     false,
-                                    Button::new("sec-change-password")
-                                        .danger()
-                                        .flex_shrink_0()
-                                        .with_size(options.size())
-                                        .loading(changing)
-                                        .disabled(logging_out)
-                                        .label(t!("app.personal_settings.change_password"))
-                                        .on_click({
-                                            let store = store.clone();
-                                            let old_input = old_input.clone();
-                                            let new_input = new_input.clone();
-                                            let confirm_input = confirm_input.clone();
-                                            move |_, window, cx| {
-                                                submit_account_password_change(
-                                                    &store,
-                                                    &old_input,
-                                                    &new_input,
-                                                    &confirm_input,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        }),
+                                    hover_button("sec-change-password", HoverButtonKind::Danger, {
+                                        let store = store.clone();
+                                        let old_input = old_input.clone();
+                                        let new_input = new_input.clone();
+                                        let confirm_input = confirm_input.clone();
+                                        let size = options.size();
+                                        move |btn| {
+                                            btn.flex_shrink_0()
+                                                .with_size(size)
+                                                .label(t!("app.personal_settings.change_password"))
+                                                .on_click(move |_, window, cx| {
+                                                    submit_account_password_change(
+                                                        &store,
+                                                        &old_input,
+                                                        &new_input,
+                                                        &confirm_input,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                })
+                                        }
+                                    })
+                                    .loading(changing)
+                                    .disabled(logging_out),
                                     cx,
                                 )
                             }
@@ -662,22 +674,25 @@ impl AccountSettingsView {
                                 let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
                                 let changing =
                                     store.read(cx).is_pending(&PendingOp::ChangeSelfPassword);
-                                labeled_button_loading(
+                                hover_labeled_button(
                                     "sec-sign-out",
+                                    HoverButtonKind::DangerOutline,
                                     IconName::LogOut,
                                     t!("app.server_menu.logout"),
                                     options.size(),
                                     logging_out,
+                                    {
+                                        let store = store.clone();
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.logout(window, cx)
+                                                });
+                                            })
+                                        }
+                                    },
                                 )
-                                .outline()
-                                .danger()
                                 .disabled(changing)
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, window, cx| {
-                                        with_store(&store, cx, |s, cx| s.logout(window, cx));
-                                    }
-                                })
                             }),
                         )
                         .id("account-sign-out")
@@ -737,23 +752,24 @@ impl Render for AccountSettingsView {
                                 ))
                             }),
                     )
-                    .child(
-                        labeled_button(
-                            "account-settings-close",
-                            IconName::X,
-                            t!("app.common.close"),
-                            Size::Small,
-                        )
-                        .outline()
-                        .on_click({
+                    .child(hover_labeled_button(
+                        "account-settings-close",
+                        HoverButtonKind::Outline,
+                        IconName::X,
+                        t!("app.common.close"),
+                        Size::Small,
+                        false,
+                        {
                             let store = self.store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(ActiveOverlay::None, cx);
-                                });
+                            move |btn| {
+                                btn.on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::None, cx);
+                                    });
+                                })
                             }
-                        }),
-                    ),
+                        },
+                    )),
             )
             .child(div().flex_1().min_h_0().w_full().child(settings))
     }

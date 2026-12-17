@@ -11,6 +11,7 @@ pub mod buttons;
 pub mod forms;
 mod games;
 pub mod hotkey_input;
+pub mod hover;
 pub mod labels;
 pub mod skeletons;
 
@@ -27,9 +28,8 @@ pub use badges::{
     voice_member_mute_icons, warning_tag,
 };
 pub use buttons::{
-    IconLabel, context_menu_button, context_menu_button_loading, icon_label_button, labeled_button,
-    labeled_button_loading, secondary_button_variant, setting_dropdown_button,
-    signal_status_button,
+    IconLabel, hover_context_menu_button, hover_labeled_button, setting_dropdown_button,
+    signal_status_content,
 };
 pub use forms::{
     inline_notice, render_server_card_preview, searchable_select, setting_divided_row,
@@ -38,6 +38,9 @@ pub use forms::{
 };
 pub use games::{localized_game_name, localized_game_name_for_locale};
 pub use hotkey_input::hotkey_setting_field;
+pub use hover::{
+    HoverButton, HoverButtonKind, HoverSurface, hover_button, hover_surface, lerp_oklab,
+};
 pub use labels::{
     audio_device_label, close_hide_action_label, desktop_quick_source_label, desktop_source_icon,
     desktop_source_label, format_activity_text, format_relative_expiry, localized_activity_name,

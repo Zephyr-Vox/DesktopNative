@@ -3,14 +3,14 @@
 
 use crate::app::{AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::ui::components::{IconLabel, labeled_button, secondary_button_variant};
+use crate::ui::components::{HoverButtonKind, IconLabel, hover_button, hover_labeled_button};
 use crate::ui::dialogs::open_close_confirm_dialog;
 use crate::ui::tokens::{DEBUG_PANEL_WIDTH, HEADER_HEIGHT};
 use client_core::model::{AuthRevokedReason, MockPersona};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
-    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
+    button::{Toggle, ToggleGroup, ToggleVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     switch::Switch,
@@ -50,18 +50,16 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                         .icon_color(cx.theme().warning)
                         .font_semibold(),
                 )
-                .child(
-                    Button::new("debug-close-btn")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::X))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
+                .child(hover_button("debug-close-btn", HoverButtonKind::Ghost, {
+                    let store = store.clone();
+                    move |btn| {
+                        btn.xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| s.toggle_debug_panel(cx));
-                            }
-                        }),
-                ),
+                            })
+                    }
+                })),
         )
         .child(
             v_flex()
@@ -279,24 +277,26 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             store,
                             |d, sid| d.toggle_overload(sid),
                         ))
-                        .child(
-                            Button::new("dbg-other-device")
-                                .outline()
-                                .small()
-                                .w_full()
-                                .label(t!("app.debug.simulate_other_device"))
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, _, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.run_debug(
-                                                |d, sid| d.simulate_other_device_voice(sid),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        ),
+                        .child(hover_button(
+                            "dbg-other-device",
+                            HoverButtonKind::Outline,
+                            {
+                                let store = store.clone();
+                                move |btn| {
+                                    btn.small()
+                                        .w_full()
+                                        .label(t!("app.debug.simulate_other_device"))
+                                        .on_click(move |_, _, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.run_debug(
+                                                    |d, sid| d.simulate_other_device_voice(sid),
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                }
+                            },
+                        )),
                 )
                 .child(
                     v_flex()
@@ -325,76 +325,81 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             store,
                             |d, sid| d.arm_next_write_412(sid),
                         ))
-                        .child(
-                            Button::new("dbg-revoke-private")
-                                .outline()
-                                .small()
-                                .w_full()
-                                .label(t!("app.debug.revoke_private_channel"))
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, window, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.debug_hot_revoke_private_channel(window, cx);
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("dbg-trigger-banned")
-                                .danger()
-                                .outline()
-                                .small()
-                                .w_full()
-                                .label(t!("app.debug.trigger_banned"))
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, _, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.run_debug(
-                                                |d, sid| {
-                                                    d.trigger_auth_revoked(
-                                                        sid,
-                                                        AuthRevokedReason::Banned,
-                                                    );
-                                                },
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("dbg-trigger-close-dialog")
-                                .outline()
-                                .small()
-                                .w_full()
-                                .label(t!("app.debug.trigger_close_dialog"))
-                                .on_click({
-                                    let store = store.clone();
-                                    move |_, window, cx| {
-                                        open_close_confirm_dialog(&store, window, cx);
-                                    }
-                                }),
-                        )
-                        .child(
-                            labeled_button(
-                                "dbg-reset-all",
-                                IconName::RefreshCw,
-                                t!("app.debug.reset_fixtures"),
-                                Size::Small,
-                            )
-                            .custom(secondary_button_variant(cx))
-                            .w_full()
-                            .on_click({
+                        .child(hover_button(
+                            "dbg-revoke-private",
+                            HoverButtonKind::Outline,
+                            {
                                 let store = store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.reset_debug_fixtures(cx);
-                                    });
+                                move |btn| {
+                                    btn.small()
+                                        .w_full()
+                                        .label(t!("app.debug.revoke_private_channel"))
+                                        .on_click(move |_, window, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.debug_hot_revoke_private_channel(window, cx);
+                                            });
+                                        })
                                 }
-                            }),
-                        ),
+                            },
+                        ))
+                        .child(hover_button(
+                            "dbg-trigger-banned",
+                            HoverButtonKind::DangerOutline,
+                            {
+                                let store = store.clone();
+                                move |btn| {
+                                    btn.small()
+                                        .w_full()
+                                        .label(t!("app.debug.trigger_banned"))
+                                        .on_click(move |_, _, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.run_debug(
+                                                    |d, sid| {
+                                                        d.trigger_auth_revoked(
+                                                            sid,
+                                                            AuthRevokedReason::Banned,
+                                                        );
+                                                    },
+                                                    cx,
+                                                );
+                                            });
+                                        })
+                                }
+                            },
+                        ))
+                        .child(hover_button(
+                            "dbg-trigger-close-dialog",
+                            HoverButtonKind::Outline,
+                            {
+                                let store = store.clone();
+                                move |btn| {
+                                    btn.small()
+                                        .w_full()
+                                        .label(t!("app.debug.trigger_close_dialog"))
+                                        .on_click(move |_, window, cx| {
+                                            open_close_confirm_dialog(&store, window, cx);
+                                        })
+                                }
+                            },
+                        ))
+                        .child(hover_labeled_button(
+                            "dbg-reset-all",
+                            HoverButtonKind::Secondary,
+                            IconName::RefreshCw,
+                            t!("app.debug.reset_fixtures"),
+                            Size::Small,
+                            false,
+                            {
+                                let store = store.clone();
+                                move |btn| {
+                                    btn.w_full().on_click(move |_, _, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.reset_debug_fixtures(cx);
+                                        });
+                                    })
+                                }
+                            },
+                        )),
                 ),
         )
         .into_any_element()

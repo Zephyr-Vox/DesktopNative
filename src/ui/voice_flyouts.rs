@@ -5,9 +5,9 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
-    IconLabel, audio_device_label, desktop_quick_source_label, desktop_source_icon,
-    desktop_source_label, noise_suppression_label, noise_suppression_short_label, status_dot,
-    volume_slider_header,
+    HoverButtonKind, IconLabel, audio_device_label, desktop_quick_source_label,
+    desktop_source_icon, desktop_source_label, hover_button, hover_surface, lerp_oklab,
+    noise_suppression_label, noise_suppression_short_label, status_dot, volume_slider_header,
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use client_core::model::{
@@ -18,7 +18,6 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
-    button::{Button, ButtonVariants as _},
     h_flex,
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
@@ -569,87 +568,94 @@ pub fn render_desktop_audio_flyout(
                     let store_hover = store.clone();
                     let store_click = store.clone();
 
-                    h_flex()
-                        .id(("desk-quick-opt", idx))
-                        .w_full()
-                        .h_8()
-                        .px_2()
-                        .gap_2()
-                        .items_center()
-                        .justify_between()
-                        .rounded_md()
-                        .when(is_running, |row| {
-                            row.cursor_pointer()
-                                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                        })
-                        .when(!is_running, |row| row.opacity(0.6))
-                        .on_hover(move |hovered, _, cx| {
-                            if *hovered {
-                                with_store(&store_hover, cx, |s, cx| {
-                                    s.set_desktop_other_sources_open(false, cx);
-                                });
-                            }
-                        })
-                        .when_some(matched, |row, win_entry| {
-                            let target_id = win_entry.id;
-                            row.on_click(move |_, _, cx| {
-                                let target_id = target_id.clone();
-                                with_store(&store_click, cx, |s, cx| {
-                                    s.start_local_desktop_audio(target_id, cx);
-                                });
+                    let row_id = ("desk-quick-opt", idx);
+                    hover_surface(row_id, move |t, cx| {
+                        h_flex()
+                            .id(row_id)
+                            .w_full()
+                            .h_8()
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .rounded_md()
+                            .when(is_running, |row| {
+                                row.cursor_pointer().bg(lerp_oklab(
+                                    cx.theme().transparent,
+                                    cx.theme().sidebar_accent,
+                                    t,
+                                ))
                             })
-                        })
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(icon)
-                                        .small()
-                                        .flex_shrink_0()
-                                        .text_color(if selected {
-                                            cx.theme().success
-                                        } else {
-                                            cx.theme().muted_foreground
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .line_height(px(16.))
-                                        .truncate()
-                                        .text_xs()
-                                        .when(!has_active_audio && !selected, |d| {
-                                            d.text_color(cx.theme().foreground)
-                                        })
-                                        .child(display_label),
-                                ),
-                        )
-                        .map(|row| {
-                            if selected {
-                                row.child(
-                                    Icon::new(IconName::Check)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().success),
-                                )
-                            } else if has_active_audio {
-                                row.child(status_dot(cx.theme().success, px(6.)))
-                            } else if !is_running {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!("app.voice.source_not_running")),
-                                )
-                            } else {
-                                row
-                            }
-                        })
+                            .when(!is_running, |row| row.opacity(0.6))
+                            .when_some(matched, |row, win_entry| {
+                                let target_id = win_entry.id;
+                                row.on_click(move |_, _, cx| {
+                                    let target_id = target_id.clone();
+                                    with_store(&store_click, cx, |s, cx| {
+                                        s.start_local_desktop_audio(target_id, cx);
+                                    });
+                                })
+                            })
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(icon)
+                                            .small()
+                                            .flex_shrink_0()
+                                            .text_color(if selected {
+                                                cx.theme().success
+                                            } else {
+                                                cx.theme().muted_foreground
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .when(!has_active_audio && !selected, |d| {
+                                                d.text_color(cx.theme().foreground)
+                                            })
+                                            .child(display_label),
+                                    ),
+                            )
+                            .map(|row| {
+                                if selected {
+                                    row.child(
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().success),
+                                    )
+                                } else if has_active_audio {
+                                    row.child(status_dot(cx.theme().success, px(6.)))
+                                } else if !is_running {
+                                    row.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(t!("app.voice.source_not_running")),
+                                    )
+                                } else {
+                                    row
+                                }
+                            })
+                    })
+                    .enabled(is_running)
+                    .on_hover(move |hovered, _, cx| {
+                        if *hovered {
+                            with_store(&store_hover, cx, |s, cx| {
+                                s.set_desktop_other_sources_open(false, cx);
+                            });
+                        }
+                    })
                 }))
                 .children(
                     primary_sources
@@ -664,64 +670,71 @@ pub fn render_desktop_audio_flyout(
                             let store_hover = store.clone();
                             let store_click = store.clone();
 
-                            h_flex()
-                                .id(("desk-src-opt", idx))
-                                .w_full()
-                                .h_8()
-                                .px_2()
-                                .gap_2()
-                                .items_center()
-                                .justify_between()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                                .on_hover(move |hovered, _, cx| {
-                                    if *hovered {
-                                        with_store(&store_hover, cx, |s, cx| {
-                                            s.set_desktop_other_sources_open(false, cx);
+                            let row_id = ("desk-src-opt", idx);
+                            hover_surface(row_id, move |t, cx| {
+                                h_flex()
+                                    .id(row_id)
+                                    .w_full()
+                                    .h_8()
+                                    .px_2()
+                                    .gap_2()
+                                    .items_center()
+                                    .justify_between()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(lerp_oklab(
+                                        cx.theme().transparent,
+                                        cx.theme().sidebar_accent,
+                                        t,
+                                    ))
+                                    .on_click(move |_, _, cx| {
+                                        let source_id = source_id.clone();
+                                        with_store(&store_click, cx, |s, cx| {
+                                            s.start_local_desktop_audio(source_id, cx);
                                         });
-                                    }
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let source_id = source_id.clone();
-                                    with_store(&store_click, cx, |s, cx| {
-                                        s.start_local_desktop_audio(source_id, cx);
-                                    });
-                                })
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Icon::new(icon)
-                                                .small()
-                                                .flex_shrink_0()
-                                                .text_color(if selected {
-                                                    cx.theme().success
-                                                } else {
-                                                    cx.theme().muted_foreground
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .line_height(px(16.))
-                                                .truncate()
-                                                .text_xs()
-                                                .child(display_label),
-                                        ),
-                                )
-                                .when(selected, |row| {
-                                    row.child(
-                                        Icon::new(IconName::Check)
-                                            .xsmall()
-                                            .flex_shrink_0()
-                                            .text_color(cx.theme().success),
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(icon)
+                                                    .small()
+                                                    .flex_shrink_0()
+                                                    .text_color(if selected {
+                                                        cx.theme().success
+                                                    } else {
+                                                        cx.theme().muted_foreground
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .line_height(px(16.))
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .child(display_label),
+                                            ),
                                     )
-                                })
+                                    .when(selected, |row| {
+                                        row.child(
+                                            Icon::new(IconName::Check)
+                                                .xsmall()
+                                                .flex_shrink_0()
+                                                .text_color(cx.theme().success),
+                                        )
+                                    })
+                            })
+                            .on_hover(move |hovered, _, cx| {
+                                if *hovered {
+                                    with_store(&store_hover, cx, |s, cx| {
+                                        s.set_desktop_other_sources_open(false, cx);
+                                    });
+                                }
+                            })
                         }),
                 ),
                 )
@@ -739,55 +752,63 @@ pub fn render_desktop_audio_flyout(
                                 }
                             }
                         })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .h_8()
-                                .px_2()
-                                .gap_2()
-                                .items_center()
-                                .justify_between()
-                                .rounded_md()
-                                .cursor_pointer()
-                                .bg(if other_open || custom_window_selected {
-                                    cx.theme().sidebar_accent
-                                } else {
-                                    cx.theme().transparent
-                                })
-                                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                                .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            Icon::new(IconName::AppWindow)
-                                                .small()
-                                                .flex_shrink_0()
-                                                .text_color(if custom_window_selected {
-                                                    cx.theme().success
-                                                } else {
-                                                    cx.theme().muted_foreground
-                                                }),
+                        .child({
+                            let other_selected = other_open || custom_window_selected;
+                            hover_surface("desk-other-sources-row", move |t, cx| {
+                                h_flex()
+                                    .id("desk-other-sources-row")
+                                    .w_full()
+                                    .h_8()
+                                    .px_2()
+                                    .gap_2()
+                                    .items_center()
+                                    .justify_between()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .bg(if other_selected {
+                                        cx.theme().sidebar_accent
+                                    } else {
+                                        lerp_oklab(
+                                            cx.theme().transparent,
+                                            cx.theme().sidebar_accent,
+                                            t,
                                         )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .line_height(px(16.))
-                                                .truncate()
-                                                .text_xs()
-                                                .child(t!("app.voice.other_sources")),
-                                        ),
-                                )
-                                .child(
-                                    Icon::new(IconName::ChevronRight)
-                                        .xsmall()
-                                        .flex_shrink_0()
-                                        .text_color(cx.theme().muted_foreground),
-                                ),
-                        )
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                Icon::new(IconName::AppWindow)
+                                                    .small()
+                                                    .flex_shrink_0()
+                                                    .text_color(if custom_window_selected {
+                                                        cx.theme().success
+                                                    } else {
+                                                        cx.theme().muted_foreground
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .line_height(px(16.))
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .child(t!("app.voice.other_sources")),
+                                            ),
+                                    )
+                                    .child(
+                                        Icon::new(IconName::ChevronRight)
+                                            .xsmall()
+                                            .flex_shrink_0()
+                                            .text_color(cx.theme().muted_foreground),
+                                    )
+                            })
+                            .enabled(!other_selected)
+                        })
                         .when(other_open, |wrap| {
                             wrap.child(
                                 div().absolute().bottom_0().right(px(-12.)).child(
@@ -850,29 +871,30 @@ pub fn render_desktop_audio_flyout(
                                                                             );
                                                                         let source_id = win_src.id;
                                                                         let store = store.clone();
-                                                                        h_flex()
-                                                                            .id((
-                                                                                "desk-win-opt",
-                                                                                idx,
-                                                                            ))
-                                                                            .w_full()
-                                                                            .h_8()
-                                                                            .px_2()
-                                                                            .gap_2()
-                                                                            .items_center()
-                                                                            .justify_between()
-                                                                            .rounded_md()
-                                                                            .cursor_pointer()
-                                                                            .hover(|s| {
-                                                                                s.bg(cx
-                                                                                    .theme()
-                                                                                    .sidebar_accent)
-                                                                            })
-                                                                            .on_click(
-                                                                                move |_, _, cx| {
-                                                                                    let source_id =
-                                                                                        source_id
-                                                                                            .clone();
+                                                                        let row_id = (
+                                                                            "desk-win-opt",
+                                                                            idx,
+                                                                        );
+                                                                        hover_surface(row_id, move |t, cx| {
+                                                                            h_flex()
+                                                                                .id(row_id)
+                                                                                .w_full()
+                                                                                .h_8()
+                                                                                .px_2()
+                                                                                .gap_2()
+                                                                                .items_center()
+                                                                                .justify_between()
+                                                                                .rounded_md()
+                                                                                .cursor_pointer()
+                                                                                .bg(lerp_oklab(
+                                                                                    cx.theme()
+                                                                                        .transparent,
+                                                                                    cx.theme()
+                                                                                        .sidebar_accent,
+                                                                                    t,
+                                                                                ))
+                                                                                .on_click(move |_, _, cx| {
+                                                                                    let source_id = source_id.clone();
                                                                                     with_store(
                                                                                         &store,
                                                                                         cx,
@@ -887,42 +909,38 @@ pub fn render_desktop_audio_flyout(
                                                                                             );
                                                                                         },
                                                                                     );
-                                                                                },
-                                                                            )
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex_1()
-                                                                                    .min_w_0()
-                                                                                    .line_height(
-                                                                                        px(16.),
-                                                                                    )
-                                                                                    .truncate()
-                                                                                    .text_xs()
-                                                                                    .child(label),
-                                                                            )
-                                                                            .map(|row| {
-                                                                                if selected {
-                                                                                    row.child(
-                                                                                        Icon::new(
-                                                                                            IconName::Check,
+                                                                                })
+                                                                                .child(
+                                                                                    div()
+                                                                                        .flex_1()
+                                                                                        .min_w_0()
+                                                                                        .line_height(px(16.))
+                                                                                        .truncate()
+                                                                                        .text_xs()
+                                                                                        .child(label),
+                                                                                )
+                                                                                .map(|row| {
+                                                                                    if selected {
+                                                                                        row.child(
+                                                                                            Icon::new(
+                                                                                                IconName::Check,
+                                                                                            )
+                                                                                            .xsmall()
+                                                                                            .flex_shrink_0()
+                                                                                            .text_color(
+                                                                                                cx.theme().success,
+                                                                                            ),
                                                                                         )
-                                                                                        .xsmall()
-                                                                                        .flex_shrink_0()
-                                                                                        .text_color(
-                                                                                            cx.theme()
-                                                                                                .success,
-                                                                                        ),
-                                                                                    )
-                                                                                } else if has_audio {
-                                                                                    row.child(status_dot(
-                                                                                        cx.theme()
-                                                                                            .success,
-                                                                                        px(6.),
-                                                                                    ))
-                                                                                } else {
-                                                                                    row
-                                                                                }
-                                                                            })
+                                                                                    } else if has_audio {
+                                                                                        row.child(status_dot(
+                                                                                            cx.theme().success,
+                                                                                            px(6.),
+                                                                                        ))
+                                                                                    } else {
+                                                                                        row
+                                                                                    }
+                                                                                })
+                                                                        })
                                                                     }),
                                                             ),
                                                     ),
@@ -943,33 +961,35 @@ pub fn render_desktop_audio_flyout(
         ))
         .when(audio.local_desktop_audio_sharing, |panel| {
             let store = store.clone();
-            panel.child(flyout_divider(cx)).child(
-                Button::new("flyout-desk-stop-sharing")
-                    .danger()
-                    .w_full()
-                    .h_8()
-                    .px_2p5()
-                    .accessibility_label(t!("app.voice.stop_sharing"))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_2()
-                            .child(Icon::new(IconName::MonitorOff).small().flex_shrink_0())
-                            .child(
-                                div()
-                                    .line_height(px(16.))
-                                    .text_xs()
-                                    .child(t!("app.voice.stop_sharing")),
-                            ),
-                    )
-                    .on_click(move |_, _, cx| {
-                        with_store(&store, cx, |s, cx| {
-                            s.stop_local_desktop_audio(cx);
-                            s.close_capsule_flyout(cx);
-                        });
-                    }),
-            )
+            panel.child(flyout_divider(cx)).child(hover_button(
+                "flyout-desk-stop-sharing",
+                HoverButtonKind::Danger,
+                move |btn| {
+                    btn.w_full()
+                        .h_8()
+                        .px_2p5()
+                        .accessibility_label(t!("app.voice.stop_sharing"))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::MonitorOff).small().flex_shrink_0())
+                                .child(
+                                    div()
+                                        .line_height(px(16.))
+                                        .text_xs()
+                                        .child(t!("app.voice.stop_sharing")),
+                                ),
+                        )
+                        .on_click(move |_, _, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.stop_local_desktop_audio(cx);
+                                s.close_capsule_flyout(cx);
+                            });
+                        })
+                },
+            ))
         })
         .into_any_element()
 }
@@ -1006,82 +1026,92 @@ fn render_device_radio_row(
     label: SharedString,
     selected: bool,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
+    _cx: &App,
 ) -> impl IntoElement {
-    h_flex()
-        .id(id)
-        .w_full()
-        .h_8()
-        .px_2()
-        .gap_2()
-        .items_center()
-        .justify_between()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|s| s.bg(cx.theme().sidebar_accent))
-        .on_click(on_click)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .line_height(px(16.))
-                .truncate()
-                .text_xs()
-                .child(label),
-        )
-        .child(
-            div()
-                .size(px(16.))
-                .flex_shrink_0()
-                .rounded_full()
-                .border_2()
-                .border_color(if selected {
-                    cx.theme().success
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(selected, |ring| {
-                    ring.child(div().size(px(8.)).rounded_full().bg(cx.theme().success))
-                }),
-        )
+    hover_surface(id, move |t, cx| {
+        h_flex()
+            .id(id)
+            .w_full()
+            .h_8()
+            .px_2()
+            .gap_2()
+            .items_center()
+            .justify_between()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(lerp_oklab(
+                cx.theme().transparent,
+                cx.theme().sidebar_accent,
+                t,
+            ))
+            .on_click(on_click)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(16.))
+                    .truncate()
+                    .text_xs()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if selected {
+                        cx.theme().success
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(selected, |ring| {
+                        ring.child(div().size(px(8.)).rounded_full().bg(cx.theme().success))
+                    }),
+            )
+    })
 }
 
 // Renders the "More Audio Settings" navigation row jumping directly to App Settings -> Audio.
 fn render_more_audio_settings_row(
     id: &'static str,
     store: &Entity<AppStore>,
-    cx: &App,
+    _cx: &App,
 ) -> impl IntoElement {
-    h_flex()
-        .id(id)
-        .w_full()
-        .h_8()
-        .px_2()
-        .items_center()
-        .rounded_md()
-        .cursor_pointer()
-        .hover(|s| s.bg(cx.theme().sidebar_accent))
-        .on_click({
-            let store = store.clone();
-            move |_, _, cx| {
+    let store = store.clone();
+    hover_surface(id, move |t, cx| {
+        h_flex()
+            .id(id)
+            .w_full()
+            .h_8()
+            .px_2()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(lerp_oklab(
+                cx.theme().transparent,
+                cx.theme().sidebar_accent,
+                t,
+            ))
+            .on_click(move |_, _, cx| {
                 with_store(&store, cx, |s, cx| {
                     s.close_capsule_flyout(cx);
                     s.set_overlay(ActiveOverlay::AppSettings(AppSettingsTab::Audio), cx);
                 });
-            }
-        })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .line_height(px(16.))
-                .truncate()
-                .text_xs()
-                .child(t!("app.voice.more_audio_settings")),
-        )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(px(16.))
+                    .truncate()
+                    .text_xs()
+                    .child(t!("app.voice.more_audio_settings")),
+            )
+    })
 }
 
 /// Renders the audio enhancement hover flyout: AI noise cancellation featured block,
@@ -1221,35 +1251,42 @@ fn render_noise_suppression_level_picker(
                     |(idx, level)| {
                         let is_active = level == selected;
                         let store = store.clone();
-                        div()
-                            .id(("flyout-ns-level", idx))
-                            .flex_1()
-                            .h(px(22.))
-                            .px_1()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_xs()
-                            .line_height(px(14.))
-                            .when(is_active, |el| {
-                                el.bg(cx.theme().background)
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .font_medium()
-                                    .text_color(cx.theme().foreground)
-                            })
-                            .when(!is_active, |el| {
-                                el.text_color(cx.theme().muted_foreground)
-                                    .hover(|s| s.text_color(cx.theme().foreground))
-                            })
-                            .on_click(move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.update_local_audio(|a| a.noise_suppression = level, cx);
-                                });
-                            })
-                            .child(noise_suppression_short_label(level))
+                        let seg_id = ("flyout-ns-level", idx);
+                        hover_surface(seg_id, move |t, cx| {
+                            div()
+                                .id(seg_id)
+                                .flex_1()
+                                .h(px(22.))
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_sm()
+                                .cursor_pointer()
+                                .text_xs()
+                                .line_height(px(14.))
+                                .when(is_active, |el| {
+                                    el.bg(cx.theme().background)
+                                        .border_1()
+                                        .border_color(cx.theme().border)
+                                        .font_medium()
+                                        .text_color(cx.theme().foreground)
+                                })
+                                .when(!is_active, |el| {
+                                    el.text_color(lerp_oklab(
+                                        cx.theme().muted_foreground,
+                                        cx.theme().foreground,
+                                        t,
+                                    ))
+                                })
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(|a| a.noise_suppression = level, cx);
+                                    });
+                                })
+                                .child(noise_suppression_short_label(level))
+                        })
+                        .enabled(!is_active)
                     },
                 )),
         )
@@ -1331,14 +1368,15 @@ fn render_volume_slider_section(
                                 .text_color(cx.theme().muted_foreground)
                                 .child(pct),
                         )
-                        .child(
-                            Button::new(toggle_id)
-                                .ghost()
-                                .xsmall()
-                                .map(|b| if muted { b.danger() } else { b })
-                                .icon(Icon::new(icon))
-                                .on_click(on_toggle_mute),
-                        ),
+                        .child(hover_button(
+                            toggle_id,
+                            if muted {
+                                HoverButtonKind::Danger
+                            } else {
+                                HoverButtonKind::Ghost
+                            },
+                            move |btn| btn.xsmall().icon(Icon::new(icon)).on_click(on_toggle_mute),
+                        )),
                 ),
         )
         .child(Slider::new(slider).horizontal())

@@ -2,9 +2,9 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    accent_tag, danger_tag, format_relative_expiry, labeled_button, labeled_button_loading,
-    render_list_skeleton, render_resource_error, secondary_tag, setting_divided_row,
-    setting_select_row, user_avatar,
+    HoverButtonKind, accent_tag, danger_tag, format_relative_expiry, hover_button,
+    hover_labeled_button, render_list_skeleton, render_resource_error, secondary_tag,
+    setting_divided_row, setting_select_row, user_avatar,
 };
 use crate::ui::dialogs::{
     open_confirm_dialog, open_rename_member_dialog, open_reset_password_dialog,
@@ -15,8 +15,7 @@ use crate::ui::tokens::{modal_body_text, modal_heading, tabular_numerals};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -341,146 +340,177 @@ impl ServerSettingsView {
                                         let store = store.clone();
                                         let current_nick = current_nick.clone();
                                         row.child(
-                                            Button::new(("usr-rename", uid.raw() as u64))
-                                                .outline()
-                                                .small()
-                                                .disabled(row_busy)
-                                                .label(t!(
-                                                    "app.server_settings.members.edit_nickname"
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    open_rename_member_dialog(
-                                                        store.clone(),
-                                                        uid,
-                                                        current_nick.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
+                                            hover_button(
+                                                ("usr-rename", uid.raw() as u64),
+                                                HoverButtonKind::Outline,
+                                                move |btn| {
+                                                    btn.small()
+                                                        .label(t!(
+                                                            "app.server_settings.members.edit_nickname"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            open_rename_member_dialog(
+                                                                store.clone(),
+                                                                uid,
+                                                                current_nick.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })
+                                                },
+                                            )
+                                            .disabled(row_busy),
                                         )
                                     })
                                     .when(can_update && !destructive_protected, |row| {
                                         let store = store.clone();
                                         let member_label = member_label.clone();
                                         row.child(
-                                            Button::new(("usr-reset-pw", uid.raw() as u64))
-                                                .outline()
-                                                .small()
-                                                .disabled(row_busy)
-                                                .label(t!(
-                                                    "app.server_settings.members.reset_password"
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    open_reset_password_dialog(
-                                                        store.clone(),
-                                                        uid,
-                                                        member_label.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }),
+                                            hover_button(
+                                                ("usr-reset-pw", uid.raw() as u64),
+                                                HoverButtonKind::Outline,
+                                                move |btn| {
+                                                    btn.small()
+                                                        .label(t!(
+                                                            "app.server_settings.members.reset_password"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            open_reset_password_dialog(
+                                                                store.clone(),
+                                                                uid,
+                                                                member_label.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        })
+                                                },
+                                            )
+                                            .disabled(row_busy),
                                         )
                                     })
                                     .when(can_update && !destructive_protected, |row| {
                                         let banned = user.banned;
                                         let member_label =
                                             format!("{} (@{})", user.nickname, user.username);
+                                        let kind = if banned {
+                                            HoverButtonKind::Outline
+                                        } else {
+                                            HoverButtonKind::DangerOutline
+                                        };
                                         row.child(
-                                            Button::new(("usr-ban", uid.raw() as u64))
-                                                .map(|b| {
-                                                    if banned {
-                                                        b.outline()
-                                                    } else {
-                                                        b.danger().outline()
-                                                    }
-                                                })
-                                                .small()
-                                                .w(px(74.))
-                                                .disabled(row_busy)
-                                                .label(if banned {
-                                                    t!("app.server_settings.members.unban")
-                                                } else {
-                                                    t!("app.server_settings.members.ban")
-                                                })
-                                                .on_click({
+                                            hover_button(
+                                                ("usr-ban", uid.raw() as u64),
+                                                kind,
+                                                {
                                                     let store = store.clone();
-                                                    move |_, window, cx| {
-                                                        if banned {
-                                                            with_store(&store, cx, |s, cx| {
-                                                                s.admin_set_banned(
-                                                                    uid, false, false, window, cx,
-                                                                );
-                                                            });
-                                                        } else {
-                                                            let store_confirm = store.clone();
-                                                            open_confirm_dialog(
-                                                                store.clone(),
-                                                                PendingOp::MemberAction(uid),
-                                                                "confirm-ban-member",
-                                                                t!("app.confirm.ban_member_title"),
-                                                                Some(member_label.clone().into()),
-                                                                t!("app.confirm.ban_member_desc"),
-                                                                t!("app.server_settings.members.ban"),
-                                                                move |window, cx| {
-                                                                    with_store(
-                                                                        &store_confirm,
-                                                                        cx,
-                                                                        |s, cx| {
-                                                                            s.admin_set_banned(
-                                                                                uid, true, true,
-                                                                                window, cx,
+                                                    move |btn| {
+                                                        btn.small()
+                                                            .w(px(74.))
+                                                            .label(if banned {
+                                                                t!("app.server_settings.members.unban")
+                                                            } else {
+                                                                t!("app.server_settings.members.ban")
+                                                            })
+                                                            .on_click(move |_, window, cx| {
+                                                                if banned {
+                                                                    with_store(&store, cx, |s, cx| {
+                                                                        s.admin_set_banned(
+                                                                            uid, false, false,
+                                                                            window, cx,
+                                                                        );
+                                                                    });
+                                                                } else {
+                                                                    let store_confirm =
+                                                                        store.clone();
+                                                                    open_confirm_dialog(
+                                                                        store.clone(),
+                                                                        PendingOp::MemberAction(
+                                                                            uid,
+                                                                        ),
+                                                                        "confirm-ban-member",
+                                                                        t!(
+                                                                            "app.confirm.ban_member_title"
+                                                                        ),
+                                                                        Some(
+                                                                            member_label
+                                                                                .clone()
+                                                                                .into(),
+                                                                        ),
+                                                                        t!(
+                                                                            "app.confirm.ban_member_desc"
+                                                                        ),
+                                                                        t!(
+                                                                            "app.server_settings.members.ban"
+                                                                        ),
+                                                                        move |window, cx| {
+                                                                            with_store(
+                                                                                &store_confirm,
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.admin_set_banned(
+                                                                                        uid,
+                                                                                        true,
+                                                                                        true,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
                                                                             );
                                                                         },
+                                                                        window,
+                                                                        cx,
                                                                     );
-                                                                },
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        }
+                                                                }
+                                                            })
                                                     }
-                                                }),
+                                                },
+                                            )
+                                            .disabled(row_busy),
                                         )
                                     })
                                     .when(can_delete && !destructive_protected, |row| {
                                         let member_label =
                                             format!("{} (@{})", user.nickname, user.username);
                                         row.child(
-                                            Button::new(("usr-del", uid.raw() as u64))
-                                                .danger()
-                                                .outline()
-                                                .small()
-                                                .disabled(row_busy)
-                                                .icon(Icon::new(IconName::Trash))
-                                                .on_click({
+                                            hover_button(
+                                                ("usr-del", uid.raw() as u64),
+                                                HoverButtonKind::DangerOutline,
+                                                {
                                                     let store = store.clone();
-                                                    move |_, window, cx| {
-                                                        let store_confirm = store.clone();
-                                                        open_confirm_dialog(
-                                                            store.clone(),
-                                                            PendingOp::MemberAction(uid),
-                                                            "confirm-del-member",
-                                                            t!("app.confirm.delete_member_title"),
-                                                            Some(member_label.clone().into()),
-                                                            t!("app.confirm.delete_member_desc"),
-                                                            t!(
-                                                                "app.server_settings.members.delete_account"
-                                                            ),
-                                                            move |window, cx| {
-                                                                with_store(
-                                                                    &store_confirm,
-                                                                    cx,
-                                                                    |s, cx| {
-                                                                        s.admin_delete_user(
-                                                                            uid, true, window, cx,
+                                                    move |btn| {
+                                                        btn.small()
+                                                            .icon(Icon::new(IconName::Trash))
+                                                            .on_click(move |_, window, cx| {
+                                                                let store_confirm = store.clone();
+                                                                open_confirm_dialog(
+                                                                    store.clone(),
+                                                                    PendingOp::MemberAction(uid),
+                                                                    "confirm-del-member",
+                                                                    t!("app.confirm.delete_member_title"),
+                                                                    Some(member_label.clone().into()),
+                                                                    t!("app.confirm.delete_member_desc"),
+                                                                    t!(
+                                                                        "app.server_settings.members.delete_account"
+                                                                    ),
+                                                                    move |window, cx| {
+                                                                        with_store(
+                                                                            &store_confirm,
+                                                                            cx,
+                                                                            |s, cx| {
+                                                                                s.admin_delete_user(
+                                                                                    uid, true, window, cx,
+                                                                                );
+                                                                            },
                                                                         );
                                                                     },
+                                                                    window,
+                                                                    cx,
                                                                 );
-                                                            },
-                                                            window,
-                                                            cx,
-                                                        );
+                                                            })
                                                     }
-                                                }),
+                                                },
+                                            )
+                                            .disabled(row_busy),
                                         )
                                     }),
                             )
@@ -533,20 +563,18 @@ impl ServerSettingsView {
                                         .font_semibold()
                                         .child(t!("app.server_settings.invites.once_title")),
                                 )
-                                .child(
-                                    Button::new("inv-reveal-close")
-                                        .ghost()
-                                        .small()
-                                        .icon(Icon::new(IconName::X))
-                                        .on_click({
-                                            let store = store.clone();
+                                .child(hover_button("inv-reveal-close", HoverButtonKind::Ghost, {
+                                    let store = store.clone();
+                                    move |btn| {
+                                        btn.small().icon(Icon::new(IconName::X)).on_click(
                                             move |_, _, cx| {
                                                 with_store(&store, cx, |s, cx| {
                                                     s.clear_created_invite_reveal(cx);
                                                 });
-                                            }
-                                        }),
-                                ),
+                                            },
+                                        )
+                                    }
+                                })),
                         )
                         .child(
                             modal_body_text(t!("app.server_settings.invites.once_warning"), cx)
@@ -561,38 +589,36 @@ impl ServerSettingsView {
                                 .child(
                                     h_flex()
                                         .gap_2()
-                                        .child(
-                                            labeled_button(
-                                                "inv-copy-code",
-                                                IconName::Copy,
-                                                t!("app.server_settings.invites.copy_code"),
-                                                Size::Medium,
-                                            )
-                                            .outline()
-                                            .on_click(
-                                                move |_, window, cx| {
+                                        .child(hover_labeled_button(
+                                            "inv-copy-code",
+                                            HoverButtonKind::Outline,
+                                            IconName::Copy,
+                                            t!("app.server_settings.invites.copy_code"),
+                                            Size::Medium,
+                                            false,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
                                                     AppStore::copy_text(code.clone(), window, cx);
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            labeled_button(
-                                                "inv-copy-url",
-                                                IconName::Copy,
-                                                t!("app.server_settings.invites.copy_url"),
-                                                Size::Medium,
-                                            )
-                                            .primary()
-                                            .on_click(
-                                                move |_, window, cx| {
+                                                })
+                                            },
+                                        ))
+                                        .child(hover_labeled_button(
+                                            "inv-copy-url",
+                                            HoverButtonKind::Primary,
+                                            IconName::Copy,
+                                            t!("app.server_settings.invites.copy_url"),
+                                            Size::Medium,
+                                            false,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
                                                     AppStore::copy_text(
                                                         join_url.clone(),
                                                         window,
                                                         cx,
                                                     );
-                                                },
-                                            ),
-                                        ),
+                                                })
+                                            },
+                                        )),
                                 ),
                         ),
                 )
@@ -631,82 +657,77 @@ impl ServerSettingsView {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .child(
-                                    labeled_button_loading(
+                                .child({
+                                    let on_create = cx.listener(|this, _, window, cx| {
+                                        let uses_raw = this
+                                            .members
+                                            .invite_uses_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        let Ok(uses) = uses_raw.parse::<u32>() else {
+                                            window.push_notification(
+                                                Notification::error(t!("app.error.invalid_input")),
+                                                cx,
+                                            );
+                                            return;
+                                        };
+                                        if uses == 0 {
+                                            window.push_notification(
+                                                Notification::error(t!("app.error.invalid_input")),
+                                                cx,
+                                            );
+                                            return;
+                                        }
+                                        let hours_raw = this
+                                            .members
+                                            .invite_hours_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        let hours = if hours_raw.is_empty() {
+                                            None
+                                        } else {
+                                            match hours_raw.parse::<u32>() {
+                                                Ok(0) => None,
+                                                Ok(h) => Some(h),
+                                                Err(_) => {
+                                                    window.push_notification(
+                                                        Notification::error(t!(
+                                                            "app.error.invalid_input"
+                                                        )),
+                                                        cx,
+                                                    );
+                                                    return;
+                                                }
+                                            }
+                                        };
+                                        let role_key = this.members.invite_role_key.clone();
+                                        let store = this.store.clone();
+                                        with_store(&store, cx, |s, cx| {
+                                            s.create_invite(
+                                                CreateInviteInput {
+                                                    role_key,
+                                                    uses,
+                                                    expires_in_hours: hours,
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    });
+                                    hover_labeled_button(
                                         "inv-create-btn",
+                                        HoverButtonKind::Primary,
                                         IconName::Plus,
                                         t!("app.server_settings.invites.create_invite"),
                                         Size::Medium,
                                         creating_invite,
+                                        move |btn| btn.on_click(on_create),
                                     )
-                                    .primary()
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            let uses_raw = this
-                                                .members
-                                                .invite_uses_input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            let Ok(uses) = uses_raw.parse::<u32>() else {
-                                                window.push_notification(
-                                                    Notification::error(t!(
-                                                        "app.error.invalid_input"
-                                                    )),
-                                                    cx,
-                                                );
-                                                return;
-                                            };
-                                            if uses == 0 {
-                                                window.push_notification(
-                                                    Notification::error(t!(
-                                                        "app.error.invalid_input"
-                                                    )),
-                                                    cx,
-                                                );
-                                                return;
-                                            }
-                                            let hours_raw = this
-                                                .members
-                                                .invite_hours_input
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_string();
-                                            let hours = if hours_raw.is_empty() {
-                                                None
-                                            } else {
-                                                match hours_raw.parse::<u32>() {
-                                                    Ok(0) => None,
-                                                    Ok(h) => Some(h),
-                                                    Err(_) => {
-                                                        window.push_notification(
-                                                            Notification::error(t!(
-                                                                "app.error.invalid_input"
-                                                            )),
-                                                            cx,
-                                                        );
-                                                        return;
-                                                    }
-                                                }
-                                            };
-                                            let role_key = this.members.invite_role_key.clone();
-                                            let store = this.store.clone();
-                                            with_store(&store, cx, |s, cx| {
-                                                s.create_invite(
-                                                    CreateInviteInput {
-                                                        role_key,
-                                                        uses,
-                                                        expires_in_hours: hours,
-                                                    },
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        },
-                                    )),
-                                ),
+                                }),
                         ),
                 ),
             )
@@ -791,26 +812,26 @@ impl ServerSettingsView {
                                                     .child(format!("#{}", inv.id)),
                                             ),
                                     )
-                                    .child(
-                                        labeled_button_loading(
-                                            ("inv-del", inv_id.raw() as u64),
-                                            IconName::Trash,
-                                            t!("app.common.delete"),
-                                            Size::Small,
-                                            deleting,
-                                        )
-                                        .danger()
-                                        .outline()
-                                        .flex_shrink_0()
-                                        .on_click({
+                                    .child(hover_labeled_button(
+                                        ("inv-del", inv_id.raw() as u64),
+                                        HoverButtonKind::DangerOutline,
+                                        IconName::Trash,
+                                        t!("app.common.delete"),
+                                        Size::Small,
+                                        deleting,
+                                        {
                                             let store = store.clone();
-                                            move |_, window, cx| {
-                                                with_store(&store, cx, |s, cx| {
-                                                    s.delete_invite(inv_id, window, cx);
-                                                });
+                                            move |btn| {
+                                                btn.flex_shrink_0().on_click(
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.delete_invite(inv_id, window, cx);
+                                                        });
+                                                    },
+                                                )
                                             }
-                                        }),
-                                    )
+                                        },
+                                    ))
                             }))
                             .into_any_element(),
                     },

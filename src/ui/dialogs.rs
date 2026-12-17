@@ -4,8 +4,8 @@
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::platform::TraySupport;
 use crate::ui::components::{
-    close_hide_action_label, inline_notice, render_server_card_preview, searchable_select,
-    stacked_field,
+    HoverButtonKind, close_hide_action_label, hover_button, hover_surface, inline_notice,
+    lerp_oklab, render_server_card_preview, searchable_select, stacked_field,
 };
 use crate::ui::select_items::{
     MemberOption, ScopeOption, build_member_options_from_summaries, build_role_options,
@@ -22,7 +22,7 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    button::ButtonVariant,
     checkbox::Checkbox,
     dialog::{Dialog, DialogDescription, DialogFooter},
     h_flex,
@@ -114,24 +114,25 @@ pub fn standard_dialog_footer_loading(
     loading: bool,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) -> DialogFooter {
+    let confirm_kind = HoverButtonKind::from_variant(confirm_variant, false);
+    let confirm_label: SharedString = confirm_label.into();
     DialogFooter::new()
         .child(
-            Button::new(cancel_id)
-                .outline()
-                .disabled(loading)
-                .label(t!("app.common.cancel"))
-                .on_click(|_, window, cx| {
-                    window.close_dialog(cx);
-                }),
+            hover_button(cancel_id, HoverButtonKind::Outline, |btn| {
+                btn.label(t!("app.common.cancel"))
+                    .on_click(|_, window, cx| {
+                        window.close_dialog(cx);
+                    })
+            })
+            .disabled(loading),
         )
         .child(
-            Button::new(confirm_id)
-                .with_variant(confirm_variant)
-                .loading(loading)
-                .label(confirm_label)
-                .on_click(move |_, window, cx| {
+            hover_button(confirm_id, confirm_kind, move |btn| {
+                btn.label(confirm_label).on_click(move |_, window, cx| {
                     on_confirm(window, cx);
-                }),
+                })
+            })
+            .loading(loading),
         )
 }
 
@@ -1054,49 +1055,59 @@ impl CloseWindowDialogBody {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = self.action == option;
-        // GPUI's `overflow_hidden` clips to an axis-aligned rectangle rather than border radii, so
-        // edge rows apply a concentric inner radius (`radius_lg - 1px`) to keep hover fills inside
-        // the rounded container border.
-        let inner_radius = (cx.theme().radius_lg - px(1.)).max(px(0.));
-        h_flex()
-            .id(row_id)
-            .w_full()
-            .px_4()
-            .py_3()
-            .gap_3()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .map(|row| match position {
-                CloseOptionPosition::Top => row.rounded_tl(inner_radius).rounded_tr(inner_radius),
-                CloseOptionPosition::Bottom => row
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .rounded_bl(inner_radius)
-                    .rounded_br(inner_radius),
-            })
-            .hover(|s| s.bg(secondary_surface_hover(cx)))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.action = option;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_sm()
-                    .line_height(px(20.))
-                    .text_color(cx.theme().foreground)
-                    .child(label),
-            )
-            .child(
-                Radio::new(radio_id)
-                    .checked(selected)
-                    .on_change(cx.listener(move |this, _, _, cx| {
-                        this.action = option;
-                        cx.notify();
-                    })),
-            )
+        let on_row_click = cx.listener(move |this, _, _, cx| {
+            this.action = option;
+            cx.notify();
+        });
+        let on_radio_change = cx.listener(move |this, _, _, cx| {
+            this.action = option;
+            cx.notify();
+        });
+        hover_surface(row_id, move |t, cx| {
+            // GPUI's `overflow_hidden` clips to an axis-aligned rectangle rather than border radii,
+            // so edge rows apply a concentric inner radius (`radius_lg - 1px`) to keep hover fills
+            // inside the rounded container border.
+            let inner_radius = (cx.theme().radius_lg - px(1.)).max(px(0.));
+            h_flex()
+                .id(row_id)
+                .w_full()
+                .px_4()
+                .py_3()
+                .gap_3()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .map(|row| match position {
+                    CloseOptionPosition::Top => {
+                        row.rounded_tl(inner_radius).rounded_tr(inner_radius)
+                    }
+                    CloseOptionPosition::Bottom => row
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .rounded_bl(inner_radius)
+                        .rounded_br(inner_radius),
+                })
+                .bg(lerp_oklab(
+                    cx.theme().secondary,
+                    secondary_surface_hover(cx),
+                    t,
+                ))
+                .on_click(on_row_click)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .line_height(px(20.))
+                        .text_color(cx.theme().foreground)
+                        .child(label),
+                )
+                .child(
+                    Radio::new(radio_id)
+                        .checked(selected)
+                        .on_change(on_radio_change),
+                )
+        })
     }
 }
 
@@ -1232,36 +1243,42 @@ pub fn open_close_confirm_dialog(store: &Entity<AppStore>, window: &mut Window, 
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(
-                                Button::new("close-dlg-cancel")
-                                    .outline()
-                                    .label(t!("app.common.cancel"))
-                                    .on_click(move |_, window, cx| {
-                                        with_store(&store_cancel, cx, |s, cx| {
-                                            s.set_close_dialog_open(false, cx);
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
-                            )
-                            .child(
-                                Button::new("close-dlg-confirm")
-                                    .primary()
-                                    .label(t!("app.common.confirm"))
-                                    .on_click(move |_, window, cx| {
-                                        let (action, remember) = {
-                                            let b = body_confirm.read(cx);
-                                            (b.action, b.remember)
-                                        };
-                                        window.close_dialog(cx);
-                                        apply_close_window_action(
-                                            &store_confirm,
-                                            action,
-                                            remember,
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                            ),
+                            .child(hover_button(
+                                "close-dlg-cancel",
+                                HoverButtonKind::Outline,
+                                move |btn| {
+                                    btn.label(t!("app.common.cancel")).on_click(
+                                        move |_, window, cx| {
+                                            with_store(&store_cancel, cx, |s, cx| {
+                                                s.set_close_dialog_open(false, cx);
+                                            });
+                                            window.close_dialog(cx);
+                                        },
+                                    )
+                                },
+                            ))
+                            .child(hover_button(
+                                "close-dlg-confirm",
+                                HoverButtonKind::Primary,
+                                move |btn| {
+                                    btn.label(t!("app.common.confirm")).on_click(
+                                        move |_, window, cx| {
+                                            let (action, remember) = {
+                                                let b = body_confirm.read(cx);
+                                                (b.action, b.remember)
+                                            };
+                                            window.close_dialog(cx);
+                                            apply_close_window_action(
+                                                &store_confirm,
+                                                action,
+                                                remember,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )
+                                },
+                            )),
                     ),
             )
     });

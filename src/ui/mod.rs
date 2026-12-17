@@ -23,7 +23,9 @@ use crate::fonts::app_root_font;
 use crate::i18n::AppLocale;
 use crate::ui::account_settings::AccountSettingsView;
 use crate::ui::channel_tree::render_channel_sidebar;
-use crate::ui::components::{IconLabel, auth_revoked_message, render_workspace_skeleton};
+use crate::ui::components::{
+    HoverButtonKind, IconLabel, auth_revoked_message, hover_button, render_workspace_skeleton,
+};
 #[cfg(feature = "mock-runtime")]
 use crate::ui::debug_panel::render_debug_panel;
 use crate::ui::member_list::render_member_directory;
@@ -38,9 +40,7 @@ use crate::ui::tokens::{MODAL_WIDTH_SM, modal_body_text, modal_card};
 use client_core::model::{AuthRevokedReason, ServerConnectionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Sizable as _, WindowExt as _, h_flex,
     input::{InputEvent, InputState},
     notification::Notification,
     v_flex, window_corner_radii,
@@ -172,17 +172,17 @@ impl RootView {
                     )
                     .child(modal_body_text(auth_revoked_message(reason), cx))
                     .child(
-                        Button::new("auth-revoked-return")
-                            .primary()
-                            .w_full()
-                            .loading(self.store.read(cx).is_pending(&PendingOp::Logout))
-                            .label(t!("app.auth_revoked.return_login"))
-                            .on_click({
-                                let store = self.store.clone();
-                                move |_, window, cx| {
-                                    with_store(&store, cx, |s, cx| s.logout(window, cx));
-                                }
-                            }),
+                        hover_button("auth-revoked-return", HoverButtonKind::Primary, {
+                            let store = self.store.clone();
+                            move |btn| {
+                                btn.w_full()
+                                    .label(t!("app.auth_revoked.return_login"))
+                                    .on_click(move |_, window, cx| {
+                                        with_store(&store, cx, |s, cx| s.logout(window, cx));
+                                    })
+                            }
+                        })
+                        .loading(self.store.read(cx).is_pending(&PendingOp::Logout)),
                     ),
             )
     }

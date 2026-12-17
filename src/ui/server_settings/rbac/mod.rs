@@ -3,7 +3,9 @@
 mod panels;
 
 use crate::app::{AppStore, PendingOp, with_store};
-use crate::ui::components::{IconLabel, labeled_button, secondary_tag};
+use crate::ui::components::{
+    HoverButtonKind, IconLabel, hover_button, hover_labeled_button, secondary_tag,
+};
 use crate::ui::dialogs::{
     dialog_field, dialog_form, open_confirm_dialog, standard_dialog_footer_loading,
     standard_dialog_loading,
@@ -17,8 +19,8 @@ use crate::ui::tokens::tabular_numerals;
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariant, ButtonVariants as _},
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
+    button::ButtonVariant,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
     input::{Input, InputState},
@@ -384,18 +386,20 @@ impl ServerSettingsView {
             .w_full()
             .gap_4()
             .child(
-                h_flex().w_full().justify_end().child(
-                    labeled_button(
+                h_flex().w_full().justify_end().child({
+                    let on_create = cx.listener(|this, _, window, cx| {
+                        this.open_create_role_dialog(window, cx);
+                    });
+                    hover_labeled_button(
                         "rbac-create-role-btn",
+                        HoverButtonKind::Primary,
                         IconName::Plus,
                         t!("app.server_settings.rbac.new_role"),
                         Size::Medium,
+                        false,
+                        move |btn| btn.on_click(on_create),
                     )
-                    .primary()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_create_role_dialog(window, cx);
-                    })),
-                ),
+                }),
             )
             .child(
                 GroupBox::new().id("rbac-roles-box").outline().child(
@@ -465,25 +469,30 @@ impl ServerSettingsView {
                                             let role_busy = store
                                                 .read(cx)
                                                 .is_pending(&PendingOp::RoleUpdate(key.clone()));
-                                            col.child(
-                                                Button::new(("rbac-rename-owner", idx))
-                                                    .outline()
-                                                    .small()
-                                                    .loading(role_busy)
-                                                    .label(t!("app.common.edit"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.open_edit_role_dialog(
-                                                                key_edit.clone(),
-                                                                etag_edit.clone(),
-                                                                name_edit.clone(),
-                                                                None,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
-                                            )
+                                            col.child({
+                                                let on_edit = cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.open_edit_role_dialog(
+                                                            key_edit.clone(),
+                                                            etag_edit.clone(),
+                                                            name_edit.clone(),
+                                                            None,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                );
+                                                hover_button(
+                                                    ("rbac-rename-owner", idx),
+                                                    HoverButtonKind::Outline,
+                                                    move |btn| {
+                                                        btn.small()
+                                                            .label(t!("app.common.edit"))
+                                                            .on_click(on_edit)
+                                                    },
+                                                )
+                                                .loading(role_busy)
+                                            })
                                         }),
                                 )
                         }))
@@ -572,72 +581,89 @@ impl ServerSettingsView {
                                             let key_edit = key.clone();
                                             let etag_edit = etag.clone();
                                             let name_edit = display_name.clone();
-                                            Button::new(("rbac-edit-role", idx))
-                                                .outline()
-                                                .small()
-                                                .loading(updating)
-                                                .disabled(deleting)
-                                                .label(t!("app.common.edit"))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.open_edit_role_dialog(
-                                                            key_edit.clone(),
-                                                            etag_edit.clone(),
-                                                            name_edit.clone(),
-                                                            Some(rank),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    },
-                                                ))
+                                            let on_edit = cx.listener(move |this, _, window, cx| {
+                                                this.open_edit_role_dialog(
+                                                    key_edit.clone(),
+                                                    etag_edit.clone(),
+                                                    name_edit.clone(),
+                                                    Some(rank),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                            hover_button(
+                                                ("rbac-edit-role", idx),
+                                                HoverButtonKind::Outline,
+                                                move |btn| {
+                                                    btn.small()
+                                                        .label(t!("app.common.edit"))
+                                                        .on_click(on_edit)
+                                                },
+                                            )
+                                            .loading(updating)
+                                            .disabled(deleting)
                                         })
                                         .when(!builtin, |row| {
                                             row.child(
-                                                Button::new(("rbac-del-role", idx))
-                                                    .danger()
-                                                    .outline()
-                                                    .small()
-                                                    .loading(deleting)
-                                                    .disabled(updating)
-                                                    .icon(Icon::new(IconName::Trash))
-                                                    .on_click({
+                                                hover_button(
+                                                    ("rbac-del-role", idx),
+                                                    HoverButtonKind::DangerOutline,
+                                                    {
                                                         let store = store.clone();
                                                         let key = key.clone();
                                                         let etag = etag.clone();
                                                         let role_label =
                                                             format!("{} ({})", display_name, key);
-                                                        move |_, window, cx| {
-                                                            let store_confirm = store.clone();
-                                                            let key_confirm = key.clone();
-                                                            let etag_confirm = etag.clone();
-                                                            open_confirm_dialog(
-                                                                store.clone(),
-                                                                PendingOp::RoleDelete(key.clone()),
-                                                                "confirm-del-role",
-                                                                t!("app.confirm.delete_role_title"),
-                                                                Some(role_label.clone().into()),
-                                                                t!("app.confirm.delete_role_desc"),
-                                                                t!("app.common.delete"),
-                                                                move |window, cx| {
-                                                                    with_store(
-                                                                        &store_confirm,
-                                                                        cx,
-                                                                        |s, cx| {
-                                                                            s.delete_role(
-                                                                                &key_confirm,
-                                                                                &etag_confirm,
-                                                                                true,
-                                                                                window,
+                                                        move |btn| {
+                                                            btn.small()
+                                                                .icon(Icon::new(IconName::Trash))
+                                                                .on_click(move |_, window, cx| {
+                                                                    let store_confirm =
+                                                                        store.clone();
+                                                                    let key_confirm = key.clone();
+                                                                    let etag_confirm = etag.clone();
+                                                                    open_confirm_dialog(
+                                                                        store.clone(),
+                                                                        PendingOp::RoleDelete(
+                                                                            key.clone(),
+                                                                        ),
+                                                                        "confirm-del-role",
+                                                                        t!(
+                                                                            "app.confirm.delete_role_title"
+                                                                        ),
+                                                                        Some(
+                                                                            role_label
+                                                                                .clone()
+                                                                                .into(),
+                                                                        ),
+                                                                        t!(
+                                                                            "app.confirm.delete_role_desc"
+                                                                        ),
+                                                                        t!("app.common.delete"),
+                                                                        move |window, cx| {
+                                                                            with_store(
+                                                                                &store_confirm,
                                                                                 cx,
+                                                                                |s, cx| {
+                                                                                    s.delete_role(
+                                                                                        &key_confirm,
+                                                                                        &etag_confirm,
+                                                                                        true,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
                                                                             );
                                                                         },
+                                                                        window,
+                                                                        cx,
                                                                     );
-                                                                },
-                                                                window,
-                                                                cx,
-                                                            );
+                                                                })
                                                         }
-                                                    }),
+                                                    },
+                                                )
+                                                .loading(deleting)
+                                                .disabled(updating),
                                             )
                                         }),
                                 )

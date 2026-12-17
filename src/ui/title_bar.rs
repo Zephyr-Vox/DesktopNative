@@ -1,16 +1,11 @@
 //! Custom cross-platform desktop window title bar built on `gpui-kit`'s native `TitleBar`.
 
 use crate::app::{ActiveOverlay, AppStore, with_store};
-use crate::ui::components::IconLabel;
+use crate::ui::components::{HoverButtonKind, IconLabel, hover_button};
 use crate::ui::dialogs::handle_window_close_request;
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, TitleBar,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    spinner::Spinner,
-};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, spinner::Spinner};
 use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, div, prelude::FluentBuilder as _, px,
@@ -148,55 +143,56 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                     window.prevent_default();
                                     cx.stop_propagation();
                                 })
-                                .child(
-                                    Button::new("titlebar-active-voice")
-                                        .ghost()
-                                        .xsmall()
-                                        .tooltip(if voice_validating {
-                                            t!("app.voice.validating_path")
+                                .child({
+                                    let pill_content = h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .max_w(px(180.))
+                                        .min_w_0()
+                                        .child(if voice_validating {
+                                            Spinner::new()
+                                                .xsmall()
+                                                .color(status_color)
+                                                .into_any_element()
                                         } else {
-                                            t!("app.title_bar.focus_voice_channel")
-                                        })
-                                        .on_click({
-                                            let store = store.clone();
-                                            move |_, _, cx| {
-                                                cx.stop_propagation();
-                                                with_store(&store, cx, |s, cx| {
-                                                    s.set_overlay(ActiveOverlay::None, cx);
-                                                    s.select_channel(Some(channel_id), cx);
-                                                });
-                                            }
+                                            div()
+                                                .size(px(6.))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(status_color)
+                                                .into_any_element()
                                         })
                                         .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .max_w(px(180.))
+                                            div()
                                                 .min_w_0()
-                                                .child(if voice_validating {
-                                                    Spinner::new()
-                                                        .xsmall()
-                                                        .color(status_color)
-                                                        .into_any_element()
+                                                .line_height(px(16.))
+                                                .text_xs()
+                                                .text_color(status_color)
+                                                .truncate()
+                                                .child(channel_name),
+                                        );
+                                    let store = store.clone();
+                                    hover_button(
+                                        "titlebar-active-voice",
+                                        HoverButtonKind::Ghost,
+                                        move |btn| {
+                                            btn.xsmall()
+                                                .tooltip(if voice_validating {
+                                                    t!("app.voice.validating_path")
                                                 } else {
-                                                    div()
-                                                        .size(px(6.))
-                                                        .flex_shrink_0()
-                                                        .rounded_full()
-                                                        .bg(status_color)
-                                                        .into_any_element()
+                                                    t!("app.title_bar.focus_voice_channel")
                                                 })
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .line_height(px(16.))
-                                                        .text_xs()
-                                                        .text_color(status_color)
-                                                        .truncate()
-                                                        .child(channel_name),
-                                                ),
-                                        ),
-                                ),
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.set_overlay(ActiveOverlay::None, cx);
+                                                        s.select_channel(Some(channel_id), cx);
+                                                    });
+                                                })
+                                                .child(pill_content)
+                                        },
+                                    )
+                                }),
                         )
                     },
                 ),

@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    accent_tag, labeled_button_loading, localized_permission_label, render_list_skeleton,
-    render_resource_error, secondary_tag, setting_select_row, warning_tag,
+    HoverButtonKind, accent_tag, hover_button, hover_labeled_button, localized_permission_label,
+    render_list_skeleton, render_resource_error, secondary_tag, setting_select_row, warning_tag,
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::server_settings::ServerSettingsView;
@@ -13,7 +13,6 @@ use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
-    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
@@ -84,31 +83,28 @@ impl ServerSettingsView {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .child(
-                                    labeled_button_loading(
+                                .child({
+                                    let on_assign = cx.listener(|this, _, window, cx| {
+                                        let Some(uid) = this.rbac.binding_user_id else {
+                                            return;
+                                        };
+                                        let key = this.rbac.binding_role_key.clone();
+                                        let scope = this.rbac.binding_scope;
+                                        let store = this.store.clone();
+                                        with_store(&store, cx, |s, cx| {
+                                            s.create_binding(uid, &key, scope, false, window, cx);
+                                        });
+                                    });
+                                    hover_labeled_button(
                                         "bind-assign-btn",
+                                        HoverButtonKind::Primary,
                                         IconName::Plus,
                                         t!("app.server_settings.rbac.add_binding"),
                                         Size::Medium,
                                         creating_binding,
+                                        move |btn| btn.on_click(on_assign),
                                     )
-                                    .primary()
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            let Some(uid) = this.rbac.binding_user_id else {
-                                                return;
-                                            };
-                                            let key = this.rbac.binding_role_key.clone();
-                                            let scope = this.rbac.binding_scope;
-                                            let store = this.store.clone();
-                                            with_store(&store, cx, |s, cx| {
-                                                s.create_binding(
-                                                    uid, &key, scope, false, window, cx,
-                                                );
-                                            });
-                                        },
-                                    )),
-                                ),
+                                }),
                         ),
                 ),
             )
@@ -177,22 +173,25 @@ impl ServerSettingsView {
                                             .child(secondary_tag(scope_label)),
                                     )
                                     .child(
-                                        Button::new(("bind-del", bid.raw() as u64))
-                                            .danger()
-                                            .outline()
-                                            .small()
-                                            .flex_shrink_0()
-                                            .loading(deleting)
-                                            .disabled(is_owner_binding)
-                                            .icon(Icon::new(IconName::Trash))
-                                            .on_click({
+                                        hover_button(
+                                            ("bind-del", bid.raw() as u64),
+                                            HoverButtonKind::DangerOutline,
+                                            {
                                                 let store = store.clone();
-                                                move |_, window, cx| {
-                                                    with_store(&store, cx, |s, cx| {
-                                                        s.delete_binding(bid, window, cx);
-                                                    });
+                                                move |btn| {
+                                                    btn.small()
+                                                        .flex_shrink_0()
+                                                        .icon(Icon::new(IconName::Trash))
+                                                        .on_click(move |_, window, cx| {
+                                                            with_store(&store, cx, |s, cx| {
+                                                                s.delete_binding(bid, window, cx);
+                                                            });
+                                                        })
                                                 }
-                                            }),
+                                            },
+                                        )
+                                        .loading(deleting)
+                                        .disabled(is_owner_binding),
                                     )
                             }))
                             .into_any_element(),
@@ -400,47 +399,56 @@ impl ServerSettingsView {
                                         .flex_shrink_0()
                                         .gap_2()
                                         .child(
-                                            Button::new("cfg-reset-btn")
-                                                .outline()
-                                                .disabled(
-                                                    (!is_server_scope && !is_local) || saving_cfg,
-                                                )
-                                                .label(if is_server_scope {
-                                                    t!("app.server_settings.rbac.reset_to_default")
-                                                } else {
-                                                    t!("app.server_settings.rbac.reset_to_inherit")
-                                                })
-                                                .on_click({
+                                            hover_button(
+                                                "cfg-reset-btn",
+                                                HoverButtonKind::Outline,
+                                                {
                                                     let store = store.clone();
                                                     let etag = etag.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.reset_permission_config(
-                                                                scope, &etag, window, cx,
-                                                            );
-                                                        });
+                                                    move |btn| {
+                                                        btn.label(if is_server_scope {
+                                                            t!("app.server_settings.rbac.reset_to_default")
+                                                        } else {
+                                                            t!("app.server_settings.rbac.reset_to_inherit")
+                                                        })
+                                                        .on_click(move |_, window, cx| {
+                                                            with_store(&store, cx, |s, cx| {
+                                                                s.reset_permission_config(
+                                                                    scope, &etag, window, cx,
+                                                                );
+                                                            });
+                                                        })
                                                     }
-                                                }),
+                                                },
+                                            )
+                                            .disabled(
+                                                (!is_server_scope && !is_local) || saving_cfg,
+                                            ),
                                         )
-                                        .child(
-                                            Button::new("cfg-save-btn")
-                                                .primary()
-                                                .loading(saving_cfg)
-                                                .label(t!("app.common.save"))
-                                                .on_click(cx.listener({
+                                        .child({
+                                            let on_save = cx.listener({
+                                                let etag = etag.clone();
+                                                move |this, _, window, cx| {
+                                                    let draft = this.rbac.config_draft.clone();
+                                                    let store = this.store.clone();
                                                     let etag = etag.clone();
-                                                    move |this, _, window, cx| {
-                                                        let draft = this.rbac.config_draft.clone();
-                                                        let store = this.store.clone();
-                                                        let etag = etag.clone();
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.update_permission_config(
-                                                                scope, &etag, draft, window, cx,
-                                                            );
-                                                        });
-                                                    }
-                                                })),
-                                        ),
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.update_permission_config(
+                                                            scope, &etag, draft, window, cx,
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                            hover_button(
+                                                "cfg-save-btn",
+                                                HoverButtonKind::Primary,
+                                                move |btn| {
+                                                    btn.label(t!("app.common.save"))
+                                                        .on_click(on_save)
+                                                },
+                                            )
+                                            .loading(saving_cfg)
+                                        }),
                                 ),
                         ),
                 ),
@@ -572,51 +580,59 @@ impl ServerSettingsView {
                             .pt_4()
                             .border_t_1()
                             .border_color(cx.theme().border)
-                            .child(setting_item_row(
-                                t!("app.server_settings.rbac.transfer_submit"),
-                                Some(t!("app.server_settings.rbac.transfer_warning").into()),
-                                false,
-                                Button::new("owner-transfer-confirm")
-                                    .danger()
-                                    .flex_shrink_0()
+                            .child({
+                                let transfer_disabled = self.rbac.transfer_target_id.is_none();
+                                let on_transfer = cx.listener({
+                                    let target_label =
+                                        self.rbac.transfer_target_id.and_then(|uid| {
+                                            users.iter().find(|u| u.id == uid).map(|u| {
+                                                format!("{} (@{})", u.nickname, u.username)
+                                            })
+                                        });
+                                    move |this, _, window, cx| {
+                                        let Some(target) = this.rbac.transfer_target_id else {
+                                            return;
+                                        };
+                                        let store = this.store.clone();
+                                        let store_confirm = store.clone();
+                                        open_confirm_dialog(
+                                            store,
+                                            PendingOp::TransferOwnership,
+                                            "confirm-transfer-owner",
+                                            t!("app.confirm.transfer_ownership_title"),
+                                            target_label.clone().map(SharedString::from),
+                                            t!("app.confirm.transfer_ownership_desc"),
+                                            t!("app.server_settings.rbac.transfer_submit"),
+                                            move |window, cx| {
+                                                with_store(&store_confirm, cx, |s, cx| {
+                                                    s.transfer_ownership(target, true, window, cx);
+                                                });
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                                setting_item_row(
+                                    t!("app.server_settings.rbac.transfer_submit"),
+                                    Some(t!("app.server_settings.rbac.transfer_warning").into()),
+                                    false,
+                                    hover_button(
+                                        "owner-transfer-confirm",
+                                        HoverButtonKind::Danger,
+                                        move |btn| {
+                                            btn.flex_shrink_0()
+                                                .label(t!(
+                                                    "app.server_settings.rbac.transfer_submit"
+                                                ))
+                                                .on_click(on_transfer)
+                                        },
+                                    )
                                     .loading(transferring)
-                                    .disabled(self.rbac.transfer_target_id.is_none())
-                                    .label(t!("app.server_settings.rbac.transfer_submit"))
-                                    .on_click(cx.listener({
-                                        let target_label =
-                                            self.rbac.transfer_target_id.and_then(|uid| {
-                                                users.iter().find(|u| u.id == uid).map(|u| {
-                                                    format!("{} (@{})", u.nickname, u.username)
-                                                })
-                                            });
-                                        move |this, _, window, cx| {
-                                            let Some(target) = this.rbac.transfer_target_id else {
-                                                return;
-                                            };
-                                            let store = this.store.clone();
-                                            let store_confirm = store.clone();
-                                            open_confirm_dialog(
-                                                store,
-                                                PendingOp::TransferOwnership,
-                                                "confirm-transfer-owner",
-                                                t!("app.confirm.transfer_ownership_title"),
-                                                target_label.clone().map(SharedString::from),
-                                                t!("app.confirm.transfer_ownership_desc"),
-                                                t!("app.server_settings.rbac.transfer_submit"),
-                                                move |window, cx| {
-                                                    with_store(&store_confirm, cx, |s, cx| {
-                                                        s.transfer_ownership(
-                                                            target, true, window, cx,
-                                                        );
-                                                    });
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                                cx,
-                            )),
+                                    .disabled(transfer_disabled),
+                                    cx,
+                                )
+                            }),
                     ),
             )
             .into_any_element()

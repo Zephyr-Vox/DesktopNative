@@ -6,9 +6,9 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status, danger_tag,
-    labeled_button_loading, secondary_button_variant, secondary_tag, signal_status_button,
-    voice_member_mute_icons,
+    HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status,
+    danger_tag, hover_button, hover_labeled_button, hover_surface, lerp_oklab, secondary_tag,
+    signal_status_content, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -22,13 +22,8 @@ use crate::ui::voice_flyouts::{
 use client_core::model::{ActiveMute, Channel, ChannelMode, MuteKind, ServerSnapshot, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
-    alert::Alert,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    scroll::ScrollableElement as _,
-    spinner::Spinner,
-    v_flex, window_paddings,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT, alert::Alert,
+    h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -185,43 +180,45 @@ fn render_stage_header(
                     } else {
                         t!("app.channel.join_voice")
                     };
+                    let store = store.clone();
                     this.child(
-                        labeled_button_loading(
+                        hover_labeled_button(
                             "stage-header-join-voice",
+                            HoverButtonKind::Primary,
                             IconName::Volume2,
                             label,
                             Size::Small,
                             joining_this,
+                            move |btn| {
+                                btn.on_click(move |_, window, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.join_voice_channel(ch_id, window, cx);
+                                    });
+                                })
+                            },
                         )
-                        .primary()
-                        .disabled(full || (voice_busy && !joining_this))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, window, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.join_voice_channel(ch_id, window, cx);
-                                });
-                            }
-                        }),
+                        .disabled(full || (voice_busy && !joining_this)),
                     )
                 })
-                .child(
-                    Button::new("stage-toggle-right-sidebar")
-                        .ghost()
-                        .small()
-                        .icon(Icon::new(if right_open {
-                            IconName::PanelRightClose
-                        } else {
-                            IconName::PanelRightOpen
-                        }))
-                        .tooltip(t!("app.members.toggle_sidebar"))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| s.toggle_right_sidebar(cx));
-                            }
-                        }),
-                ),
+                .child({
+                    let store = store.clone();
+                    hover_button(
+                        "stage-toggle-right-sidebar",
+                        HoverButtonKind::Ghost,
+                        move |btn| {
+                            btn.small()
+                                .icon(Icon::new(if right_open {
+                                    IconName::PanelRightClose
+                                } else {
+                                    IconName::PanelRightOpen
+                                }))
+                                .tooltip(t!("app.members.toggle_sidebar"))
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| s.toggle_right_sidebar(cx));
+                                })
+                        },
+                    )
+                }),
         )
 }
 
@@ -307,28 +304,29 @@ fn render_voice_stage(
                     let joining_this = store.read(cx).joining_voice_channel_id() == Some(ch_id);
                     let voice_busy = store.read(cx).is_joining_voice()
                         || store.read(cx).is_pending(&PendingOp::VoiceLeave);
+                    let store = store.clone();
+                    let label = if snap.local_voice_channel_id().is_some() {
+                        t!("app.channel.switch_voice").to_string()
+                    } else {
+                        t!("app.channel.join_voice").to_string()
+                    };
                     this.child(
-                        labeled_button_loading(
+                        hover_labeled_button(
                             "stage-empty-join",
+                            HoverButtonKind::Primary,
                             IconName::Volume2,
-                            if snap.local_voice_channel_id().is_some() {
-                                t!("app.channel.switch_voice").to_string()
-                            } else {
-                                t!("app.channel.join_voice").to_string()
-                            },
+                            label,
                             Size::Medium,
                             joining_this,
+                            move |btn| {
+                                btn.on_click(move |_, window, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.join_voice_channel(ch_id, window, cx);
+                                    });
+                                })
+                            },
                         )
-                        .primary()
-                        .disabled(full || (voice_busy && !joining_this))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, window, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.join_voice_channel(ch_id, window, cx);
-                                });
-                            }
-                        }),
+                        .disabled(full || (voice_busy && !joining_this)),
                     )
                 })
                 .into_any_element()
@@ -388,37 +386,42 @@ fn render_voice_stage(
                     mix.is_mic_muted(),
                 );
 
-                v_flex()
-                    .id(("voice-card", uid.raw() as u64))
-                    .relative()
-                    .map(|card| {
-                        if partial_single_row {
-                            card.w(px(cell_w)).flex_shrink_0()
-                        } else {
-                            card.w_full()
-                        }
-                    })
-                    .min_w_0()
-                    .h(VOICE_CARD_HEIGHT)
-                    .p_4()
-                    .gap_3()
-                    .rounded_xl()
-                    .bg(cx.theme().secondary)
-                    .border_2()
-                    .border_color(match speaking_ring {
-                        SpeakingRing::Active => cx.theme().success,
-                        SpeakingRing::Muted => cx.theme().danger,
-                        SpeakingRing::None => cx.theme().border,
-                    })
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(secondary_surface_hover(cx)))
-                    .on_mouse_down(MouseButton::Left, {
-                        let store = store.clone();
-                        move |event, _, cx| {
+                let store_left = store.clone();
+                let store_right = store.clone();
+                let card_id = ("voice-card", uid.raw() as u64);
+                hover_surface(card_id, move |t, cx| {
+                    v_flex()
+                        .id(card_id)
+                        .relative()
+                        .map(|card| {
+                            if partial_single_row {
+                                card.w(px(cell_w)).flex_shrink_0()
+                            } else {
+                                card.w_full()
+                            }
+                        })
+                        .min_w_0()
+                        .h(VOICE_CARD_HEIGHT)
+                        .p_4()
+                        .gap_3()
+                        .rounded_xl()
+                        .bg(lerp_oklab(
+                            cx.theme().secondary,
+                            secondary_surface_hover(cx),
+                            t,
+                        ))
+                        .border_2()
+                        .border_color(match speaking_ring {
+                            SpeakingRing::Active => cx.theme().success,
+                            SpeakingRing::Muted => cx.theme().danger,
+                            SpeakingRing::None => cx.theme().border,
+                        })
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                             cx.stop_propagation();
-                            with_store(&store, cx, |s, cx| {
+                            with_store(&store_left, cx, |s, cx| {
                                 s.open_member_menu(
                                     MemberContextMenu {
                                         user_id: uid,
@@ -428,13 +431,10 @@ fn render_voice_stage(
                                     cx,
                                 );
                             });
-                        }
-                    })
-                    .on_mouse_down(MouseButton::Right, {
-                        let store = store.clone();
-                        move |event, _, cx| {
+                        })
+                        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                             cx.stop_propagation();
-                            with_store(&store, cx, |s, cx| {
+                            with_store(&store_right, cx, |s, cx| {
                                 s.open_member_menu(
                                     MemberContextMenu {
                                         user_id: uid,
@@ -444,51 +444,52 @@ fn render_voice_stage(
                                     cx,
                                 );
                             });
-                        }
-                    })
-                    // Pin optional desktop-audio tag outside flex flow so every card's
-                    // avatar and name stay locked on the exact same horizontal line.
-                    .when(desktop, |this| {
-                        this.child(div().absolute().top_3().left_3().child(if desktop_muted {
-                            danger_tag(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(Icon::new(IconName::VolumeX).xsmall())
-                                    .child(t!("app.voice.desktop_audio_badge")),
-                            )
-                        } else {
-                            accent_tag(t!("app.voice.desktop_audio_badge"))
-                        }))
-                    })
-                    .child(avatar_with_status(
-                        &nick,
-                        avatar_image,
-                        Size::Medium,
-                        None,
-                        speaking_ring,
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .max_w_full()
-                            .min_w_0()
-                            .justify_center()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .line_height(px(20.))
-                                    .truncate()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .child(nick),
-                            )
-                            .when_some(voice_member_mute_icons(mute_icons, cx), |this, icons| {
-                                this.child(icons)
-                            }),
-                    )
+                        })
+                        // Pin optional desktop-audio tag outside flex flow so every card's
+                        // avatar and name stay locked on the exact same horizontal line.
+                        .when(desktop, |this| {
+                            this.child(div().absolute().top_3().left_3().child(if desktop_muted {
+                                danger_tag(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(Icon::new(IconName::VolumeX).xsmall())
+                                        .child(t!("app.voice.desktop_audio_badge")),
+                                )
+                            } else {
+                                accent_tag(t!("app.voice.desktop_audio_badge"))
+                            }))
+                        })
+                        .child(avatar_with_status(
+                            &nick,
+                            avatar_image,
+                            Size::Medium,
+                            None,
+                            speaking_ring,
+                            cx,
+                        ))
+                        .child(
+                            h_flex()
+                                .max_w_full()
+                                .min_w_0()
+                                .justify_center()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(20.))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(nick),
+                                )
+                                .when_some(
+                                    voice_member_mute_icons(mute_icons, cx),
+                                    |this, icons| this.child(icons),
+                                ),
+                        )
+                })
             });
 
             // When fewer cards than one full row exist, center them horizontally as a cohesive
@@ -583,23 +584,25 @@ fn render_floating_voice_capsule(
                             .font_medium(),
                         ),
                     )
-                    .child(
-                        Button::new("capsule-takeover-voice")
-                            .primary()
-                            .small()
-                            .flex_shrink_0()
-                            .loading(joining_this)
-                            .disabled(voice_busy && !joining_this)
-                            .label(t!("app.voice.take_over"))
-                            .on_click({
-                                let store = store.clone();
-                                move |_, window, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.join_voice_channel(channel_id, window, cx);
-                                    });
-                                }
-                            }),
-                    ),
+                    .child({
+                        let store = store.clone();
+                        hover_button(
+                            "capsule-takeover-voice",
+                            HoverButtonKind::Primary,
+                            move |btn| {
+                                btn.small()
+                                    .flex_shrink_0()
+                                    .label(t!("app.voice.take_over"))
+                                    .on_click(move |_, window, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.join_voice_channel(channel_id, window, cx);
+                                        });
+                                    })
+                            },
+                        )
+                        .loading(joining_this)
+                        .disabled(voice_busy && !joining_this)
+                    }),
             )
             .into_any_element();
     }
@@ -647,65 +650,62 @@ fn render_floating_voice_capsule(
                 .bg(cx.theme().popover)
                 .border_1()
                 .border_color(cx.theme().border)
-                .child(
+                .child({
                     // Allow only the room-name pill to shrink and ellipsize if auxiliary sidebars
                     // (such as the docked F12 Debug Panel) temporarily narrow the center stage.
-                    Button::new("capsule-active-room")
-                        .ghost()
-                        .flex_shrink(1.0)
+                    let room_pill = h_flex()
+                        .items_center()
+                        .gap_2()
+                        .max_w(px(164.))
                         .min_w_0()
-                        .px_2()
-                        .tooltip(if validating_path {
-                            t!("app.voice.validating_path")
+                        .child(if validating_path {
+                            Spinner::new()
+                                .xsmall()
+                                .color(cx.theme().warning)
+                                .into_any_element()
                         } else {
-                            t!("app.title_bar.focus_voice_channel")
+                            let dot_color = if snap.voice_stage
+                                == client_core::model::VoiceConnectionStage::Disconnected
+                            {
+                                cx.theme().danger
+                            } else {
+                                cx.theme().success
+                            };
+                            div()
+                                .size(px(8.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .bg(dot_color)
+                                .into_any_element()
                         })
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
+                        .child(
+                            div()
+                                .min_w_0()
+                                .line_height(px(20.))
+                                .text_sm()
+                                .font_medium()
+                                .when(validating_path, |d| d.text_color(cx.theme().warning))
+                                .truncate()
+                                .child(channel_name),
+                        );
+                    let store = store.clone();
+                    hover_button("capsule-active-room", HoverButtonKind::Ghost, move |btn| {
+                        btn.flex_shrink(1.0)
+                            .min_w_0()
+                            .px_2()
+                            .tooltip(if validating_path {
+                                t!("app.voice.validating_path")
+                            } else {
+                                t!("app.title_bar.focus_voice_channel")
+                            })
+                            .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.select_channel(Some(channel_id), cx);
                                 });
-                            }
-                        })
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .max_w(px(164.))
-                                .min_w_0()
-                                .child(if validating_path {
-                                    Spinner::new()
-                                        .xsmall()
-                                        .color(cx.theme().warning)
-                                        .into_any_element()
-                                } else {
-                                    let dot_color = if snap.voice_stage
-                                        == client_core::model::VoiceConnectionStage::Disconnected
-                                    {
-                                        cx.theme().danger
-                                    } else {
-                                        cx.theme().success
-                                    };
-                                    div()
-                                        .size(px(8.))
-                                        .flex_shrink_0()
-                                        .rounded_full()
-                                        .bg(dot_color)
-                                        .into_any_element()
-                                })
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .line_height(px(20.))
-                                        .text_sm()
-                                        .font_medium()
-                                        .when(validating_path, |d| d.text_color(cx.theme().warning))
-                                        .truncate()
-                                        .child(channel_name),
-                                ),
-                        ),
-                )
+                            })
+                            .child(room_pill)
+                    })
+                })
                 .child(
                     div()
                         .w(px(1.))
@@ -716,131 +716,136 @@ fn render_floating_voice_capsule(
                 .child({
                     let server_muted_voice = snap.is_self_server_muted_voice();
                     let effective_mic_muted = local_audio.is_mic_muted() || server_muted_voice;
+                    let store_btn = store.clone();
                     render_capsule_hover_slot(
                         "capsule-mic-slot",
                         CapsuleFlyout::Mic,
                         Anchor::BottomLeft,
                         store,
-                        Button::new("capsule-mic")
-                            .disabled(server_muted_voice)
-                            .when(server_muted_voice, |btn| {
-                                btn.tooltip(t!("app.voice.self_muted_voice"))
-                            })
-                            .map(|btn| {
-                                if effective_mic_muted {
-                                    btn.danger()
-                                } else {
-                                    btn.custom(secondary_button_variant(cx))
-                                }
-                            })
-                            .icon(Icon::new(if effective_mic_muted {
-                                IconName::MicOff
+                        hover_button(
+                            "capsule-mic",
+                            if effective_mic_muted {
+                                HoverButtonKind::Danger
                             } else {
-                                IconName::Mic
-                            }))
-                            .on_click({
-                                let store = store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| s.toggle_local_mic(cx));
-                                }
-                            }),
+                                HoverButtonKind::Secondary
+                            },
+                            move |btn| {
+                                btn.when(server_muted_voice, |btn| {
+                                    btn.tooltip(t!("app.voice.self_muted_voice"))
+                                })
+                                .icon(Icon::new(if effective_mic_muted {
+                                    IconName::MicOff
+                                } else {
+                                    IconName::Mic
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store_btn, cx, |s, cx| s.toggle_local_mic(cx));
+                                })
+                            },
+                        )
+                        .disabled(server_muted_voice),
                         mic_flyout,
                         cx,
                     )
                 })
-                .child(render_capsule_hover_slot(
-                    "capsule-speaker-slot",
-                    CapsuleFlyout::Speaker,
-                    Anchor::BottomLeft,
-                    store,
-                    Button::new("capsule-deafen")
-                        .map(|btn| {
-                            if local_audio.is_deafened() {
-                                btn.danger()
+                .child({
+                    let store_btn = store.clone();
+                    let deafened = local_audio.is_deafened();
+                    render_capsule_hover_slot(
+                        "capsule-speaker-slot",
+                        CapsuleFlyout::Speaker,
+                        Anchor::BottomLeft,
+                        store,
+                        hover_button(
+                            "capsule-deafen",
+                            if deafened {
+                                HoverButtonKind::Danger
                             } else {
-                                btn.custom(secondary_button_variant(cx))
-                            }
-                        })
-                        .icon(Icon::new(if local_audio.is_deafened() {
-                            IconName::VolumeOff
-                        } else {
-                            IconName::Volume2
-                        }))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| s.toggle_local_deafen(cx));
-                            }
-                        }),
-                    speaker_flyout,
-                    cx,
-                ))
-                .child(render_capsule_hover_slot(
-                    "capsule-audio-proc-slot",
-                    CapsuleFlyout::AudioProcessing,
-                    Anchor::BottomLeft,
-                    store,
-                    Button::new("capsule-audio-proc")
-                        .custom(secondary_button_variant(cx))
-                        .icon(Icon::new(IconName::AudioLines))
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.close_capsule_flyout(cx);
-                                    s.set_overlay(
-                                        ActiveOverlay::AppSettings(AppSettingsTab::Audio),
-                                        cx,
-                                    );
-                                });
-                            }
-                        }),
-                    audio_proc_flyout,
-                    cx,
-                ))
+                                HoverButtonKind::Secondary
+                            },
+                            move |btn| {
+                                btn.icon(Icon::new(if deafened {
+                                    IconName::VolumeOff
+                                } else {
+                                    IconName::Volume2
+                                }))
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store_btn, cx, |s, cx| s.toggle_local_deafen(cx));
+                                })
+                            },
+                        ),
+                        speaker_flyout,
+                        cx,
+                    )
+                })
+                .child({
+                    let store_btn = store.clone();
+                    render_capsule_hover_slot(
+                        "capsule-audio-proc-slot",
+                        CapsuleFlyout::AudioProcessing,
+                        Anchor::BottomLeft,
+                        store,
+                        hover_button(
+                            "capsule-audio-proc",
+                            HoverButtonKind::Secondary,
+                            move |btn| {
+                                btn.icon(Icon::new(IconName::AudioLines)).on_click(
+                                    move |_, _, cx| {
+                                        with_store(&store_btn, cx, |s, cx| {
+                                            s.close_capsule_flyout(cx);
+                                            s.set_overlay(
+                                                ActiveOverlay::AppSettings(AppSettingsTab::Audio),
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                )
+                            },
+                        ),
+                        audio_proc_flyout,
+                        cx,
+                    )
+                })
                 .child({
                     let server_muted_desktop = snap.is_self_server_muted_desktop();
                     let desktop_disabled = !desktop_supported || server_muted_desktop;
                     let sharing_desktop = desktop_supported
                         && local_audio.local_desktop_audio_sharing
                         && !server_muted_desktop;
+                    let kind = if !desktop_supported {
+                        HoverButtonKind::Secondary
+                    } else if server_muted_desktop {
+                        HoverButtonKind::Danger
+                    } else if sharing_desktop {
+                        HoverButtonKind::Primary
+                    } else {
+                        HoverButtonKind::Secondary
+                    };
+                    let store_btn = store.clone();
                     render_capsule_click_slot(
                         "capsule-desktop-slot",
                         CapsuleFlyout::DesktopAudio,
                         Anchor::BottomLeft,
                         store,
-                        Button::new("capsule-desktop-audio")
-                            .disabled(desktop_disabled)
-                            .when(!desktop_supported, |btn| {
+                        hover_button("capsule-desktop-audio", kind, move |btn| {
+                            btn.when(!desktop_supported, |btn| {
                                 btn.tooltip(t!("app.voice.desktop_audio_unsupported"))
                             })
                             .when(desktop_supported && server_muted_desktop, |btn| {
                                 btn.tooltip(t!("app.voice.self_muted_desktop"))
-                            })
-                            .map(|btn| {
-                                if !desktop_supported {
-                                    btn.custom(secondary_button_variant(cx))
-                                } else if server_muted_desktop {
-                                    btn.danger()
-                                } else if sharing_desktop {
-                                    btn.primary()
-                                } else {
-                                    btn.custom(secondary_button_variant(cx))
-                                }
                             })
                             .icon(Icon::new(if sharing_desktop {
                                 IconName::Monitor
                             } else {
                                 IconName::MonitorOff
                             }))
-                            .on_click({
-                                let store = store.clone();
-                                move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.toggle_desktop_audio_flyout(cx)
-                                    });
-                                }
-                            }),
+                            .on_click(move |_, _, cx| {
+                                with_store(&store_btn, cx, |s, cx| {
+                                    s.toggle_desktop_audio_flyout(cx)
+                                });
+                            })
+                        })
+                        .disabled(desktop_disabled),
                         desktop_flyout,
                         cx,
                     )
@@ -851,60 +856,66 @@ fn render_floating_voice_capsule(
                     Anchor::BottomRight,
                     store,
                     if validating_path {
-                        Button::new("capsule-stats-btn")
-                            .w(VOICE_LATENCY_BUTTON_WIDTH)
-                            .outline()
-                            .accessibility_label(t!("app.voice.validating_path"))
+                        let content = h_flex()
+                            .items_center()
+                            .min_w_0()
+                            .gap_1p5()
+                            .child(Spinner::new().xsmall().color(cx.theme().warning))
                             .child(
-                                h_flex()
-                                    .items_center()
+                                div()
                                     .min_w_0()
-                                    .gap_1p5()
-                                    .child(Spinner::new().xsmall().color(cx.theme().warning))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .line_height(px(16.))
-                                            .text_xs()
-                                            .text_color(cx.theme().warning)
-                                            .truncate()
-                                            .child(t!("app.voice.connecting_short")),
-                                    ),
-                            )
+                                    .line_height(px(16.))
+                                    .text_xs()
+                                    .text_color(cx.theme().warning)
+                                    .truncate()
+                                    .child(t!("app.voice.connecting_short")),
+                            );
+                        hover_button("capsule-stats-btn", HoverButtonKind::Outline, move |btn| {
+                            btn.w(VOICE_LATENCY_BUTTON_WIDTH)
+                                .accessibility_label(t!("app.voice.validating_path"))
+                                .child(content)
+                        })
+                        .into_any_element()
                     } else {
-                        signal_status_button(
-                            "capsule-stats-btn",
+                        let latency_label: gpui_kit::SharedString =
+                            format!("{}ms", stats.latency_ms).into();
+                        let content = signal_status_content(
                             stats.congestion_level,
-                            format!("{}ms", stats.latency_ms),
+                            latency_label.clone(),
                             Size::Medium,
                             cx,
-                        )
-                        .w(VOICE_LATENCY_BUTTON_WIDTH)
-                        .outline()
+                        );
+                        hover_button("capsule-stats-btn", HoverButtonKind::Outline, move |btn| {
+                            btn.with_size(Size::Medium)
+                                .w(VOICE_LATENCY_BUTTON_WIDTH)
+                                .accessibility_label(latency_label)
+                                .child(content)
+                        })
+                        .into_any_element()
                     },
                     signal_flyout,
                     cx,
                 ))
-                .child(
-                    labeled_button_loading(
+                .child({
+                    let store = store.clone();
+                    hover_labeled_button(
                         "capsule-leave",
+                        HoverButtonKind::Danger,
                         IconName::PhoneOff,
                         t!("app.channel.leave_voice"),
                         Size::Medium,
                         leaving_voice,
+                        move |btn| {
+                            btn.on_click(move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.close_capsule_flyout(cx);
+                                    s.leave_voice_channel(window, cx);
+                                });
+                            })
+                        },
                     )
-                    .danger()
                     .disabled(joining_any)
-                    .on_click({
-                        let store = store.clone();
-                        move |_, window, cx| {
-                            with_store(&store, cx, |s, cx| {
-                                s.close_capsule_flyout(cx);
-                                s.leave_voice_channel(window, cx);
-                            });
-                        }
-                    }),
-                ),
+                }),
         )
         .into_any_element()
 }
@@ -1002,91 +1013,96 @@ fn render_community_overview(
                             t!("app.channel.join_voice")
                         };
 
-                        panel_card(cx)
-                            .id(("overview-voice-card", ch_id.raw() as u64))
-                            .w_full()
-                            .min_w_0()
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(cx.theme().primary))
-                            .on_click({
-                                let store = store.clone();
-                                move |event, window, cx| {
+                        let card_id = ("overview-voice-card", ch_id.raw() as u64);
+                        let ch_name = ch.name.clone();
+                        let ch_capacity = ch.capacity;
+                        let store_card = store.clone();
+                        let store_btn = store.clone();
+                        hover_surface(card_id, move |t, cx| {
+                            panel_card(cx)
+                                .id(card_id)
+                                .w_full()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .border_color(lerp_oklab(cx.theme().border, cx.theme().primary, t))
+                                .on_click(move |event, window, cx| {
                                     if event.click_count() >= 2 && !voice_busy {
-                                        with_store(&store, cx, |s, cx| {
+                                        with_store(&store_card, cx, |s, cx| {
                                             s.join_voice_channel(ch_id, window, cx);
                                         });
                                     } else {
-                                        with_store(&store, cx, |s, cx| {
+                                        with_store(&store_card, cx, |s, cx| {
                                             s.select_channel(Some(ch_id), cx);
                                         });
                                     }
-                                }
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .child(
-                                        div().flex_1().min_w_0().child(
-                                            IconLabel::new(IconName::Volume2, ch.name.clone())
-                                                .small()
-                                                .icon_color(cx.theme().muted_foreground)
-                                                .font_semibold(),
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                IconLabel::new(IconName::Volume2, ch_name)
+                                                    .small()
+                                                    .icon_color(cx.theme().muted_foreground)
+                                                    .font_semibold(),
+                                            ),
+                                        )
+                                        .child(
+                                            secondary_tag(format!("{count}/{ch_capacity}"))
+                                                .flex_shrink_0(),
                                         ),
-                                    )
-                                    .child(
-                                        secondary_tag(format!("{count}/{}", ch.capacity))
-                                            .flex_shrink_0(),
-                                    ),
-                            )
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .line_height(px(16.))
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(t!("app.channel.double_click_hint")),
-                                    )
-                                    .child(
-                                        Button::new(("overview-join-btn", ch_id.raw() as u64))
-                                            .map(|b| {
+                                )
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .line_height(px(16.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(t!("app.channel.double_click_hint")),
+                                        )
+                                        .child(
+                                            hover_button(
+                                                ("overview-join-btn", ch_id.raw() as u64),
                                                 if already_joined {
-                                                    b.outline()
+                                                    HoverButtonKind::Outline
                                                 } else {
-                                                    b.primary()
-                                                }
-                                            })
-                                            .small()
-                                            .flex_shrink_0()
+                                                    HoverButtonKind::Primary
+                                                },
+                                                move |b| {
+                                                    b.small()
+                                                        .flex_shrink_0()
+                                                        .label(join_label)
+                                                        .on_click(move |_, window, cx| {
+                                                            with_store(&store_btn, cx, |s, cx| {
+                                                                s.join_voice_channel(
+                                                                    ch_id, window, cx,
+                                                                );
+                                                            });
+                                                        })
+                                                },
+                                            )
                                             .loading(joining_this)
                                             .disabled(
                                                 already_joined
                                                     || full
                                                     || (voice_busy && !joining_this),
-                                            )
-                                            .label(join_label)
-                                            .on_click({
-                                                let store = store.clone();
-                                                move |_, window, cx| {
-                                                    with_store(&store, cx, |s, cx| {
-                                                        s.join_voice_channel(ch_id, window, cx);
-                                                    });
-                                                }
-                                            }),
-                                    ),
-                            )
+                                            ),
+                                        ),
+                                )
+                        })
                     }),
                 )),
         )

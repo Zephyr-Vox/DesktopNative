@@ -1,7 +1,7 @@
 //! Animated loading skeletons mirroring administrative lists and the full 3-column workspace.
 
 use crate::app::error_message;
-use crate::ui::components::labeled_button;
+use crate::ui::components::{HoverButtonKind, hover_labeled_button};
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card,
 };
@@ -37,17 +37,18 @@ pub fn render_resource_error(
                 .min_w_0()
                 .child(Alert::error(id, error_message(err))),
         )
-        .child(
-            labeled_button(
-                retry_id,
-                IconName::RefreshCw,
-                t!("app.common.retry"),
-                Size::Small,
-            )
-            .outline()
-            .flex_shrink_0()
-            .on_click(move |_, window, cx| on_retry(window, cx)),
-        )
+        .child(hover_labeled_button(
+            retry_id,
+            HoverButtonKind::Outline,
+            IconName::RefreshCw,
+            t!("app.common.retry"),
+            Size::Small,
+            false,
+            move |btn| {
+                btn.flex_shrink_0()
+                    .on_click(move |_, window, cx| on_retry(window, cx))
+            },
+        ))
         .into_any_element()
 }
 

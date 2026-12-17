@@ -6,7 +6,9 @@ mod dialogs;
 mod editor;
 
 use crate::app::{PendingOp, with_store};
-use crate::ui::components::{IconLabel, labeled_button};
+use crate::ui::components::{
+    HoverButtonKind, IconLabel, hover_button, hover_labeled_button, hover_surface, lerp_oklab,
+};
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::select_items::{
     MemberOption, ParentGroupOption, RoleOption, build_member_options_from_summaries,
@@ -17,9 +19,7 @@ use crate::ui::tokens::{HEADER_HEIGHT, group_label};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, TITLE_BAR_HEIGHT,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, TITLE_BAR_HEIGHT, h_flex,
     input::InputState,
     select::{SearchableVec, SelectEvent, SelectState},
     tab::{Tab, TabBar},
@@ -432,65 +432,68 @@ impl ServerSettingsView {
                                     editing_group,
                                     None,
                                     can_manage_group.then(|| {
-                                        Button::new(("mgmt-grp-del", gid.raw() as u64))
-                                            .ghost()
-                                            .danger()
-                                            .xsmall()
-                                            .flex_shrink_0()
-                                            .loading(group_busy)
-                                            .disabled(has_children)
-                                            .when(has_children, |btn| {
-                                                btn.tooltip(t!(
-                                                    "app.server_settings.channels.group_not_empty"
-                                                ))
-                                            })
-                                            .icon(Icon::new(IconName::Trash))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click({
+                                        hover_button(
+                                            ("mgmt-grp-del", gid.raw() as u64),
+                                            HoverButtonKind::Danger,
+                                            {
                                                 let store = store.clone();
                                                 let group_name = group.name.clone();
-                                                move |_, window, cx| {
-                                                    let store_confirm = store.clone();
-                                                    let etag = etag.clone();
-                                                    open_confirm_dialog(
-                                                        store.clone(),
-                                                        PendingOp::GroupMutate(gid),
-                                                        "confirm-del-group",
-                                                        t!("app.confirm.delete_group_title"),
-                                                        Some(group_name.clone().into()),
-                                                        t!("app.confirm.delete_group_desc"),
-                                                        t!("app.common.delete"),
-                                                        move |window, cx| {
-                                                            with_store(
-                                                                &store_confirm,
-                                                                cx,
-                                                                |s, cx| {
-                                                                    s.delete_group(
-                                                                        gid, &etag, true, window,
+                                                move |btn| {
+                                                    btn.xsmall()
+                                                        .flex_shrink_0()
+                                                        .when(has_children, |btn| {
+                                                            btn.tooltip(t!(
+                                                                "app.server_settings.channels.group_not_empty"
+                                                            ))
+                                                        })
+                                                        .icon(Icon::new(IconName::Trash))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| {
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            let store_confirm = store.clone();
+                                                            let etag = etag.clone();
+                                                            open_confirm_dialog(
+                                                                store.clone(),
+                                                                PendingOp::GroupMutate(gid),
+                                                                "confirm-del-group",
+                                                                t!("app.confirm.delete_group_title"),
+                                                                Some(group_name.clone().into()),
+                                                                t!("app.confirm.delete_group_desc"),
+                                                                t!("app.common.delete"),
+                                                                move |window, cx| {
+                                                                    with_store(
+                                                                        &store_confirm,
                                                                         cx,
+                                                                        |s, cx| {
+                                                                            s.delete_group(
+                                                                                gid, &etag, true,
+                                                                                window, cx,
+                                                                            );
+                                                                        },
                                                                     );
                                                                 },
+                                                                window,
+                                                                cx,
                                                             );
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    );
+                                                        })
                                                 }
-                                            })
-                                            .into_any_element()
+                                            },
+                                        )
+                                        .loading(group_busy)
+                                        .disabled(has_children)
+                                        .into_any_element()
                                     }),
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                    cx.listener(move |this, _, _, cx| {
                                         this.channels.selected_group = Some(gid);
                                         this.channels.target = Some(ManagedTarget::Group(gid));
                                         this.channels.hydrated_key.clear();
                                         cx.notify();
-                                    },
-                                ))
+                                    }),
+                                )
                             }))
                             .child(
                                 div()
@@ -507,9 +510,6 @@ impl ServerSettingsView {
                                             false,
                                             None,
                                             None,
-                                            cx,
-                                        )
-                                        .on_click(
                                             cx.listener(|this, _, _, cx| {
                                                 this.channels.selected_group = None;
                                                 let first_ungrouped =
@@ -533,21 +533,20 @@ impl ServerSettingsView {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .child(
-                                    labeled_button(
+                                .child({
+                                    let on_new_group = cx.listener(|this, _, window, cx| {
+                                        this.open_create_group_dialog(window, cx);
+                                    });
+                                    hover_labeled_button(
                                         "mgmt-new-group",
+                                        HoverButtonKind::Ghost,
                                         IconName::Plus,
                                         t!("app.server_settings.channels.new_group"),
                                         Size::Medium,
+                                        false,
+                                        move |btn| btn.w_full().on_click(on_new_group),
                                     )
-                                    .ghost()
-                                    .w_full()
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.open_create_group_dialog(window, cx);
-                                        },
-                                    )),
-                                ),
+                                }),
                         )
                     }),
             )
@@ -607,58 +606,65 @@ impl ServerSettingsView {
                                     selected,
                                     badge,
                                     can_manage_ch.then(|| {
-                                        Button::new(("mgmt-ch-del", cid.raw() as u64))
-                                            .ghost()
-                                            .danger()
-                                            .xsmall()
-                                            .flex_shrink_0()
-                                            .loading(ch_busy)
-                                            .icon(Icon::new(IconName::Trash))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation();
-                                            })
-                                            .on_click({
+                                        hover_button(
+                                            ("mgmt-ch-del", cid.raw() as u64),
+                                            HoverButtonKind::Danger,
+                                            {
                                                 let store = store.clone();
                                                 let ch_name = ch.name.clone();
-                                                move |_, window, cx| {
-                                                    let store_confirm = store.clone();
-                                                    let etag = etag.clone();
-                                                    open_confirm_dialog(
-                                                        store.clone(),
-                                                        PendingOp::ChannelMutate(cid),
-                                                        "confirm-del-channel",
-                                                        t!("app.confirm.delete_channel_title"),
-                                                        Some(ch_name.clone().into()),
-                                                        t!("app.confirm.delete_channel_desc"),
-                                                        t!("app.common.delete"),
-                                                        move |window, cx| {
-                                                            with_store(
-                                                                &store_confirm,
-                                                                cx,
-                                                                |s, cx| {
-                                                                    s.delete_channel(
-                                                                        cid, &etag, true, window,
+                                                move |btn| {
+                                                    btn.xsmall()
+                                                        .flex_shrink_0()
+                                                        .icon(Icon::new(IconName::Trash))
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| {
+                                                                cx.stop_propagation();
+                                                            },
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            let store_confirm = store.clone();
+                                                            let etag = etag.clone();
+                                                            open_confirm_dialog(
+                                                                store.clone(),
+                                                                PendingOp::ChannelMutate(cid),
+                                                                "confirm-del-channel",
+                                                                t!(
+                                                                    "app.confirm.delete_channel_title"
+                                                                ),
+                                                                Some(ch_name.clone().into()),
+                                                                t!(
+                                                                    "app.confirm.delete_channel_desc"
+                                                                ),
+                                                                t!("app.common.delete"),
+                                                                move |window, cx| {
+                                                                    with_store(
+                                                                        &store_confirm,
                                                                         cx,
+                                                                        |s, cx| {
+                                                                            s.delete_channel(
+                                                                                cid, &etag, true,
+                                                                                window, cx,
+                                                                            );
+                                                                        },
                                                                     );
                                                                 },
+                                                                window,
+                                                                cx,
                                                             );
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    );
+                                                        })
                                                 }
-                                            })
-                                            .into_any_element()
+                                            },
+                                        )
+                                        .loading(ch_busy)
+                                        .into_any_element()
                                     }),
-                                    cx,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                    cx.listener(move |this, _, _, cx| {
                                         this.channels.target = Some(ManagedTarget::Channel(cid));
                                         this.channels.hydrated_key.clear();
                                         cx.notify();
-                                    },
-                                ))
+                                    }),
+                                )
                             })),
                     )
                     .when(can_create_ch || can_create_temp, |col| {
@@ -668,27 +674,26 @@ impl ServerSettingsView {
                                 .pt_3()
                                 .border_t_1()
                                 .border_color(cx.theme().border)
-                                .child(
-                                    labeled_button(
+                                .child({
+                                    let on_new_channel = cx.listener(move |this, _, window, cx| {
+                                        this.open_create_channel_dialog(
+                                            selected_group,
+                                            can_create_ch,
+                                            can_create_temp,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                    hover_labeled_button(
                                         "mgmt-new-channel",
+                                        HoverButtonKind::Ghost,
                                         IconName::Plus,
                                         t!("app.server_settings.channels.new_channel"),
                                         Size::Medium,
+                                        false,
+                                        move |btn| btn.w_full().on_click(on_new_channel),
                                     )
-                                    .ghost()
-                                    .w_full()
-                                    .on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            this.open_create_channel_dialog(
-                                                selected_group,
-                                                can_create_ch,
-                                                can_create_temp,
-                                                window,
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                ),
+                                }),
                         )
                     }),
             )
@@ -795,41 +800,44 @@ fn list_item_row(
     emphasized: bool,
     badge: Option<gpui_kit::AnyElement>,
     trailing_action: Option<gpui_kit::AnyElement>,
-    cx: &App,
-) -> gpui_kit::Stateful<gpui_kit::Div> {
-    h_flex()
-        .id(id)
-        .w_full()
-        .h_8()
-        .px_2()
-        .gap_1p5()
-        .items_center()
-        .justify_between()
-        .rounded_md()
-        .cursor_pointer()
-        .bg(if active {
-            cx.theme().sidebar_accent
-        } else {
-            cx.theme().transparent
-        })
-        .hover(|s| s.bg(cx.theme().sidebar_accent))
-        .child(
-            div().flex_1().min_w_0().child(
-                IconLabel::new(icon, label)
-                    .small()
-                    .icon_color(if active {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .text_color(if active {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .when(emphasized, |lbl| lbl.font_semibold()),
-            ),
-        )
-        .when_some(badge, |row, el| row.child(el))
-        .when_some(trailing_action, |row, action| row.child(action))
+    on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    hover_surface(id, move |t, cx| {
+        h_flex()
+            .id(id)
+            .w_full()
+            .h_8()
+            .px_2()
+            .gap_1p5()
+            .items_center()
+            .justify_between()
+            .rounded_md()
+            .cursor_pointer()
+            .bg(if active {
+                cx.theme().sidebar_accent
+            } else {
+                lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+            })
+            .on_click(on_click)
+            .child(
+                div().flex_1().min_w_0().child(
+                    IconLabel::new(icon, label)
+                        .small()
+                        .icon_color(if active {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .text_color(if active {
+                            cx.theme().foreground
+                        } else {
+                            cx.theme().muted_foreground
+                        })
+                        .when(emphasized, |lbl| lbl.font_semibold()),
+                ),
+            )
+            .when_some(badge, |row, el| row.child(el))
+            .when_some(trailing_action, |row, action| row.child(action))
+    })
+    .enabled(!active)
 }

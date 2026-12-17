@@ -2,8 +2,8 @@
 
 use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
 use crate::ui::components::{
-    IconLabel, SpeakingRing, avatar_with_status, context_menu_button, context_menu_button_loading,
-    format_activity_text, presence_label, volume_slider_header_with_action,
+    HoverButtonKind, IconLabel, SpeakingRing, avatar_with_status, format_activity_text,
+    hover_button, hover_context_menu_button, presence_label, volume_slider_header_with_action,
 };
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
@@ -16,9 +16,7 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _, h_flex,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
@@ -107,67 +105,77 @@ pub fn render_local_user_audio_controls(
     let mic_muted = mix.is_mic_muted();
     let desktop_muted = mix.is_desktop_muted();
 
-    let mic_mute_btn = Button::new((id_prefix, user_id.raw() as u64 * 10 + 1))
-        .xsmall()
-        .h(px(20.))
-        .w(px(20.))
-        .p_0()
-        .accessibility_label(if mic_muted {
-            t!("app.voice.local_unmute_user")
+    let mic_mute_btn = hover_button(
+        (id_prefix, user_id.raw() as u64 * 10 + 1),
+        if mic_muted {
+            HoverButtonKind::Danger
         } else {
-            t!("app.voice.local_mute_user")
-        })
-        .map(|btn| if mic_muted { btn.danger() } else { btn.ghost() })
-        .icon(
-            Icon::new(if mic_muted {
-                IconName::MicOff
-            } else {
-                IconName::Mic
-            })
-            .xsmall(),
-        )
-        .on_click({
+            HoverButtonKind::Ghost
+        },
+        {
             let store = store.clone();
-            move |_, _, cx| {
-                with_store(&store, cx, |s, cx| {
-                    s.update_user_audio(user_id, |a| a.toggle_mic_muted(), cx);
-                });
+            move |btn| {
+                btn.xsmall()
+                    .h(px(20.))
+                    .w(px(20.))
+                    .p_0()
+                    .accessibility_label(if mic_muted {
+                        t!("app.voice.local_unmute_user")
+                    } else {
+                        t!("app.voice.local_mute_user")
+                    })
+                    .icon(
+                        Icon::new(if mic_muted {
+                            IconName::MicOff
+                        } else {
+                            IconName::Mic
+                        })
+                        .xsmall(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| {
+                            s.update_user_audio(user_id, |a| a.toggle_mic_muted(), cx);
+                        });
+                    })
             }
-        });
+        },
+    );
 
-    let desktop_mute_btn = Button::new((id_prefix, user_id.raw() as u64 * 10 + 2))
-        .xsmall()
-        .h(px(20.))
-        .w(px(20.))
-        .p_0()
-        .accessibility_label(if desktop_muted {
-            t!("app.voice.local_unmute_user")
+    let desktop_mute_btn = hover_button(
+        (id_prefix, user_id.raw() as u64 * 10 + 2),
+        if desktop_muted {
+            HoverButtonKind::Danger
         } else {
-            t!("app.voice.local_mute_user")
-        })
-        .map(|btn| {
-            if desktop_muted {
-                btn.danger()
-            } else {
-                btn.ghost()
-            }
-        })
-        .icon(
-            Icon::new(if desktop_muted {
-                IconName::VolumeX
-            } else {
-                IconName::Volume2
-            })
-            .xsmall(),
-        )
-        .on_click({
+            HoverButtonKind::Ghost
+        },
+        {
             let store = store.clone();
-            move |_, _, cx| {
-                with_store(&store, cx, |s, cx| {
-                    s.update_user_audio(user_id, |a| a.toggle_desktop_muted(), cx);
-                });
+            move |btn| {
+                btn.xsmall()
+                    .h(px(20.))
+                    .w(px(20.))
+                    .p_0()
+                    .accessibility_label(if desktop_muted {
+                        t!("app.voice.local_unmute_user")
+                    } else {
+                        t!("app.voice.local_mute_user")
+                    })
+                    .icon(
+                        Icon::new(if desktop_muted {
+                            IconName::VolumeX
+                        } else {
+                            IconName::Volume2
+                        })
+                        .xsmall(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        with_store(&store, cx, |s, cx| {
+                            s.update_user_audio(user_id, |a| a.toggle_desktop_muted(), cx);
+                        });
+                    })
             }
-        });
+        },
+    );
 
     v_flex()
         .gap_3()
@@ -195,52 +203,52 @@ pub fn render_local_user_audio_controls(
                 ))
                 .child(Slider::new(&desktop_slider).horizontal()),
         )
-        .child(
-            Button::new((id_prefix, user_id.raw() as u64 * 10 + 5))
-                .w_full()
-                .h_8()
-                .px_2p5()
-                .accessibility_label(if all_muted {
-                    t!("app.voice.local_unmute_user")
-                } else {
-                    t!("app.voice.local_mute_user")
-                })
-                .map(|btn| {
-                    if all_muted {
-                        btn.danger()
-                    } else {
-                        btn.outline()
-                    }
-                })
-                .child(
-                    h_flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_2()
-                        .child(
-                            Icon::new(if all_muted {
-                                IconName::VolumeX
-                            } else {
-                                IconName::Volume2
-                            })
-                            .small()
-                            .flex_shrink_0(),
-                        )
-                        .child(div().line_height(px(16.)).text_xs().child(if all_muted {
+        .child(hover_button(
+            (id_prefix, user_id.raw() as u64 * 10 + 5),
+            if all_muted {
+                HoverButtonKind::Danger
+            } else {
+                HoverButtonKind::Outline
+            },
+            {
+                let store = store.clone();
+                move |btn| {
+                    btn.w_full()
+                        .h_8()
+                        .px_2p5()
+                        .accessibility_label(if all_muted {
                             t!("app.voice.local_unmute_user")
                         } else {
                             t!("app.voice.local_mute_user")
-                        })),
-                )
-                .on_click({
-                    let store = store.clone();
-                    move |_, _, cx| {
-                        with_store(&store, cx, |s, cx| {
-                            s.update_user_audio(user_id, |a| a.toggle_all_muted(), cx);
-                        });
-                    }
-                }),
-        )
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if all_muted {
+                                        IconName::VolumeX
+                                    } else {
+                                        IconName::Volume2
+                                    })
+                                    .small()
+                                    .flex_shrink_0(),
+                                )
+                                .child(div().line_height(px(16.)).text_xs().child(if all_muted {
+                                    t!("app.voice.local_unmute_user")
+                                } else {
+                                    t!("app.voice.local_mute_user")
+                                })),
+                        )
+                        .on_click(move |_, _, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.update_user_audio(user_id, |a| a.toggle_all_muted(), cx);
+                            });
+                        })
+                }
+            },
+        ))
 }
 
 /// Renders the cursor-anchored right-click context popover for a member triggered from the
@@ -521,20 +529,22 @@ pub fn render_member_context_menu(
                                                         t!("app.members.in_voice_channel")
                                                     )),
                                             )
-                                            .child(
-                                                Button::new(("ctx-jump-ch", ch_id.raw() as u64))
-                                                    .outline()
-                                                    .xsmall()
-                                                    .px_2()
-                                                    .flex_shrink_0()
-                                                    .label(t!("app.members.jump_to_channel"))
-                                                    .on_click(move |_, _, cx| {
-                                                        with_store(&store_jump, cx, |s, cx| {
-                                                            s.close_member_menu(cx);
-                                                            s.select_channel(Some(ch_id), cx);
-                                                        });
-                                                    }),
-                                            ),
+                                            .child(hover_button(
+                                                ("ctx-jump-ch", ch_id.raw() as u64),
+                                                HoverButtonKind::Outline,
+                                                move |btn| {
+                                                    btn.xsmall()
+                                                        .px_2()
+                                                        .flex_shrink_0()
+                                                        .label(t!("app.members.jump_to_channel"))
+                                                        .on_click(move |_, _, cx| {
+                                                            with_store(&store_jump, cx, |s, cx| {
+                                                                s.close_member_menu(cx);
+                                                                s.select_channel(Some(ch_id), cx);
+                                                            });
+                                                        })
+                                                },
+                                            )),
                                     ),
                             )
                         })
@@ -556,15 +566,14 @@ pub fn render_member_context_menu(
                                 .border_t_1()
                                 .border_color(cx.theme().border)
                                 .when(can_rename_member, |list| {
-                                    list.child(
-                                        context_menu_button(
-                                            "ctx-rename-member",
-                                            IconName::Pencil,
-                                            t!("app.members.rename_action"),
-                                        )
-                                        .ghost()
-                                        .on_click(
-                                            move |_, window, cx| {
+                                    list.child(hover_context_menu_button(
+                                        "ctx-rename-member",
+                                        HoverButtonKind::Ghost,
+                                        IconName::Pencil,
+                                        t!("app.members.rename_action"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
                                                 with_store(&store_rename, cx, |s, cx| {
                                                     s.close_member_menu(cx);
                                                 });
@@ -575,20 +584,19 @@ pub fn render_member_context_menu(
                                                     window,
                                                     cx,
                                                 );
-                                            },
-                                        ),
-                                    )
+                                            })
+                                        },
+                                    ))
                                 })
                                 .when(can_assign_role, |list| {
-                                    list.child(
-                                        context_menu_button(
-                                            "ctx-assign-role",
-                                            IconName::Shield,
-                                            t!("app.members.assign_role_action"),
-                                        )
-                                        .ghost()
-                                        .on_click(
-                                            move |_, window, cx| {
+                                    list.child(hover_context_menu_button(
+                                        "ctx-assign-role",
+                                        HoverButtonKind::Ghost,
+                                        IconName::Shield,
+                                        t!("app.members.assign_role_action"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
                                                 with_store(&store_role, cx, |s, cx| {
                                                     s.close_member_menu(cx);
                                                 });
@@ -600,20 +608,19 @@ pub fn render_member_context_menu(
                                                     window,
                                                     cx,
                                                 );
-                                            },
-                                        ),
-                                    )
+                                            })
+                                        },
+                                    ))
                                 })
                                 .when(can_mute_member, |list| {
-                                    list.child(
-                                        context_menu_button(
-                                            "ctx-mute-member",
-                                            IconName::MicOff,
-                                            t!("app.members.mute_action"),
-                                        )
-                                        .ghost()
-                                        .on_click(
-                                            move |_, window, cx| {
+                                    list.child(hover_context_menu_button(
+                                        "ctx-mute-member",
+                                        HoverButtonKind::Ghost,
+                                        IconName::MicOff,
+                                        t!("app.members.mute_action"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
                                                 with_store(&store_mute, cx, |s, cx| {
                                                     s.close_member_menu(cx);
                                                 });
@@ -625,9 +632,9 @@ pub fn render_member_context_menu(
                                                     window,
                                                     cx,
                                                 );
-                                            },
-                                        ),
-                                    )
+                                            })
+                                        },
+                                    ))
                                 }),
                         )
                     })
@@ -641,16 +648,14 @@ pub fn render_member_context_menu(
                                 .when_some(
                                     kick_channel_id.filter(|_| can_kick_member),
                                     |list, kick_ch_id| {
-                                        list.child(
-                                            context_menu_button_loading(
-                                                "ctx-kick-member",
-                                                IconName::UserMinus,
-                                                t!("app.server_settings.members.kick"),
-                                                member_busy,
-                                            )
-                                            .ghost()
-                                            .on_click(
-                                                move |_, window, cx| {
+                                        list.child(hover_context_menu_button(
+                                            "ctx-kick-member",
+                                            HoverButtonKind::Ghost,
+                                            IconName::UserMinus,
+                                            t!("app.server_settings.members.kick"),
+                                            member_busy,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
                                                     with_store(&store_kick, cx, |s, cx| {
                                                         s.close_member_menu(cx);
                                                     });
@@ -678,68 +683,64 @@ pub fn render_member_context_menu(
                                                         window,
                                                         cx,
                                                     );
-                                                },
-                                            ),
-                                        )
+                                                })
+                                            },
+                                        ))
                                     },
                                 )
                                 .when(can_ban_member, |list| {
                                     list.child(
-                                        context_menu_button(
+                                        hover_context_menu_button(
                                             "ctx-ban-member",
+                                            HoverButtonKind::Ghost,
                                             IconName::Ban,
                                             if target_is_banned {
                                                 t!("app.server_settings.members.unban")
                                             } else {
                                                 t!("app.server_settings.members.ban")
                                             },
-                                        )
-                                        .disabled(member_busy)
-                                        .map(|btn| {
-                                            if target_is_banned {
-                                                btn.ghost()
-                                            } else {
-                                                btn.danger().ghost()
-                                            }
-                                        })
-                                        .on_click(
-                                            move |_, window, cx| {
-                                                with_store(&store_ban, cx, |s, cx| {
-                                                    s.close_member_menu(cx);
-                                                });
-                                                if target_is_banned {
+                                            false,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
                                                     with_store(&store_ban, cx, |s, cx| {
-                                                        s.admin_set_banned(
-                                                            uid, false, false, window, cx,
-                                                        );
+                                                        s.close_member_menu(cx);
                                                     });
-                                                } else {
-                                                    let store_confirm = store_ban.clone();
-                                                    open_confirm_dialog(
-                                                        store_ban.clone(),
-                                                        PendingOp::MemberAction(uid),
-                                                        "ctx-confirm-ban",
-                                                        t!("app.confirm.ban_member_title"),
-                                                        Some(nick_for_ban.clone().into()),
-                                                        t!("app.confirm.ban_member_desc"),
-                                                        t!("app.server_settings.members.ban"),
-                                                        move |window, cx| {
-                                                            with_store(
-                                                                &store_confirm,
-                                                                cx,
-                                                                |s, cx| {
-                                                                    s.admin_set_banned(
-                                                                        uid, true, true, window, cx,
-                                                                    );
-                                                                },
+                                                    if target_is_banned {
+                                                        with_store(&store_ban, cx, |s, cx| {
+                                                            s.admin_set_banned(
+                                                                uid, false, false, window, cx,
                                                             );
-                                                        },
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
+                                                        });
+                                                    } else {
+                                                        let store_confirm = store_ban.clone();
+                                                        open_confirm_dialog(
+                                                            store_ban.clone(),
+                                                            PendingOp::MemberAction(uid),
+                                                            "ctx-confirm-ban",
+                                                            t!("app.confirm.ban_member_title"),
+                                                            Some(nick_for_ban.clone().into()),
+                                                            t!("app.confirm.ban_member_desc"),
+                                                            t!("app.server_settings.members.ban"),
+                                                            move |window, cx| {
+                                                                with_store(
+                                                                    &store_confirm,
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.admin_set_banned(
+                                                                            uid, true, true,
+                                                                            window, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            },
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                })
                                             },
-                                        ),
+                                        )
+                                        .disabled(member_busy),
                                     )
                                 }),
                         )

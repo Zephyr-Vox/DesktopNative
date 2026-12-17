@@ -1,11 +1,10 @@
 //! Interactive global-hotkey recorder component rendering keycap badges (`Kbd`) and capturing
 //! key chords (`KeyDownEvent` / `ModifiersChangedEvent`) instead of plain text entry.
 
+use crate::ui::components::hover::{HoverButtonKind, hover_button, hover_surface, lerp_oklab};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyleSized as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyleSized as _, h_flex,
     kbd::Kbd,
     setting::{RenderOptions, SettingField},
 };
@@ -417,124 +416,141 @@ impl Render for HotkeyInputState {
             cx.theme().input
         };
 
-        h_flex()
-            .id(self.id.clone())
-            .track_focus(&self.focus_handle)
-            .justify_between()
+        let id = self.id.clone();
+        let focus_handle = self.focus_handle.clone();
+        let size = self.size;
+        let layout = self.layout;
+        let disabled = self.disabled;
+        let recording = self.recording;
+        let click_listener = cx.listener(|this, _, window, cx| {
+            if this.recording {
+                this.cancel_recording(cx);
+            } else {
+                this.start_recording(window, cx);
+            }
+        });
+        let mod_listener = cx.listener(Self::handle_modifiers_changed);
+
+        let left_row = h_flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap_2()
-            .input_h(self.size)
-            .input_px(self.size)
-            .map(|this| {
-                if matches!(self.layout, Axis::Horizontal) {
-                    this.w_64()
-                } else {
-                    this.w_full()
-                }
-            })
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(border_color)
-            .bg(bg)
-            .when(self.disabled, |this| this.opacity(0.6).cursor_default())
-            .when(!self.disabled, |this| {
-                this.cursor_pointer()
-                    .when(!self.recording, |this| {
-                        this.hover(|s| s.border_color(cx.theme().ring))
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.recording {
-                            this.cancel_recording(cx);
-                        } else {
-                            this.start_recording(window, cx);
-                        }
-                    }))
-                    .on_modifiers_changed(cx.listener(Self::handle_modifiers_changed))
-            })
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_1()
-                    .overflow_hidden()
-                    .map(|row| {
-                        if self.recording {
-                            let row = if active_mods.is_empty() {
-                                row
-                            } else {
-                                render_keycap_chain(row, &active_mods, cx).child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child("+"),
-                                )
-                            };
-                            let (prompt, color) = if self.unsupported_flash {
-                                (
-                                    t!("app.personal_settings.hotkey_unsupported").to_string(),
-                                    cx.theme().danger,
-                                )
-                            } else if active_mods.is_empty() {
-                                (
-                                    t!("app.personal_settings.hotkey_recording").to_string(),
-                                    cx.theme().primary,
-                                )
-                            } else {
-                                ("…".to_string(), cx.theme().muted_foreground)
-                            };
-                            row.child(div().text_xs().text_color(color).truncate().child(prompt))
-                        } else if has_value {
-                            render_keycap_chain(row, &tokens, cx)
-                        } else {
-                            row.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .truncate()
-                                    .child(t!("app.personal_settings.hotkey_unbound").to_string()),
-                            )
-                        }
-                    }),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_1()
-                    .when(!self.disabled && self.recording, |this| {
-                        this.child(Kbd::label("Esc"))
-                    })
-                    .when(!self.disabled && !self.recording && has_value, |this| {
-                        this.child(
+            .gap_1()
+            .overflow_hidden()
+            .map(|row| {
+                if self.recording {
+                    let row = if active_mods.is_empty() {
+                        row
+                    } else {
+                        render_keycap_chain(row, &active_mods, cx).child(
                             div()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .child(
-                                    Button::new((self.id.clone(), "clear"))
-                                        .icon(IconName::X)
-                                        .ghost()
-                                        .xsmall()
-                                        .tab_stop(false)
-                                        .accessibility_label(
-                                            t!("app.personal_settings.hotkey_clear").to_string(),
-                                        )
-                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                            cx.stop_propagation();
-                                            this.commit_value(String::new(), cx);
-                                        })),
-                                ),
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("+"),
                         )
-                    })
-                    .child(
-                        Icon::new(IconName::Keyboard)
-                            .xsmall()
-                            .text_color(if self.recording {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
-                    ),
-            )
+                    };
+                    let (prompt, color) = if self.unsupported_flash {
+                        (
+                            t!("app.personal_settings.hotkey_unsupported").to_string(),
+                            cx.theme().danger,
+                        )
+                    } else if active_mods.is_empty() {
+                        (
+                            t!("app.personal_settings.hotkey_recording").to_string(),
+                            cx.theme().primary,
+                        )
+                    } else {
+                        ("…".to_string(), cx.theme().muted_foreground)
+                    };
+                    row.child(div().text_xs().text_color(color).truncate().child(prompt))
+                } else if has_value {
+                    render_keycap_chain(row, &tokens, cx)
+                } else {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .truncate()
+                            .child(t!("app.personal_settings.hotkey_unbound").to_string()),
+                    )
+                }
+            });
+
+        let right_row = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .when(!self.disabled && self.recording, |this| {
+                this.child(Kbd::label("Esc"))
+            })
+            .when(!self.disabled && !self.recording && has_value, |this| {
+                let clear_listener = cx.listener(|this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.commit_value(String::new(), cx);
+                });
+                this.child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(hover_button(
+                            (self.id.clone(), "clear"),
+                            HoverButtonKind::Ghost,
+                            move |btn| {
+                                btn.icon(IconName::X)
+                                    .xsmall()
+                                    .tab_stop(false)
+                                    .accessibility_label(
+                                        t!("app.personal_settings.hotkey_clear").to_string(),
+                                    )
+                                    .on_click(clear_listener)
+                            },
+                        )),
+                )
+            })
+            .child(
+                Icon::new(IconName::Keyboard)
+                    .xsmall()
+                    .text_color(if self.recording {
+                        cx.theme().primary
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
+            );
+
+        hover_surface(id.clone(), move |t, cx| {
+            let resolved_border = if !disabled && !recording {
+                lerp_oklab(border_color, cx.theme().ring, t)
+            } else {
+                border_color
+            };
+            h_flex()
+                .id(id)
+                .track_focus(&focus_handle)
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .input_h(size)
+                .input_px(size)
+                .map(|this| {
+                    if matches!(layout, Axis::Horizontal) {
+                        this.w_64()
+                    } else {
+                        this.w_full()
+                    }
+                })
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(resolved_border)
+                .bg(bg)
+                .when(disabled, |this| this.opacity(0.6).cursor_default())
+                .when(!disabled, |this| {
+                    this.cursor_pointer()
+                        .on_click(click_listener)
+                        .on_modifiers_changed(mod_listener)
+                })
+                .child(left_row)
+                .child(right_row)
+        })
+        .enabled(!disabled && !recording)
     }
 }
 

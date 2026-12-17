@@ -6,9 +6,9 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    IconLabel, SpeakingRing, VoiceMemberMuteIcons, avatar_with_status, compact_role_tag,
-    context_menu_button, context_menu_button_loading, format_activity_text, presence_color,
-    presence_label, secondary_button_variant, status_dot, success_tag, voice_member_mute_icons,
+    HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, avatar_with_status,
+    compact_role_tag, format_activity_text, hover_button, hover_context_menu_button, hover_surface,
+    lerp_oklab, presence_color, presence_label, status_dot, success_tag, voice_member_mute_icons,
     warning_tag,
 };
 use crate::ui::tokens::{
@@ -20,13 +20,8 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    popover::Popover,
-    scroll::ScrollableElement as _,
-    spinner::Spinner,
-    v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, popover::Popover,
+    scroll::ScrollableElement as _, spinner::Spinner, v_flex,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -101,42 +96,48 @@ pub fn render_channel_sidebar(
                                         .border_t_1()
                                         .border_color(cx.theme().border)
                                 })
-                                .child(
-                                    h_flex()
-                                        .id(("group-hdr", gid.raw() as u64))
-                                        .px_1()
-                                        .py_1()
-                                        .gap_1()
-                                        .items_center()
-                                        .cursor_pointer()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .hover(|s| s.text_color(cx.theme().sidebar_foreground))
-                                        .on_click({
-                                            let store = store.clone();
-                                            move |_, _, cx| {
+                                .child({
+                                    let hdr_id = ("group-hdr", gid.raw() as u64);
+                                    let group_name = group.name.clone();
+                                    let group_private = group.visibility == Visibility::Private;
+                                    let store = store.clone();
+                                    hover_surface(hdr_id, move |t, cx| {
+                                        h_flex()
+                                            .id(hdr_id)
+                                            .px_1()
+                                            .py_1()
+                                            .gap_1()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_color(lerp_oklab(
+                                                cx.theme().muted_foreground,
+                                                cx.theme().sidebar_foreground,
+                                                t,
+                                            ))
+                                            .on_click(move |_, _, cx| {
                                                 with_store(&store, cx, |s, cx| {
                                                     s.toggle_group_collapsed(gid, cx);
                                                 });
-                                            }
-                                        })
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                IconLabel::new(
-                                                    if collapsed {
-                                                        IconName::ChevronRight
-                                                    } else {
-                                                        IconName::ChevronDown
-                                                    },
-                                                    group.name.clone(),
-                                                )
-                                                .xsmall()
-                                                .font_medium(),
-                                            ),
-                                        )
-                                        .when(group.visibility == Visibility::Private, |this| {
-                                            this.child(Icon::new(IconName::Lock).xsmall())
-                                        }),
-                                )
+                                            })
+                                            .child(
+                                                div().flex_1().min_w_0().child(
+                                                    IconLabel::new(
+                                                        if collapsed {
+                                                            IconName::ChevronRight
+                                                        } else {
+                                                            IconName::ChevronDown
+                                                        },
+                                                        group_name,
+                                                    )
+                                                    .xsmall()
+                                                    .font_medium(),
+                                                ),
+                                            )
+                                            .when(group_private, |this| {
+                                                this.child(Icon::new(IconName::Lock).xsmall())
+                                            })
+                                    })
+                                })
                                 .when(!collapsed, |this| {
                                     this.children(group_channels.into_iter().map(|ch| {
                                         let members = members_by_channel
@@ -180,141 +181,149 @@ fn render_server_header(
         .justify_between()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(
-            h_flex()
-                .id("server-header-overview")
-                .flex_1()
-                .min_w_0()
-                .px_1p5()
-                .py_1()
-                .rounded_md()
-                .items_center()
-                .gap_1p5()
-                .cursor_pointer()
-                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                .on_click({
-                    let store = store.clone();
-                    move |_, _, cx| {
+        .child({
+            let server_name = snap.server_name.clone();
+            let tls_pinned = profile.card.tls;
+            let store = store.clone();
+            hover_surface("server-header-overview", move |t, cx| {
+                h_flex()
+                    .id("server-header-overview")
+                    .flex_1()
+                    .min_w_0()
+                    .px_1p5()
+                    .py_1()
+                    .rounded_md()
+                    .items_center()
+                    .gap_1p5()
+                    .cursor_pointer()
+                    .bg(lerp_oklab(
+                        cx.theme().transparent,
+                        cx.theme().sidebar_accent,
+                        t,
+                    ))
+                    .on_click(move |_, _, cx| {
                         with_store(&store, cx, |s, cx| s.select_channel(None, cx));
-                    }
-                })
-                .child(
-                    div()
-                        .min_w_0()
-                        .line_height(px(20.))
-                        .truncate()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().sidebar_foreground)
-                        .child(snap.server_name.clone()),
-                )
-                .child(div().flex_shrink_0().child(if profile.card.tls {
-                    success_tag(t!("app.server_menu.tls_pinned"))
-                } else {
-                    warning_tag(t!("app.server_menu.plaintext_badge"))
-                })),
-        )
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .line_height(px(20.))
+                            .truncate()
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(cx.theme().sidebar_foreground)
+                            .child(server_name),
+                    )
+                    .child(div().flex_shrink_0().child(if tls_pinned {
+                        success_tag(t!("app.server_menu.tls_pinned"))
+                    } else {
+                        warning_tag(t!("app.server_menu.plaintext_badge"))
+                    }))
+            })
+        })
         .child(
             Popover::new("server-header-menu")
                 .anchor(Anchor::TopRight)
-                .trigger(
-                    Button::new("server-header-menu-btn")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ChevronDown)),
-                )
+                .trigger(hover_button(
+                    "server-header-menu-btn",
+                    HoverButtonKind::Ghost,
+                    |btn| btn.xsmall().icon(Icon::new(IconName::ChevronDown)),
+                ))
                 .content({
                     let store = store.clone();
                     move |state, _, cx| {
                         let popover = cx.entity().clone();
                         let _ = state;
+                        let logout_loading = store.read(cx).is_pending(&PendingOp::Logout);
                         v_flex()
                             .w(px(208.))
                             .py_0p5()
                             .gap_1()
-                            .child(
-                                context_menu_button(
-                                    "menu-account-settings",
-                                    IconName::User,
-                                    t!("app.server_menu.account_settings"),
-                                )
-                                .ghost()
-                                .on_click({
+                            .child(hover_context_menu_button(
+                                "menu-account-settings",
+                                HoverButtonKind::Ghost,
+                                IconName::User,
+                                t!("app.server_menu.account_settings"),
+                                false,
+                                {
                                     let store = store.clone();
                                     let popover = popover.clone();
-                                    move |_, window, cx| {
-                                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                        with_store(&store, cx, |s, cx| {
-                                            s.set_overlay(
-                                                ActiveOverlay::AccountSettings(
-                                                    AccountSettingsTab::Profile,
-                                                ),
-                                                cx,
-                                            );
-                                        });
-                                    }
-                                }),
-                            )
-                            .when(has_mgmt, |menu| {
-                                menu.child(
-                                    context_menu_button(
-                                        "menu-server-settings",
-                                        IconName::Settings2,
-                                        t!("app.server_menu.server_settings"),
-                                    )
-                                    .ghost()
-                                    .on_click({
-                                        let store = store.clone();
-                                        let popover = popover.clone();
-                                        move |_, window, cx| {
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
                                             popover.update(cx, |p, cx| p.dismiss(window, cx));
                                             with_store(&store, cx, |s, cx| {
                                                 s.set_overlay(
-                                                    ActiveOverlay::ServerSettings(
-                                                        ServerSettingsTab::Overview,
+                                                    ActiveOverlay::AccountSettings(
+                                                        AccountSettingsTab::Profile,
                                                     ),
                                                     cx,
                                                 );
                                             });
+                                        })
+                                    }
+                                },
+                            ))
+                            .when(has_mgmt, |menu| {
+                                menu.child(hover_context_menu_button(
+                                    "menu-server-settings",
+                                    HoverButtonKind::Ghost,
+                                    IconName::Settings2,
+                                    t!("app.server_menu.server_settings"),
+                                    false,
+                                    {
+                                        let store = store.clone();
+                                        let popover = popover.clone();
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.set_overlay(
+                                                        ActiveOverlay::ServerSettings(
+                                                            ServerSettingsTab::Overview,
+                                                        ),
+                                                        cx,
+                                                    );
+                                                });
+                                            })
                                         }
-                                    }),
-                                )
+                                    },
+                                ))
                             })
-                            .child(
-                                context_menu_button(
-                                    "menu-copy-server-card",
-                                    IconName::Copy,
-                                    t!("app.server_menu.copy_card"),
-                                )
-                                .ghost()
-                                .on_click({
+                            .child(hover_context_menu_button(
+                                "menu-copy-server-card",
+                                HoverButtonKind::Ghost,
+                                IconName::Copy,
+                                t!("app.server_menu.copy_card"),
+                                false,
+                                {
                                     let card_url = card_url.clone();
                                     let popover = popover.clone();
-                                    move |_, window, cx| {
-                                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                        AppStore::copy_text(card_url.clone(), window, cx);
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                            AppStore::copy_text(card_url.clone(), window, cx);
+                                        })
                                     }
-                                }),
-                            )
+                                },
+                            ))
                             .child(div().my_1().w_full().h(px(1.)).bg(cx.theme().border))
-                            .child(
-                                context_menu_button_loading(
-                                    "menu-logout",
-                                    IconName::LogOut,
-                                    t!("app.server_menu.logout"),
-                                    store.read(cx).is_pending(&PendingOp::Logout),
-                                )
-                                .ghost()
-                                .danger()
-                                .on_click({
+                            .child(hover_context_menu_button(
+                                "menu-logout",
+                                HoverButtonKind::Danger,
+                                IconName::LogOut,
+                                t!("app.server_menu.logout"),
+                                logout_loading,
+                                {
                                     let store = store.clone();
                                     let popover = popover.clone();
-                                    move |_, window, cx| {
-                                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                        with_store(&store, cx, |s, cx| s.logout(window, cx));
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                            with_store(&store, cx, |s, cx| s.logout(window, cx));
+                                        })
                                     }
-                                }),
-                            )
+                                },
+                            ))
                     }
                 }),
         )
@@ -352,24 +361,29 @@ fn render_channel_block(
 
     v_flex()
         .gap_0p5()
-        .child(
-            h_flex()
-                .id(("channel-row", channel_id.raw() as u64))
-                .px_2()
-                .py_1p5()
-                .gap_1p5()
-                .items_center()
-                .rounded_md()
-                .cursor_pointer()
-                .bg(if selected {
-                    cx.theme().sidebar_accent
-                } else {
-                    cx.theme().transparent
-                })
-                .hover(|s| s.bg(cx.theme().sidebar_accent))
-                .on_click({
-                    let store = store.clone();
-                    move |event, window, cx| {
+        .child({
+            let row_id = ("channel-row", channel_id.raw() as u64);
+            let channel_name = channel.name.clone();
+            let channel_pinned = channel.pinned;
+            let channel_temporary = channel.temporary;
+            let channel_private = channel.visibility == Visibility::Private;
+            let channel_capacity = channel.capacity;
+            let store = store.clone();
+            hover_surface(row_id, move |t, cx| {
+                h_flex()
+                    .id(row_id)
+                    .px_2()
+                    .py_1p5()
+                    .gap_1p5()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .bg(if selected {
+                        cx.theme().sidebar_accent
+                    } else {
+                        lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+                    })
+                    .on_click(move |event, window, cx| {
                         // Single-click previews in the stage; double-click joins/switches voice.
                         if is_voice && event.click_count() >= 2 && !voice_busy {
                             with_store(&store, cx, |s, cx| {
@@ -380,71 +394,72 @@ fn render_channel_block(
                                 s.select_channel(Some(channel_id), cx);
                             });
                         }
-                    }
-                })
-                .child(
-                    div().flex_1().min_w_0().child(
-                        IconLabel::new(mode_icon, channel.name.clone())
-                            .small()
-                            .icon_color(if local_joined {
-                                cx.theme().success
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .text_color(if selected || local_joined {
-                                cx.theme().sidebar_foreground
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
-                    ),
-                )
-                .when(channel.pinned, |this| {
-                    this.child(
-                        Icon::new(IconName::Pin)
-                            .xsmall()
-                            .flex_shrink_0()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                })
-                .when(channel.temporary, |this| {
-                    this.child(
-                        Icon::new(IconName::Hourglass)
-                            .xsmall()
-                            .flex_shrink_0()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                })
-                .when(channel.visibility == Visibility::Private, |this| {
-                    this.child(
-                        Icon::new(IconName::Lock)
-                            .xsmall()
-                            .flex_shrink_0()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                })
-                .when(is_voice, |this| {
-                    if joining_this {
-                        this.child(
-                            div()
-                                .flex_shrink_0()
-                                .child(Spinner::new().xsmall().color(cx.theme().primary)),
-                        )
-                    } else {
-                        this.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_xs()
-                                .font_features(tabular_numerals())
-                                .text_color(if is_full {
-                                    cx.theme().danger
+                    })
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            IconLabel::new(mode_icon, channel_name)
+                                .small()
+                                .icon_color(if local_joined {
+                                    cx.theme().success
                                 } else {
                                     cx.theme().muted_foreground
                                 })
-                                .child(format!("{member_count}/{}", channel.capacity)),
+                                .text_color(if selected || local_joined {
+                                    cx.theme().sidebar_foreground
+                                } else {
+                                    cx.theme().muted_foreground
+                                }),
+                        ),
+                    )
+                    .when(channel_pinned, |this| {
+                        this.child(
+                            Icon::new(IconName::Pin)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground),
                         )
-                    }
-                }),
-        )
+                    })
+                    .when(channel_temporary, |this| {
+                        this.child(
+                            Icon::new(IconName::Hourglass)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
+                    .when(channel_private, |this| {
+                        this.child(
+                            Icon::new(IconName::Lock)
+                                .xsmall()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
+                    .when(is_voice, |this| {
+                        if joining_this {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(Spinner::new().xsmall().color(cx.theme().primary)),
+                            )
+                        } else {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .font_features(tabular_numerals())
+                                    .text_color(if is_full {
+                                        cx.theme().danger
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(format!("{member_count}/{channel_capacity}")),
+                            )
+                        }
+                    })
+            })
+            .enabled(!selected)
+        })
         .when(is_voice && !members.is_empty(), |this| {
             this.child(
                 v_flex()
@@ -509,27 +524,28 @@ fn render_channel_block(
 
                         // Keep the local user's row persistently highlighted with the same
                         // `sidebar_accent` surface used for active channels and row hover.
-                        h_flex()
-                            .id(("tree-member-row", uid.raw() as u64))
-                            .w_full()
-                            .min_w_0()
-                            .h(px(30.))
-                            .px_2()
-                            .gap_2()
-                            .items_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(if is_self {
-                                cx.theme().sidebar_accent
-                            } else {
-                                cx.theme().transparent
-                            })
-                            .hover(|s| s.bg(cx.theme().sidebar_accent))
-                            .on_mouse_down(MouseButton::Left, {
-                                let store = store.clone();
-                                move |event, _, cx| {
+                        let row_id = ("tree-member-row", uid.raw() as u64);
+                        let store_left = store.clone();
+                        let store_right = store.clone();
+                        hover_surface(row_id, move |t, cx| {
+                            h_flex()
+                                .id(row_id)
+                                .w_full()
+                                .min_w_0()
+                                .h(px(30.))
+                                .px_2()
+                                .gap_2()
+                                .items_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .bg(if is_self {
+                                    cx.theme().sidebar_accent
+                                } else {
+                                    lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+                                })
+                                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                                     cx.stop_propagation();
-                                    with_store(&store, cx, |s, cx| {
+                                    with_store(&store_left, cx, |s, cx| {
                                         s.open_member_menu(
                                             MemberContextMenu {
                                                 user_id: uid,
@@ -539,13 +555,10 @@ fn render_channel_block(
                                             cx,
                                         );
                                     });
-                                }
-                            })
-                            .on_mouse_down(MouseButton::Right, {
-                                let store = store.clone();
-                                move |event, _, cx| {
+                                })
+                                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
                                     cx.stop_propagation();
-                                    with_store(&store, cx, |s, cx| {
+                                    with_store(&store_right, cx, |s, cx| {
                                         s.open_member_menu(
                                             MemberContextMenu {
                                                 user_id: uid,
@@ -555,52 +568,53 @@ fn render_channel_block(
                                             cx,
                                         );
                                     });
-                                }
-                            })
-                            .child(avatar_with_status(
-                                &nick,
-                                avatar_image,
-                                Size::XSmall,
-                                None,
-                                speaking_ring,
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(px(16.))
-                                    .truncate()
-                                    .text_xs()
-                                    .when(is_self, |d| d.font_semibold())
-                                    .text_color(if is_self {
-                                        cx.theme().sidebar_foreground
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    })
-                                    .child(nick),
-                            )
-                            .when(desktop_audio, |row| {
-                                row.child(
-                                    Icon::new(if desktop_muted {
-                                        IconName::MonitorOff
-                                    } else {
-                                        IconName::Monitor
-                                    })
-                                    .xsmall()
-                                    .flex_shrink_0()
-                                    .text_color(
-                                        if desktop_muted {
-                                            cx.theme().danger
+                                })
+                                .child(avatar_with_status(
+                                    &nick,
+                                    avatar_image,
+                                    Size::XSmall,
+                                    None,
+                                    speaking_ring,
+                                    cx,
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .when(is_self, |d| d.font_semibold())
+                                        .text_color(if is_self {
+                                            cx.theme().sidebar_foreground
                                         } else {
-                                            cx.theme().primary
-                                        },
-                                    ),
+                                            cx.theme().muted_foreground
+                                        })
+                                        .child(nick),
                                 )
-                            })
-                            .when_some(voice_member_mute_icons(mute_icons, cx), |row, icons| {
-                                row.child(icons)
-                            })
+                                .when(desktop_audio, |row| {
+                                    row.child(
+                                        Icon::new(if desktop_muted {
+                                            IconName::MonitorOff
+                                        } else {
+                                            IconName::Monitor
+                                        })
+                                        .xsmall()
+                                        .flex_shrink_0()
+                                        .text_color(
+                                            if desktop_muted {
+                                                cx.theme().danger
+                                            } else {
+                                                cx.theme().primary
+                                            },
+                                        ),
+                                    )
+                                })
+                                .when_some(voice_member_mute_icons(mute_icons, cx), |row, icons| {
+                                    row.child(icons)
+                                })
+                        })
+                        .enabled(!is_self)
                     })),
             )
         })
@@ -712,74 +726,72 @@ fn render_self_user_bar(
             Popover::new("self-presence-popover")
                 .anchor(Anchor::BottomLeft)
                 .trigger_style(trigger_style)
-                .trigger(
-                    Button::new("self-presence-trigger")
-                        .ghost()
-                        .size_full()
-                        .px_2()
-                        .justify_start()
+                .trigger({
+                    let trigger_body = h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2p5()
+                        .child(avatar_with_status(
+                            &snap.self_state.nickname,
+                            self_avatar,
+                            Size::Size(px(32.)),
+                            Some(self_presence.status),
+                            SpeakingRing::None,
+                            cx,
+                        ))
                         .child(
-                            h_flex()
-                                .w_full()
+                            v_flex()
+                                .flex_1()
                                 .min_w_0()
-                                .items_center()
-                                .gap_2p5()
-                                .child(avatar_with_status(
-                                    &snap.self_state.nickname,
-                                    self_avatar,
-                                    Size::Size(px(32.)),
-                                    Some(self_presence.status),
-                                    SpeakingRing::None,
-                                    cx,
-                                ))
                                 .child(
-                                    v_flex()
-                                        .flex_1()
+                                    h_flex()
+                                        .w_full()
                                         .min_w_0()
+                                        .items_center()
+                                        .gap_1p5()
                                         .child(
-                                            h_flex()
-                                                .w_full()
-                                                .min_w_0()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .line_height(px(20.))
-                                                        .truncate()
-                                                        .text_sm()
-                                                        .font_semibold()
-                                                        .text_color(cx.theme().sidebar_foreground)
-                                                        .child(snap.self_state.nickname.clone()),
-                                                )
-                                                .when_some(self_role, |row, role| {
-                                                    row.child(
-                                                        compact_role_tag(
-                                                            &role.key,
-                                                            role.display_name.clone(),
-                                                        )
-                                                        .flex_shrink_0(),
-                                                    )
-                                                }),
-                                        )
-                                        .child(if is_private_activity {
-                                            IconLabel::new(IconName::EyeOff, subtitle)
-                                                .xsmall()
-                                                .color(cx.theme().muted_foreground)
-                                                .into_any_element()
-                                        } else {
                                             div()
-                                                .w_full()
-                                                .line_height(px(16.))
+                                                .min_w_0()
+                                                .line_height(px(20.))
                                                 .truncate()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(subtitle)
-                                                .into_any_element()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .text_color(cx.theme().sidebar_foreground)
+                                                .child(snap.self_state.nickname.clone()),
+                                        )
+                                        .when_some(self_role, |row, role| {
+                                            row.child(
+                                                compact_role_tag(
+                                                    &role.key,
+                                                    role.display_name.clone(),
+                                                )
+                                                .flex_shrink_0(),
+                                            )
                                         }),
-                                ),
-                        ),
-                )
+                                )
+                                .child(if is_private_activity {
+                                    IconLabel::new(IconName::EyeOff, subtitle)
+                                        .xsmall()
+                                        .color(cx.theme().muted_foreground)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .w_full()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(subtitle)
+                                        .into_any_element()
+                                }),
+                        );
+                    hover_button(
+                        "self-presence-trigger",
+                        HoverButtonKind::Ghost,
+                        move |btn| btn.size_full().px_2().justify_start().child(trigger_body),
+                    )
+                })
                 .content({
                     let store = store.clone();
                     move |_, _, cx| {
@@ -821,46 +833,40 @@ fn render_self_user_bar(
                                     .enumerate()
                                     .map(|(idx, st)| {
                                         let active = current_status == st;
-                                        Button::new(("presence-opt", idx))
-                                            .map(|btn| {
-                                                if active {
-                                                    btn.custom(secondary_button_variant(cx))
-                                                } else {
-                                                    btn.ghost()
-                                                }
-                                            })
+                                        let row = h_flex()
                                             .w_full()
-                                            .h_8()
-                                            .px_2p5()
-                                            .disabled(ws_syncing)
+                                            .items_center()
+                                            .gap_2()
+                                            .child(status_dot(presence_color(st, cx), px(8.)))
                                             .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .child(status_dot(
-                                                        presence_color(st, cx),
-                                                        px(8.),
-                                                    ))
-                                                    .child(
-                                                        div()
-                                                            .line_height(px(16.))
-                                                            .text_xs()
-                                                            .child(presence_label(st)),
-                                                    ),
-                                            )
-                                            .on_click({
-                                                let store = store.clone();
-                                                let popover = popover.clone();
-                                                move |_, window, cx| {
-                                                    with_store(&store, cx, |s, cx| {
-                                                        s.set_presence_status(st, window, cx);
-                                                    });
-                                                    popover.update(cx, |p, cx| {
-                                                        p.dismiss(window, cx);
-                                                    });
-                                                }
-                                            })
+                                                div()
+                                                    .line_height(px(16.))
+                                                    .text_xs()
+                                                    .child(presence_label(st)),
+                                            );
+                                        let store = store.clone();
+                                        let popover = popover.clone();
+                                        hover_button(
+                                            ("presence-opt", idx),
+                                            if active {
+                                                HoverButtonKind::Secondary
+                                            } else {
+                                                HoverButtonKind::Ghost
+                                            },
+                                            move |btn| {
+                                                btn.w_full().h_8().px_2p5().child(row).on_click(
+                                                    move |_, window, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_presence_status(st, window, cx);
+                                                        });
+                                                        popover.update(cx, |p, cx| {
+                                                            p.dismiss(window, cx);
+                                                        });
+                                                    },
+                                                )
+                                            },
+                                        )
+                                        .disabled(ws_syncing)
                                     }),
                                 ),
                             )
@@ -892,42 +898,44 @@ fn render_self_user_bar(
                                     .map(
                                         |(idx, (priv_opt, icon, label))| {
                                             let active = current_privacy == priv_opt;
-                                            Button::new(("presence-privacy-opt", idx))
-                                                .map(|btn| {
-                                                    if active {
-                                                        btn.custom(secondary_button_variant(cx))
-                                                    } else {
-                                                        btn.ghost()
-                                                    }
-                                                })
-                                                .w_full()
-                                                .h_8()
-                                                .px_2p5()
-                                                .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .items_center()
-                                                        .gap_2()
-                                                        .child(Icon::new(icon).xsmall())
+                                            let store = store.clone();
+                                            let popover = popover.clone();
+                                            hover_button(
+                                                ("presence-privacy-opt", idx),
+                                                if active {
+                                                    HoverButtonKind::Secondary
+                                                } else {
+                                                    HoverButtonKind::Ghost
+                                                },
+                                                move |btn| {
+                                                    btn.w_full()
+                                                        .h_8()
+                                                        .px_2p5()
                                                         .child(
-                                                            div()
-                                                                .line_height(px(16.))
-                                                                .text_xs()
-                                                                .child(label),
-                                                        ),
-                                                )
-                                                .on_click({
-                                                    let store = store.clone();
-                                                    let popover = popover.clone();
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.set_activity_privacy(priv_opt, cx);
-                                                        });
-                                                        popover.update(cx, |p, cx| {
-                                                            p.dismiss(window, cx);
-                                                        });
-                                                    }
-                                                })
+                                                            h_flex()
+                                                                .w_full()
+                                                                .items_center()
+                                                                .gap_2()
+                                                                .child(Icon::new(icon).xsmall())
+                                                                .child(
+                                                                    div()
+                                                                        .line_height(px(16.))
+                                                                        .text_xs()
+                                                                        .child(label),
+                                                                ),
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            with_store(&store, cx, |s, cx| {
+                                                                s.set_activity_privacy(
+                                                                    priv_opt, cx,
+                                                                );
+                                                            });
+                                                            popover.update(cx, |p, cx| {
+                                                                p.dismiss(window, cx);
+                                                            });
+                                                        })
+                                                },
+                                            )
                                         },
                                     ),
                                 ),

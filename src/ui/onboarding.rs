@@ -3,7 +3,8 @@
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    IconLabel, inline_notice, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
+    HoverButtonKind, IconLabel, hover_button, inline_notice, render_server_card_preview,
+    secondary_tag, stacked_field, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
@@ -13,9 +14,7 @@ use crate::ui::tokens::{
 use client_core::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex,
     input::{Input, InputEvent, InputState},
     spinner::Spinner,
     switch::Switch,
@@ -328,20 +327,18 @@ impl OnboardingView {
                     .items_center()
                     .child(modal_heading(t!("app.onboarding.add_server_title")))
                     .when(can_cancel, |row| {
+                        let store = self.store.clone();
                         row.child(
-                            Button::new("add-server-close")
-                                .ghost()
-                                .xsmall()
-                                .disabled(busy)
-                                .icon(Icon::new(IconName::X))
-                                .on_click({
-                                    let store = self.store.clone();
+                            hover_button("add-server-close", HoverButtonKind::Ghost, move |btn| {
+                                btn.xsmall().icon(Icon::new(IconName::X)).on_click(
                                     move |_, _, cx| {
                                         with_store(&store, cx, |s, cx| {
                                             s.set_overlay(ActiveOverlay::None, cx);
                                         });
-                                    }
-                                }),
+                                    },
+                                )
+                            })
+                            .disabled(busy),
                         )
                     }),
             )
@@ -422,36 +419,38 @@ impl OnboardingView {
                     Input::new(&self.card_invite_input).disabled(busy),
                 ))
             })
-            .child(
+            .child({
+                let on_submit = cx.listener(|this, _, window, cx| {
+                    this.submit_add_server(window, cx);
+                });
                 h_flex()
                     .justify_end()
                     .gap_2()
                     .when(can_cancel, |row| {
+                        let store = self.store.clone();
                         row.child(
-                            Button::new("add-server-cancel")
-                                .outline()
-                                .disabled(busy)
-                                .label(t!("app.common.cancel"))
-                                .on_click({
-                                    let store = self.store.clone();
-                                    move |_, _, cx| {
-                                        with_store(&store, cx, |s, cx| {
-                                            s.set_overlay(ActiveOverlay::None, cx);
-                                        });
-                                    }
-                                }),
+                            hover_button(
+                                "add-server-cancel",
+                                HoverButtonKind::Outline,
+                                move |btn| {
+                                    btn.label(t!("app.common.cancel"))
+                                        .on_click(move |_, _, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_overlay(ActiveOverlay::None, cx);
+                                            });
+                                        })
+                                },
+                            )
+                            .disabled(busy),
                         )
                     })
                     .child(
-                        Button::new("add-server-submit")
-                            .primary()
-                            .loading(busy)
-                            .label(t!("app.onboarding.connect"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit_add_server(window, cx);
-                            })),
-                    ),
-            )
+                        hover_button("add-server-submit", HoverButtonKind::Primary, move |btn| {
+                            btn.label(t!("app.onboarding.connect")).on_click(on_submit)
+                        })
+                        .loading(busy),
+                    )
+            })
     }
 
     // Validates and submits either the ServerCard URL or manual connection inputs.
@@ -525,54 +524,54 @@ impl OnboardingView {
             .w_full()
             .gap_2()
             .child(
-                Button::new((id_prefix, 1_u64))
-                    .outline()
-                    .flex_1()
-                    .disabled(other_busy || removing)
-                    .label(t!("app.server_menu.edit_connection"))
-                    .on_click({
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            open_edit_server_dialog(
-                                store.clone(),
-                                profile_for_edit.clone(),
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
+                hover_button((id_prefix, 1_u64), HoverButtonKind::Outline, {
+                    let store = self.store.clone();
+                    move |btn| {
+                        btn.flex_1()
+                            .label(t!("app.server_menu.edit_connection"))
+                            .on_click(move |_, window, cx| {
+                                open_edit_server_dialog(
+                                    store.clone(),
+                                    profile_for_edit.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                    }
+                })
+                .disabled(other_busy || removing),
             )
             .child(
-                Button::new((id_prefix, 2_u64))
-                    .danger()
-                    .outline()
-                    .loading(removing)
-                    .disabled(other_busy)
-                    .label(t!("app.server_menu.remove_server"))
-                    .on_click({
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            let sid = server_id_for_remove.clone();
-                            let store_confirm = store.clone();
-                            open_confirm_dialog(
-                                store.clone(),
-                                PendingOp::RemoveServer(sid.clone()),
-                                id_prefix,
-                                t!("app.confirm.remove_server_title"),
-                                Some(display_name_for_remove.clone().into()),
-                                t!("app.confirm.remove_server_desc"),
-                                t!("app.server_menu.remove_server"),
-                                move |window, cx| {
-                                    let sid = sid.clone();
-                                    with_store(&store_confirm, cx, |s, cx| {
-                                        s.remove_server(sid, true, window, cx);
-                                    });
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
+                hover_button((id_prefix, 2_u64), HoverButtonKind::DangerOutline, {
+                    let store = self.store.clone();
+                    move |btn| {
+                        btn.label(t!("app.server_menu.remove_server")).on_click(
+                            move |_, window, cx| {
+                                let sid = server_id_for_remove.clone();
+                                let store_confirm = store.clone();
+                                open_confirm_dialog(
+                                    store.clone(),
+                                    PendingOp::RemoveServer(sid.clone()),
+                                    id_prefix,
+                                    t!("app.confirm.remove_server_title"),
+                                    Some(display_name_for_remove.clone().into()),
+                                    t!("app.confirm.remove_server_desc"),
+                                    t!("app.server_menu.remove_server"),
+                                    move |window, cx| {
+                                        let sid = sid.clone();
+                                        with_store(&store_confirm, cx, |s, cx| {
+                                            s.remove_server(sid, true, window, cx);
+                                        });
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )
+                    }
+                })
+                .loading(removing)
+                .disabled(other_busy),
             )
     }
 
@@ -640,20 +639,20 @@ impl OnboardingView {
                     ),
             )
             .child(
-                Button::new("fp-replace-trust")
-                    .danger()
-                    .w_full()
-                    .loading(trusting)
-                    .disabled(removing)
-                    .label(t!("app.onboarding.replace_trust"))
-                    .on_click({
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            with_store(&store, cx, |s, cx| {
-                                s.accept_presented_fingerprint(window, cx);
-                            });
-                        }
-                    }),
+                hover_button("fp-replace-trust", HoverButtonKind::Danger, {
+                    let store = self.store.clone();
+                    move |btn| {
+                        btn.w_full()
+                            .label(t!("app.onboarding.replace_trust"))
+                            .on_click(move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.accept_presented_fingerprint(window, cx);
+                                });
+                            })
+                    }
+                })
+                .loading(trusting)
+                .disabled(removing),
             )
             .child(self.render_recovery_actions("fp-mismatch-recovery", profile, trusting, cx))
     }
@@ -739,20 +738,20 @@ impl OnboardingView {
             )
             .child(modal_body_text(detail, cx))
             .child(
-                Button::new("offline-retry-btn")
-                    .primary()
-                    .w_full()
-                    .loading(reconnecting)
-                    .disabled(removing)
-                    .label(t!("app.onboarding.retry_connection"))
-                    .on_click({
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            with_store(&store, cx, |s, cx| {
-                                s.reconnect_active_server(window, cx);
-                            });
-                        }
-                    }),
+                hover_button("offline-retry-btn", HoverButtonKind::Primary, {
+                    let store = self.store.clone();
+                    move |btn| {
+                        btn.w_full()
+                            .label(t!("app.onboarding.retry_connection"))
+                            .on_click(move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.reconnect_active_server(window, cx);
+                                });
+                            })
+                    }
+                })
+                .loading(reconnecting)
+                .disabled(removing),
             )
             .child(self.render_recovery_actions("offline-remove-srv", profile, reconnecting, cx))
     }
@@ -799,20 +798,20 @@ impl OnboardingView {
             )
             .child(modal_body_text(t!("app.onboarding.reconnecting_desc"), cx))
             .child(
-                Button::new("reconnecting-retry-btn")
-                    .primary()
-                    .w_full()
-                    .loading(reconnecting)
-                    .disabled(removing)
-                    .label(t!("app.onboarding.retry_connection"))
-                    .on_click({
-                        let store = self.store.clone();
-                        move |_, window, cx| {
-                            with_store(&store, cx, |s, cx| {
-                                s.reconnect_active_server(window, cx);
-                            });
-                        }
-                    }),
+                hover_button("reconnecting-retry-btn", HoverButtonKind::Primary, {
+                    let store = self.store.clone();
+                    move |btn| {
+                        btn.w_full()
+                            .label(t!("app.onboarding.retry_connection"))
+                            .on_click(move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.reconnect_active_server(window, cx);
+                                });
+                            })
+                    }
+                })
+                .loading(reconnecting)
+                .disabled(removing),
             )
             .child(self.render_recovery_actions(
                 "reconnecting-remove-srv",
@@ -855,16 +854,21 @@ impl OnboardingView {
                 t!("app.onboarding.nickname_label"),
                 Input::new(&self.nickname_input).disabled(busy),
             ))
-            .child(
-                Button::new("activate-owner-submit")
-                    .primary()
-                    .w_full()
-                    .loading(busy)
-                    .label(t!("app.onboarding.activate_submit"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.submit_activation(window, cx);
-                    })),
-            )
+            .child({
+                let on_submit = cx.listener(|this, _, window, cx| {
+                    this.submit_activation(window, cx);
+                });
+                hover_button(
+                    "activate-owner-submit",
+                    HoverButtonKind::Primary,
+                    move |btn| {
+                        btn.w_full()
+                            .label(t!("app.onboarding.activate_submit"))
+                            .on_click(on_submit)
+                    },
+                )
+                .loading(busy)
+            })
     }
 
     // Renders the Sign In / Register card adapting to open vs invite registration mode.
@@ -943,23 +947,22 @@ impl OnboardingView {
                     ))
                 })
             })
-            .child(
-                Button::new("auth-submit")
-                    .primary()
-                    .w_full()
-                    .loading(busy)
-                    .label(if register_active {
-                        t!("app.onboarding.register_submit")
-                    } else {
-                        t!("app.onboarding.sign_in")
-                    })
-                    .on_click({
-                        let profile = profile.clone();
-                        cx.listener(move |this, _, window, cx| {
-                            this.submit_auth(&profile, window, cx);
+            .child({
+                let profile = profile.clone();
+                let on_submit = cx.listener(move |this, _, window, cx| {
+                    this.submit_auth(&profile, window, cx);
+                });
+                hover_button("auth-submit", HoverButtonKind::Primary, move |btn| {
+                    btn.w_full()
+                        .label(if register_active {
+                            t!("app.onboarding.register_submit")
+                        } else {
+                            t!("app.onboarding.sign_in")
                         })
-                    }),
-            )
+                        .on_click(on_submit)
+                })
+                .loading(busy)
+            })
     }
 }
 

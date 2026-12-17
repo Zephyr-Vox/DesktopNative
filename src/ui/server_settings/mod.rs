@@ -9,8 +9,8 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    labeled_button, labeled_button_loading, localized_feature_name, render_resource_error,
-    secondary_tag, success_tag, warning_tag,
+    HoverButtonKind, hover_button, hover_labeled_button, localized_feature_name,
+    render_resource_error, secondary_tag, success_tag, warning_tag,
 };
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
@@ -25,7 +25,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
     alert::Alert,
-    button::{Button, ButtonVariants as _},
     group_box::GroupBoxVariant,
     h_flex,
     progress::Progress,
@@ -247,16 +246,18 @@ impl ServerSettingsView {
                                         .child(display_fingerprint.clone()),
                                 )
                                 .when_some(full_fp, |row, fp| {
-                                    row.child(
-                                        Button::new("overview-copy-fp")
-                                            .ghost()
-                                            .small()
-                                            .icon(Icon::new(IconName::Copy))
-                                            .tooltip(t!("app.common.copy"))
-                                            .on_click(move |_, window, cx| {
-                                                AppStore::copy_text(fp.clone(), window, cx);
-                                            }),
-                                    )
+                                    row.child(hover_button(
+                                        "overview-copy-fp",
+                                        HoverButtonKind::Ghost,
+                                        move |btn| {
+                                            btn.small()
+                                                .icon(Icon::new(IconName::Copy))
+                                                .tooltip(t!("app.common.copy"))
+                                                .on_click(move |_, window, cx| {
+                                                    AppStore::copy_text(fp.clone(), window, cx);
+                                                })
+                                        },
+                                    ))
                                 })
                                 .into_any_element()
                         } else {
@@ -280,16 +281,19 @@ impl ServerSettingsView {
                             t!("app.server_menu.copy_card").to_string(),
                             SettingField::render(move |options, _, _| {
                                 let url = card_url.clone();
-                                labeled_button(
+                                hover_labeled_button(
                                     "overview-copy-card",
+                                    HoverButtonKind::Primary,
                                     IconName::Copy,
                                     t!("app.server_menu.copy_card"),
                                     options.size(),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            AppStore::copy_text(url.clone(), window, cx);
+                                        })
+                                    },
                                 )
-                                .primary()
-                                .on_click(move |_, window, cx| {
-                                    AppStore::copy_text(url.clone(), window, cx);
-                                })
                             }),
                         )
                         .id("overview-copy-card-item")
@@ -887,23 +891,24 @@ impl Render for ServerSettingsView {
                                     .child(snap.server_name.clone()),
                             )),
                     )
-                    .child(
-                        labeled_button(
-                            "srv-settings-close",
-                            IconName::X,
-                            t!("app.common.close"),
-                            Size::Small,
-                        )
-                        .outline()
-                        .on_click({
+                    .child(hover_labeled_button(
+                        "srv-settings-close",
+                        HoverButtonKind::Outline,
+                        IconName::X,
+                        t!("app.common.close"),
+                        Size::Small,
+                        false,
+                        {
                             let store = self.store.clone();
-                            move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(ActiveOverlay::None, cx);
-                                });
+                            move |btn| {
+                                btn.on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::None, cx);
+                                    });
+                                })
                             }
-                        }),
-                    ),
+                        },
+                    )),
             )
             .when(conflict, |col| {
                 col.child(
@@ -923,21 +928,26 @@ impl Render for ServerSettingsView {
                                 .text_color(cx.theme().warning)
                                 .child(t!("app.banner.precondition_failed")),
                         )
-                        .child(
-                            Button::new("conflict-reload-btn")
-                                .primary()
-                                .small()
-                                .loading(reloading_conflict)
-                                .label(t!("app.common.reload_latest"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.channels.hydrated_key.clear();
-                                    this.rbac.config_hydrated_key.clear();
-                                    let store = this.store.clone();
-                                    with_store(&store, cx, |s, cx| {
-                                        s.reload_after_conflict(window, cx);
-                                    });
-                                })),
-                        ),
+                        .child({
+                            let on_reload = cx.listener(|this, _, window, cx| {
+                                this.channels.hydrated_key.clear();
+                                this.rbac.config_hydrated_key.clear();
+                                let store = this.store.clone();
+                                with_store(&store, cx, |s, cx| {
+                                    s.reload_after_conflict(window, cx);
+                                });
+                            });
+                            hover_button(
+                                "conflict-reload-btn",
+                                HoverButtonKind::Primary,
+                                move |btn| {
+                                    btn.small()
+                                        .label(t!("app.common.reload_latest"))
+                                        .on_click(on_reload)
+                                },
+                            )
+                            .loading(reloading_conflict)
+                        }),
                 )
             })
             .child(
@@ -960,21 +970,19 @@ impl Render for ServerSettingsView {
                                 .h(px(56.))
                                 .flex()
                                 .items_center()
-                                .child(
-                                    labeled_button_loading(
-                                        "metrics-refresh",
-                                        IconName::RefreshCw,
-                                        t!("app.common.refresh"),
-                                        Size::Small,
-                                        metrics_busy,
-                                    )
-                                    .outline()
-                                    .on_click(
-                                        move |_, _, cx| {
+                                .child(hover_labeled_button(
+                                    "metrics-refresh",
+                                    HoverButtonKind::Outline,
+                                    IconName::RefreshCw,
+                                    t!("app.common.refresh"),
+                                    Size::Small,
+                                    metrics_busy,
+                                    move |btn| {
+                                        btn.on_click(move |_, _, cx| {
                                             with_store(&store, cx, |s, cx| s.refresh_metrics(cx));
-                                        },
-                                    ),
-                                ),
+                                        })
+                                    },
+                                )),
                         )
                     }),
             )
