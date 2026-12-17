@@ -4,21 +4,22 @@
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::platform::TraySupport;
 use crate::ui::components::{
-    close_hide_action_label, render_server_card_preview, searchable_select, stacked_field,
+    close_hide_action_label, inline_notice, render_server_card_preview, searchable_select,
+    stacked_field,
 };
 use crate::ui::select_items::{
     MemberOption, ScopeOption, build_member_options_from_summaries, build_role_options,
     build_scope_groups,
 };
 use crate::ui::server_settings::mutes::mute_kind_label;
-use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label};
+use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text};
 use client_core::model::{
     CloseWindowAction, CreateMuteInput, Mute, MuteKind, ScopeRef, ServerCard, ServerProfile,
     SnowflakeId, server_card::normalize_fingerprint,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
-    alert::Alert,
     button::{Button, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::{Dialog, DialogDescription, DialogFooter},
@@ -154,9 +155,10 @@ pub fn standard_dialog_footer(
 
 /// Opens a standardized destructive confirmation dialog backed by `pending_op` loading feedback.
 ///
-/// Renders the target identifier (when supplied) as the dialog subtitle, places the consequence
-/// notice inside a warning alert, and binds the `Danger` confirmation button to `pending_op`
-/// so callers close the dialog only after the asynchronous operation succeeds.
+/// Renders the target identifier (when supplied) as the dialog subtitle, places the confirmation
+/// prompt directly inside the dialog body without a nested alert card, and binds the `Danger`
+/// confirmation button to `pending_op` so callers close the dialog only after the asynchronous
+/// operation succeeds.
 #[allow(clippy::too_many_arguments)]
 pub fn open_confirm_dialog(
     store: Entity<AppStore>,
@@ -179,14 +181,13 @@ pub fn open_confirm_dialog(
         let loading = store.read(cx).is_pending(&pending_op);
         let cancel_id = (id_prefix, 0_u64);
         let confirm_id = (id_prefix, 1_u64);
-        let alert_id = (id_prefix, 2_u64);
         let on_confirm_click = on_confirm.clone();
         standard_dialog_loading(
             dialog,
             title.clone(),
             target_label.clone(),
             loading,
-            Alert::warning(alert_id, warning_message.clone()),
+            modal_body_text(warning_message.clone(), cx),
         )
         .footer(standard_dialog_footer_loading(
             cancel_id,
@@ -292,7 +293,7 @@ impl Render for EditServerDialogBody {
                         .disabled(busy),
                 ))
                 .when_some(parsed_preview, |card, result| {
-                    card.child(render_server_card_preview("edit-card", result, cx))
+                    card.child(render_server_card_preview(result, cx))
                 })
             })
             .when(self.manual_mode, |form| {
@@ -336,9 +337,10 @@ impl Render for EditServerDialogBody {
                     ))
                 })
                 .when(!self.manual_tls, |box_el| {
-                    box_el.child(Alert::warning(
-                        "edit-manual-plain-warn",
-                        t!("app.onboarding.plaintext_warning").to_string(),
+                    box_el.child(inline_notice(
+                        IconName::TriangleAlert,
+                        cx.theme().warning,
+                        t!("app.onboarding.plaintext_warning"),
                     ))
                 })
                 .child(dialog_field(

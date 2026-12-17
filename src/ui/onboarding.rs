@@ -3,17 +3,17 @@
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    IconLabel, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
+    IconLabel, inline_notice, render_server_card_preview, secondary_tag, stacked_field, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
-    MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_card, modal_heading,
+    MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_body_text, modal_card,
+    modal_heading,
 };
 use client_core::model::{RegistrationMode, ServerCard, ServerConnectionState, ServerProfile};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -367,7 +367,7 @@ impl OnboardingView {
                         .disabled(busy),
                 ))
                 .when_some(parsed_preview, |card, result| {
-                    card.child(render_server_card_preview("add-card", result, cx))
+                    card.child(render_server_card_preview(result, cx))
                 })
             })
             .when(self.add_manual_mode, |this| {
@@ -411,9 +411,10 @@ impl OnboardingView {
                     ))
                 })
                 .when(!self.manual_tls, |box_el| {
-                    box_el.child(Alert::warning(
-                        "manual-plain-warn",
-                        t!("app.onboarding.plaintext_warning").to_string(),
+                    box_el.child(inline_notice(
+                        IconName::TriangleAlert,
+                        cx.theme().warning,
+                        t!("app.onboarding.plaintext_warning"),
                     ))
                 })
                 .child(stacked_field(
@@ -604,9 +605,9 @@ impl OnboardingView {
                 .font_semibold()
                 .no_truncate(),
             )
-            .child(Alert::error(
-                "fp-mismatch-desc",
-                t!("app.onboarding.fingerprint_mismatch_desc").to_string(),
+            .child(modal_body_text(
+                t!("app.onboarding.fingerprint_mismatch_desc"),
+                cx,
             ))
             .child(
                 compact_card(cx)
@@ -666,13 +667,22 @@ impl OnboardingView {
     ) -> impl IntoElement {
         modal_card(MODAL_WIDTH_SM, cx)
             .border_color(cx.theme().danger)
-            .child(modal_heading(t!("app.onboarding.protocol_mismatch_title")))
-            .child(Alert::error(
-                "proto-mismatch-alert",
+            .child(
+                IconLabel::new(
+                    IconName::CircleX,
+                    t!("app.onboarding.protocol_mismatch_title"),
+                )
+                .large()
+                .icon_color(cx.theme().danger)
+                .font_semibold()
+                .no_truncate(),
+            )
+            .child(modal_body_text(
                 format!(
                     "{} (v{server_version})",
                     t!("app.onboarding.protocol_mismatch_desc")
                 ),
+                cx,
             ))
             .child(self.render_recovery_actions("proto-mismatch-recovery", profile, false, cx))
     }
@@ -727,7 +737,7 @@ impl OnboardingView {
                     .text_color(cx.theme().muted_foreground)
                     .child(endpoint),
             )
-            .child(Alert::error("offline-reason-alert", detail))
+            .child(modal_body_text(detail, cx))
             .child(
                 Button::new("offline-retry-btn")
                     .primary()
@@ -787,10 +797,7 @@ impl OnboardingView {
                     .text_color(cx.theme().muted_foreground)
                     .child(endpoint),
             )
-            .child(Alert::warning(
-                "reconnecting-cold-alert",
-                t!("app.onboarding.reconnecting_desc").to_string(),
-            ))
+            .child(modal_body_text(t!("app.onboarding.reconnecting_desc"), cx))
             .child(
                 Button::new("reconnecting-retry-btn")
                     .primary()
@@ -892,9 +899,10 @@ impl OnboardingView {
                     ),
             )
             .when(!profile.card.tls, |this| {
-                this.child(Alert::warning(
-                    "auth-plain-warn",
-                    t!("app.onboarding.plaintext_warning").to_string(),
+                this.child(inline_notice(
+                    IconName::TriangleAlert,
+                    cx.theme().warning,
+                    t!("app.onboarding.plaintext_warning"),
                 ))
             })
             .when(!registration_closed, |this| {

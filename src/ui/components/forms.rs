@@ -4,17 +4,17 @@
 use crate::ui::components::badges::{success_tag, warning_tag};
 use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
 use client_core::model::{ServerCard, ServerCardError, Visibility};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _,
-    alert::Alert,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::{Toggle, ToggleGroup, ToggleVariants as _},
     h_flex,
     select::{Select, SelectDelegate, SelectState},
     v_flex,
 };
 use gpui_kit::{
-    App, ElementId, Entity, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px,
+    App, Div, ElementId, Entity, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -142,11 +142,35 @@ pub fn visibility_toggle_group(
         })
 }
 
+/// Renders an unboxed multi-line inline notice (`12px` icon aligned to the first line +
+/// wrapping `text_xs` copy) for modal warnings and validation errors without a nested card.
+pub fn inline_notice(icon: IconName, color: Hsla, text: impl Into<SharedString>) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap_2()
+        .child(
+            div()
+                .mt(px(2.))
+                .flex_shrink_0()
+                .child(Icon::new(icon).xsmall().text_color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(color)
+                .child(text.into()),
+        )
+}
+
 /// Renders the parsed `ServerCard` summary box (validity badge, TLS/Plaintext badge, host:port,
-/// optional SPKI preview, and plaintext warning or parse error alert) shared by the Add Server
-/// onboarding flow and the Edit Server modal dialog.
+/// optional SPKI preview, and inline plaintext warning or parse error notice) shared by the
+/// Add Server onboarding flow and the Edit Server modal dialog.
 pub fn render_server_card_preview(
-    id_prefix: &'static str,
     result: Result<ServerCard, ServerCardError>,
     cx: &App,
 ) -> impl IntoElement {
@@ -203,13 +227,16 @@ pub fn render_server_card_preview(
                     }),
             )
             .when(!parsed.tls, |box_el| {
-                box_el.child(Alert::warning(
-                    (id_prefix, 1_u64),
-                    t!("app.onboarding.plaintext_warning").to_string(),
+                box_el.child(inline_notice(
+                    IconName::TriangleAlert,
+                    cx.theme().warning,
+                    t!("app.onboarding.plaintext_warning"),
                 ))
             })
             .into_any_element(),
-        Err(err) => Alert::error((id_prefix, 2_u64), err.to_string()).into_any_element(),
+        Err(err) => {
+            inline_notice(IconName::CircleX, cx.theme().danger, err.to_string()).into_any_element()
+        }
     }
 }
 

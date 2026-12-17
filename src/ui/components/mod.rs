@@ -31,9 +31,9 @@ pub use buttons::{
     labeled_button_loading, setting_dropdown_button, signal_status_button,
 };
 pub use forms::{
-    render_server_card_preview, searchable_select, setting_divided_row, setting_field_row,
-    setting_select_row, stacked_field, visibility_toggle_group, volume_slider_header,
-    volume_slider_header_with_action,
+    inline_notice, render_server_card_preview, searchable_select, setting_divided_row,
+    setting_field_row, setting_select_row, stacked_field, visibility_toggle_group,
+    volume_slider_header, volume_slider_header_with_action,
 };
 pub use games::{localized_game_name, localized_game_name_for_locale};
 pub use hotkey_input::hotkey_setting_field;

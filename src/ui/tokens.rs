@@ -151,6 +151,18 @@ pub fn modal_heading(text: impl Into<SharedString>) -> Div {
     div().text_lg().font_semibold().child(text.into())
 }
 
+/// Renders `text_sm` (`14px`, `400`, `20px` line height) primary body copy directly inside modals
+/// and warning-bordered reveal cards without wrapping it in a nested alert box.
+pub fn modal_body_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_sm()
+        .line_height(px(20.))
+        .text_color(cx.theme().foreground)
+        .child(text.into())
+}
+
 /// Renders a `text_xl` (`20px`, `600`) landing or overview hero heading.
 pub fn hero_heading(text: impl Into<SharedString>) -> Div {
     div().text_xl().font_semibold().child(text.into())

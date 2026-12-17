@@ -11,12 +11,11 @@ use crate::ui::dialogs::{
 };
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{modal_heading, tabular_numerals};
+use crate::ui::tokens::{modal_body_text, modal_heading, tabular_numerals};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, WindowExt as _,
-    alert::Alert,
     button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
@@ -549,10 +548,10 @@ impl ServerSettingsView {
                                         }),
                                 ),
                         )
-                        .child(Alert::warning(
-                            "inv-once-warn",
-                            t!("app.server_settings.invites.once_warning").to_string(),
-                        ))
+                        .child(
+                            modal_body_text(t!("app.server_settings.invites.once_warning"), cx)
+                                .text_color(cx.theme().muted_foreground),
+                        )
                         .child(
                             h_flex()
                                 .items_center()
