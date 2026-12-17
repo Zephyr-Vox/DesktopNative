@@ -15,23 +15,23 @@ use std::sync::{Arc, LazyLock};
 // Standard Layout Dimensions
 // ---------------------------------------------------------------------------
 
-/// Default initial desktop window width (`1280px`) on startup.
-pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1280.);
+/// Default initial desktop window width (`1440px`) on startup.
+pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
 
 /// Default initial desktop window height (`800px`) on startup.
 pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
 
-/// Minimum desktop window width (`1280px`) derived from the widest fixed layouts:
-/// - Main 3-column workspace (`56 + 240 + 232 = 528px`) plus the full floating voice
-///   capsule (`~591px` + `32px` margins = `623px`, total `1151px`).
+/// Minimum desktop window width (`1360px`) derived from the widest fixed layouts:
+/// - Main 3-column workspace (`56 + 280 + 272 = 608px`) plus the full floating voice
+///   capsule (`~671px` + `32px` margins = `703px`, total `1311px`).
 /// - Server Settings Channels & ACL 3-column workspace (`236..260px` sidebar + `32px`
 ///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1117..1141px`).
 /// - Server Settings Members table (`237 + 32 + 34 + 32 + 196 + 348 = 879px` fixed plus
 ///   comfortable display-name width) and 5 single-row Metrics KPI cards (`1031px`).
 ///
-/// Aligns with standard 720p (`1280x720`) desktop geometry while leaving generous headroom
-/// for Linux X11 client-side shadow insets (`40px` horizontal).
-pub const WINDOW_MIN_WIDTH: Pixels = px(1280.);
+/// Leaves comfortable headroom on `1366px+` laptop panels and standard desktop displays while
+/// preserving margin for Linux X11 client-side shadow insets (`40px` horizontal).
+pub const WINDOW_MIN_WIDTH: Pixels = px(1360.);
 
 /// Minimum desktop window height (`720px`) guaranteeing the tallest non-scrolling onboarding
 /// forms, native modal dialogs, voice flyouts, and the 3-column Channels editor fit cleanly
@@ -51,10 +51,10 @@ pub const MEMBER_ROW_HEIGHT: Pixels = px(44.);
 pub const SERVER_RAIL_WIDTH: Pixels = px(56.);
 
 /// Fixed width for the left channel tree sidebar.
-pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(240.);
+pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(280.);
 
 /// Fixed width for the collapsible right member directory sidebar.
-pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(232.);
+pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(272.);
 
 /// Default width for the resizable `Settings` navigation sidebar.
 pub const SETTINGS_SIDEBAR_WIDTH: Pixels = px(236.);
@@ -286,11 +286,11 @@ mod tests {
         assert!(def_h >= min_h);
 
         // Main 3-column workspace center stage must accommodate the full floating voice capsule
-        // (`~591px`) plus its `px_4` (`32px`) horizontal margins (`623px`).
+        // (`~671px`) plus its `px_4` (`32px`) horizontal margins (`703px`).
         let fixed_sidebars = f32::from(SERVER_RAIL_WIDTH)
             + f32::from(CHANNEL_SIDEBAR_WIDTH)
             + f32::from(MEMBER_SIDEBAR_WIDTH);
-        assert!(min_w - fixed_sidebars >= 624.0);
+        assert!(min_w - fixed_sidebars >= 704.0);
 
         // Settings sidebar resize bounds must bracket the default width and still leave enough
         // horizontal space for the 3-column Channels + ACL workspace at `WINDOW_MIN_WIDTH`.
