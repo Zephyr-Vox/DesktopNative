@@ -460,14 +460,17 @@ pub fn render_member_context_menu(
                         h_flex()
                             .items_center()
                             .gap_2p5()
-                            .child(avatar_with_status(
-                                &nick,
-                                avatar_image,
-                                Size::Small,
-                                None,
-                                speaking_ring,
-                                cx,
-                            ))
+                            .child(
+                                avatar_with_status(
+                                    &nick,
+                                    avatar_image,
+                                    Size::Small,
+                                    None,
+                                    speaking_ring,
+                                    cx,
+                                )
+                                .speaking_id(("member-menu-avatar", uid.raw() as u64)),
+                            )
                             .child(
                                 v_flex()
                                     .flex_1()

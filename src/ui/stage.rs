@@ -8,12 +8,12 @@ use crate::app::{
 use crate::ui::components::{
     HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status,
     danger_tag, hover_button, hover_expand_button, hover_labeled_button, hover_surface, lerp_oklab,
-    secondary_tag, signal_status_content, speaking_card_visual, voice_member_mute_icons,
+    secondary_tag, signal_status_content, speaking_card_surface, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
     SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
-    meta_text, modal_heading, panel_card, secondary_surface_hover, section_heading,
+    meta_text, modal_heading, panel_card, section_heading,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -392,9 +392,7 @@ fn render_voice_stage(
                 let store_left = store.clone();
                 let store_right = store.clone();
                 let card_id = ("voice-card", uid.raw() as u64);
-                hover_surface(card_id, move |t, cx| {
-                    let base_bg = lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t);
-                    let card_visual = speaking_card_visual(speaking_ring, base_bg, cx);
+                speaking_card_surface(card_id, speaking_ring, move |card_visual, cx| {
                     v_flex()
                         .id(card_id)
                         .relative()
@@ -467,14 +465,17 @@ fn render_voice_stage(
                                 accent_tag(t!("app.voice.desktop_audio_badge"))
                             }))
                         })
-                        .child(avatar_with_status(
-                            &nick,
-                            avatar_image,
-                            Size::Medium,
-                            None,
-                            speaking_ring,
-                            cx,
-                        ))
+                        .child(
+                            avatar_with_status(
+                                &nick,
+                                avatar_image,
+                                Size::Medium,
+                                None,
+                                speaking_ring,
+                                cx,
+                            )
+                            .speaking_id(("voice-card-avatar", uid.raw() as u64)),
+                        )
                         .child(
                             h_flex()
                                 .max_w_full()

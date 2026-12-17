@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 use zephyrvox_sdk::{OutboundMedia, StreamTypeId, VoiceSession};
 
 // Minimum dB delta required before forwarding a new local/remote voice level sample to UI telemetry.
-const INPUT_METER_DELTA_DB: f32 = 0.8;
+const INPUT_METER_DELTA_DB: f32 = 0.4;
 
 fn encode_opt_dbfs(value: Option<f32>) -> u32 {
     match value {

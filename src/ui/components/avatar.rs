@@ -2,14 +2,18 @@
 //! monograms.
 
 use crate::ui::components::badges::presence_color;
-use crate::ui::components::hover::lerp_oklab;
+use crate::ui::components::hover::{hover_surface, lerp_oklab};
+use crate::ui::tokens::secondary_surface_hover;
 use client_core::model::PresenceStatus;
+use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{ActiveTheme as _, Size, theme::oklch};
 use gpui_kit::{
-    App, BoxShadow, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _,
-    SharedString, Styled as _, StyledImage as _, div, img, point, prelude::FluentBuilder as _, px,
+    App, BoxShadow, Div, ElementId, FontWeight, Hsla, ImageSource, IntoElement, ObjectFit,
+    ParentElement as _, RenderOnce, SharedString, Stateful, Styled as _, StyledImage as _, Window,
+    div, img, point, prelude::FluentBuilder as _, px,
 };
 use std::hash::{Hash as _, Hasher as _};
+use std::time::Duration;
 
 // Extracts up to two uppercase initials from a display name for fallback avatars.
 fn avatar_initials(name: &str) -> SharedString {
@@ -152,8 +156,110 @@ pub fn user_avatar(
     }
 }
 
+/// Duration for smooth speaking glow fade-in / fade-out transitions.
+const SPEAKING_FADE_MS: u64 = 120;
+
+/// Duration for interpolating between ~30 Hz audio loudness telemetry updates at display refresh rate.
+const SPEAKING_LEVEL_SMOOTH_MS: u64 = 85;
+
 /// Default fallback speaking energy when live post-gain metering is unavailable (e.g. deafened).
 const DEFAULT_SPEAKING_ENERGY: f32 = 0.62;
+
+/// Frame-interpolated speaking animation state sampled at display refresh rate.
+#[derive(Debug, Clone, Copy)]
+struct SmoothedSpeaking {
+    active_mix: f32,
+    muted_mix: f32,
+    energy: f32,
+}
+
+impl SmoothedSpeaking {
+    fn from_ring(speaking: SpeakingRing) -> Self {
+        match speaking {
+            SpeakingRing::None => Self {
+                active_mix: 0.0,
+                muted_mix: 0.0,
+                energy: DEFAULT_SPEAKING_ENERGY,
+            },
+            SpeakingRing::Active { .. } => Self {
+                active_mix: 1.0,
+                muted_mix: 0.0,
+                energy: speaking.active_energy().unwrap_or(DEFAULT_SPEAKING_ENERGY),
+            },
+            SpeakingRing::Muted => Self {
+                active_mix: 0.0,
+                muted_mix: 1.0,
+                energy: DEFAULT_SPEAKING_ENERGY,
+            },
+        }
+    }
+}
+
+fn sample_speaking_motion(
+    id: &ElementId,
+    speaking: SpeakingRing,
+    window: &mut Window,
+    cx: &mut App,
+) -> SmoothedSpeaking {
+    let last_energy = window.use_keyed_state((id.clone(), "speaking-last-energy"), cx, |_, _| 0.0);
+    if let Some(e) = speaking.active_energy() {
+        let prev = *last_energy.read(cx);
+        if (prev - e).abs() > f32::EPSILON {
+            last_energy.update(cx, |val, _| *val = e);
+        }
+    }
+    let energy_target = *last_energy.read(cx);
+
+    let (active_target, muted_target) = match speaking {
+        SpeakingRing::None => (0.0_f32, 0.0_f32),
+        SpeakingRing::Active { .. } => (1.0_f32, 0.0_f32),
+        SpeakingRing::Muted => (0.0_f32, 1.0_f32),
+    };
+
+    let easing = cx.theme().motion_tokens().easing_move.clone();
+    let fade_policy = Transition::new(Duration::from_millis(SPEAKING_FADE_MS))
+        .ease(move |p| easing.sample(p).clamp(0.0, 1.0));
+    let level_policy = Transition::new(Duration::from_millis(SPEAKING_LEVEL_SMOOTH_MS));
+
+    let active_mix = transition(
+        (id.clone(), "speaking-active-mix"),
+        active_target,
+        fade_policy.clone(),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let muted_mix = transition(
+        (id.clone(), "speaking-muted-mix"),
+        muted_target,
+        fade_policy,
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let settled_silent = active_target <= 0.0 && active_mix <= 0.001;
+    if settled_silent && *last_energy.read(cx) > 0.0 {
+        last_energy.update(cx, |val, _| *val = 0.0);
+    }
+    let energy = transition(
+        (id.clone(), "speaking-energy"),
+        if settled_silent { 0.0 } else { energy_target },
+        if settled_silent {
+            Transition::new(Duration::ZERO)
+        } else {
+            level_policy
+        },
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+
+    SmoothedSpeaking {
+        active_mix,
+        muted_mix,
+        energy,
+    }
+}
 
 /// Visual speaking highlight ring rendered around voice participant avatars and stage cards.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -223,87 +329,294 @@ pub struct SpeakingCardVisual {
     pub backlight_bottom: Option<Hsla>,
 }
 
-/// Resolves complete audio-reactive visual layers (border, surface wash, outer glow, and ambient
-/// backlight) for a voice stage card.
-pub fn speaking_card_visual(speaking: SpeakingRing, base_bg: Hsla, cx: &App) -> SpeakingCardVisual {
+fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+fn speaking_card_visual_smoothed(
+    smoothed: SmoothedSpeaking,
+    base_bg: Hsla,
+    cx: &App,
+) -> SpeakingCardVisual {
     let dark = cx.theme().is_dark();
-    match speaking {
-        SpeakingRing::None => SpeakingCardVisual {
+    let active = smoothed.active_mix;
+    let muted = smoothed.muted_mix;
+    let sum = active + muted;
+    if sum <= 0.001 {
+        return SpeakingCardVisual {
             border: cx.theme().border,
             background: base_bg,
             shadows: Vec::new(),
             backlight_bottom: None,
+        };
+    }
+
+    let total = sum.clamp(0.0, 1.0);
+    let muted_share = (muted / sum).clamp(0.0, 1.0);
+    let e = smoothed.energy;
+    let luminous = speaking_ring_color(e, cx);
+    let danger = cx.theme().danger;
+    let accent = lerp_oklab(luminous, danger, muted_share);
+
+    let border_strength = lerp_f32(0.38 + 0.62 * e, 1.0, muted_share);
+    let border = lerp_oklab(cx.theme().border, accent, total * border_strength);
+
+    let active_surface_tint = if dark {
+        oklch(0.64, 0.14, 148.0)
+    } else {
+        oklch(0.76, 0.12, 148.0)
+    };
+    let surface_tint = lerp_oklab(active_surface_tint, danger, muted_share);
+    let surface_mix = lerp_f32(
+        if dark {
+            0.015 + 0.04 * e
+        } else {
+            0.015 + 0.035 * e
         },
-        SpeakingRing::Muted => {
-            let danger = cx.theme().danger;
-            SpeakingCardVisual {
-                border: danger,
-                background: lerp_oklab(base_bg, danger, if dark { 0.03 } else { 0.025 }),
-                shadows: vec![BoxShadow {
-                    color: danger.opacity(if dark { 0.12 } else { 0.08 }),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(6.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }],
-                backlight_bottom: Some(danger.opacity(if dark { 0.04 } else { 0.03 })),
-            }
-        }
-        SpeakingRing::Active { .. } => {
-            let e = speaking.active_energy().unwrap_or(DEFAULT_SPEAKING_ENERGY);
-            let luminous = speaking_ring_color(e, cx);
-            let border = lerp_oklab(cx.theme().border, luminous, 0.38 + 0.62 * e);
-            let surface_tint = if dark {
-                oklch(0.64, 0.14, 148.0)
-            } else {
-                oklch(0.76, 0.12, 148.0)
-            };
-            let background = lerp_oklab(
-                base_bg,
-                surface_tint,
-                if dark {
-                    0.015 + 0.04 * e
-                } else {
-                    0.015 + 0.035 * e
-                },
-            );
-            let shadows = vec![
-                // Delicate inner rim highlight that illuminates the inside edge of the card.
-                BoxShadow {
-                    color: luminous.opacity(if dark {
+        if dark { 0.03 } else { 0.025 },
+        muted_share,
+    );
+    let background = lerp_oklab(base_bg, surface_tint, total * surface_mix);
+
+    let mut shadows = Vec::with_capacity(2);
+    if active > 0.001 {
+        // Delicate inner rim highlight that illuminates the inside edge of the card.
+        shadows.push(BoxShadow {
+            color: luminous.opacity(
+                active
+                    * if dark {
                         0.04 + 0.08 * e
                     } else {
                         0.03 + 0.06 * e
-                    }),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(6.0 + 6.0 * e),
-                    spread_radius: px(0.),
-                    inset: true,
-                },
-                BoxShadow {
-                    color: luminous.opacity(if dark {
-                        0.08 + 0.18 * e
-                    } else {
-                        0.05 + 0.12 * e
-                    }),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(5.0 + 10.0 * e),
-                    spread_radius: px(0.),
-                    inset: false,
-                },
-            ];
-            let backlight_bottom = Some(luminous.opacity(if dark {
+                    },
+            ),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(6.0 + 6.0 * e),
+            spread_radius: px(0.),
+            inset: true,
+        });
+    }
+    let outer_alpha = total
+        * lerp_f32(
+            if dark {
+                0.08 + 0.18 * e
+            } else {
+                0.05 + 0.12 * e
+            },
+            if dark { 0.12 } else { 0.08 },
+            muted_share,
+        );
+    let outer_blur = lerp_f32(5.0 + 10.0 * e, 6.0, muted_share);
+    shadows.push(BoxShadow {
+        color: accent.opacity(outer_alpha),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(outer_blur),
+        spread_radius: px(0.),
+        inset: false,
+    });
+
+    let backlight_alpha = total
+        * lerp_f32(
+            if dark {
                 0.025 + 0.075 * e
             } else {
                 0.02 + 0.055 * e
-            }));
-            SpeakingCardVisual {
-                border,
-                background,
-                shadows,
-                backlight_bottom,
-            }
-        }
+            },
+            if dark { 0.04 } else { 0.03 },
+            muted_share,
+        );
+    SpeakingCardVisual {
+        border,
+        background,
+        shadows,
+        backlight_bottom: Some(accent.opacity(backlight_alpha)),
+    }
+}
+
+/// Interactive voice-stage card wrapper combining smooth hover tracking with 60/120fps
+/// audio-reactive speaking glow transitions.
+#[derive(IntoElement)]
+pub struct SpeakingCardSurface<F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static> {
+    id: ElementId,
+    speaking: SpeakingRing,
+    build: F,
+}
+
+impl<F> RenderOnce for SpeakingCardSurface<F>
+where
+    F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static,
+{
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let smoothed = sample_speaking_motion(&self.id, self.speaking, window, cx);
+        let id = self.id;
+        let build = self.build;
+        hover_surface(id, move |t, cx| {
+            let base_bg = lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t);
+            let visual = speaking_card_visual_smoothed(smoothed, base_bg, cx);
+            build(visual, cx)
+        })
+    }
+}
+
+/// Wraps a voice stage participant card with smooth hover and audio-reactive glow transitions.
+pub fn speaking_card_surface<F>(
+    id: impl Into<ElementId>,
+    speaking: SpeakingRing,
+    build: F,
+) -> SpeakingCardSurface<F>
+where
+    F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static,
+{
+    SpeakingCardSurface {
+        id: id.into(),
+        speaking,
+        build,
+    }
+}
+
+/// Avatar element with optional speaking ring or corner presence indicator.
+///
+/// Call [`Self::speaking_id`] to enable 60/120fps frame-interpolated speaking ring animations.
+#[derive(IntoElement)]
+pub struct AvatarWithStatus {
+    name: SharedString,
+    image: Option<ImageSource>,
+    size: Size,
+    status: Option<PresenceStatus>,
+    speaking: SpeakingRing,
+    speaking_id: Option<ElementId>,
+}
+
+impl AvatarWithStatus {
+    /// Assigns a stable element ID for smooth frame-rate interpolation of the speaking ring.
+    pub fn speaking_id(mut self, id: impl Into<ElementId>) -> Self {
+        self.speaking_id = Some(id.into());
+        self
+    }
+}
+
+impl RenderOnce for AvatarWithStatus {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let has_voice_ring = self.status.is_none();
+        let is_compact =
+            matches!(self.size, Size::XSmall) || matches!(self.size, Size::Size(d) if d <= px(22.));
+        let is_large_voice_avatar = !is_compact && !matches!(self.size, Size::Small);
+        let ring_pad = if is_compact { px(1.) } else { px(2.) };
+        let dark = cx.theme().is_dark();
+
+        let smoothed = match (has_voice_ring, self.speaking_id.as_ref()) {
+            (true, Some(id)) => sample_speaking_motion(id, self.speaking, window, cx),
+            _ => SmoothedSpeaking::from_ring(self.speaking),
+        };
+
+        let active = smoothed.active_mix;
+        let muted = smoothed.muted_mix;
+        let sum = active + muted;
+        let e = smoothed.energy;
+
+        let (ring_color, ring_shadows, active_energy) = if sum <= 0.001 {
+            (cx.theme().transparent, Vec::new(), None)
+        } else {
+            let total = sum.clamp(0.0, 1.0);
+            let muted_share = (muted / sum).clamp(0.0, 1.0);
+            let active_color = speaking_ring_color(e, cx);
+            let accent = lerp_oklab(active_color, cx.theme().danger, muted_share);
+            let ring_visible_color = lerp_oklab(cx.theme().transparent, accent, total);
+
+            let (active_alpha, active_blur, muted_blur) = if is_compact {
+                (
+                    if dark {
+                        0.12 + 0.24 * e
+                    } else {
+                        0.08 + 0.16 * e
+                    },
+                    2.0 + 3.0 * e,
+                    3.0,
+                )
+            } else {
+                (
+                    if dark {
+                        0.14 + 0.24 * e
+                    } else {
+                        0.10 + 0.16 * e
+                    },
+                    4.0 + 7.0 * e,
+                    5.0,
+                )
+            };
+            let muted_alpha = if dark { 0.16 } else { 0.10 };
+            let shadow_alpha = total * lerp_f32(active_alpha, muted_alpha, muted_share);
+            let shadow_blur = lerp_f32(active_blur, muted_blur, muted_share);
+            let shadows = vec![BoxShadow {
+                color: accent.opacity(shadow_alpha),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(shadow_blur),
+                spread_radius: px(0.),
+                inset: false,
+            }];
+            let ripple = (active > 0.001).then_some((e, active, active_color));
+            (ring_visible_color, shadows, ripple)
+        };
+
+        div()
+            .relative()
+            .flex_shrink_0()
+            .when(has_voice_ring, |this| {
+                this.p(ring_pad)
+                    .rounded_full()
+                    .border_2()
+                    .border_color(ring_color)
+                    .when(!ring_shadows.is_empty(), |ring| ring.shadow(ring_shadows))
+                    // Concentric acoustic aura ripples around large voice-stage avatars (zero layout shift).
+                    .when_some(
+                        is_large_voice_avatar.then_some(active_energy).flatten(),
+                        |ring, (e, mix, color)| {
+                            let primary_offset = px(-(2.5 + 4.0 * e));
+                            let primary_alpha = mix
+                                * if dark {
+                                    0.10 + 0.24 * e
+                                } else {
+                                    0.08 + 0.18 * e
+                                };
+                            let harmonic = ((e - 0.45) / 0.55).clamp(0.0, 1.0);
+                            let harmonic_offset = px(-(5.5 + 5.5 * harmonic));
+                            ring.child(
+                                div()
+                                    .absolute()
+                                    .inset(primary_offset)
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(color.opacity(primary_alpha)),
+                            )
+                            .when(harmonic > 0.01, |ring| {
+                                ring.child(
+                                    div()
+                                        .absolute()
+                                        .inset(harmonic_offset)
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(color.opacity(
+                                            mix * (if dark { 0.14 } else { 0.10 }) * harmonic,
+                                        )),
+                                )
+                            })
+                        },
+                    )
+            })
+            .child(user_avatar(&self.name, self.image, self.size, cx))
+            .when_some(self.status, |this, st| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(-1.))
+                        .right(px(-1.))
+                        .size(px(10.))
+                        .rounded_full()
+                        .bg(presence_color(st, cx))
+                        .border_2()
+                        .border_color(cx.theme().sidebar),
+                )
+            })
     }
 }
 
@@ -315,118 +628,16 @@ pub fn avatar_with_status(
     size: Size,
     status: Option<PresenceStatus>,
     speaking: SpeakingRing,
-    cx: &App,
-) -> impl IntoElement {
-    let has_voice_ring = status.is_none();
-    let is_compact = matches!(size, Size::XSmall) || matches!(size, Size::Size(d) if d <= px(22.));
-    let is_large_voice_avatar = !is_compact && !matches!(size, Size::Small);
-    let ring_pad = if is_compact { px(1.) } else { px(2.) };
-    let dark = cx.theme().is_dark();
-
-    let (ring_color, ring_shadows, active_energy) = match speaking {
-        SpeakingRing::Active { .. } => {
-            let e = speaking.active_energy().unwrap_or(DEFAULT_SPEAKING_ENERGY);
-            let color = speaking_ring_color(e, cx);
-            let shadows = if is_compact {
-                vec![BoxShadow {
-                    color: color.opacity(if dark {
-                        0.12 + 0.24 * e
-                    } else {
-                        0.08 + 0.16 * e
-                    }),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(2.0 + 3.0 * e),
-                    spread_radius: px(0.),
-                    inset: false,
-                }]
-            } else {
-                vec![BoxShadow {
-                    color: color.opacity(if dark {
-                        0.14 + 0.24 * e
-                    } else {
-                        0.10 + 0.16 * e
-                    }),
-                    offset: point(px(0.), px(0.)),
-                    blur_radius: px(4.0 + 7.0 * e),
-                    spread_radius: px(0.),
-                    inset: false,
-                }]
-            };
-            (color, shadows, Some(e))
-        }
-        SpeakingRing::Muted => {
-            let danger = cx.theme().danger;
-            let shadows = vec![BoxShadow {
-                color: danger.opacity(if dark { 0.16 } else { 0.10 }),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(if is_compact { 3.0 } else { 5.0 }),
-                spread_radius: px(0.),
-                inset: false,
-            }];
-            (danger, shadows, None)
-        }
-        SpeakingRing::None => (cx.theme().transparent, Vec::new(), None),
-    };
-
-    div()
-        .relative()
-        .flex_shrink_0()
-        .when(has_voice_ring, |this| {
-            this.p(ring_pad)
-                .rounded_full()
-                .border_2()
-                .border_color(ring_color)
-                .when(!ring_shadows.is_empty(), |ring| ring.shadow(ring_shadows))
-                // Concentric acoustic aura ripples around large voice-stage avatars (zero layout shift).
-                .when_some(
-                    is_large_voice_avatar.then_some(active_energy).flatten(),
-                    |ring, e| {
-                        let primary_offset = px(-(2.5 + 4.0 * e));
-                        let primary_alpha = if dark {
-                            0.10 + 0.24 * e
-                        } else {
-                            0.08 + 0.18 * e
-                        };
-                        let harmonic = ((e - 0.45) / 0.55).clamp(0.0, 1.0);
-                        let harmonic_offset = px(-(5.5 + 5.5 * harmonic));
-                        ring.child(
-                            div()
-                                .absolute()
-                                .inset(primary_offset)
-                                .rounded_full()
-                                .border_1()
-                                .border_color(ring_color.opacity(primary_alpha)),
-                        )
-                        .when(harmonic > 0.01, |ring| {
-                            ring.child(
-                                div()
-                                    .absolute()
-                                    .inset(harmonic_offset)
-                                    .rounded_full()
-                                    .border_1()
-                                    .border_color(
-                                        ring_color
-                                            .opacity((if dark { 0.14 } else { 0.10 }) * harmonic),
-                                    ),
-                            )
-                        })
-                    },
-                )
-        })
-        .child(user_avatar(name, image, size, cx))
-        .when_some(status, |this, st| {
-            this.child(
-                div()
-                    .absolute()
-                    .bottom(px(-1.))
-                    .right(px(-1.))
-                    .size(px(10.))
-                    .rounded_full()
-                    .bg(presence_color(st, cx))
-                    .border_2()
-                    .border_color(cx.theme().sidebar),
-            )
-        })
+    _cx: &App,
+) -> AvatarWithStatus {
+    AvatarWithStatus {
+        name: name.to_string().into(),
+        image,
+        size,
+        status,
+        speaking,
+        speaking_id: None,
+    }
 }
 
 /// Returns up to 2 uppercase monogram letters for a server display name.
@@ -440,5 +651,66 @@ pub fn server_monogram(name: &str) -> String {
         chars.into_iter().collect::<String>().to_uppercase()
     } else {
         name.chars().take(2).collect::<String>().to_uppercase()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaking_ring_active_energy_clamps_and_handles_fallbacks() {
+        assert_eq!(SpeakingRing::None.active_energy(), None);
+        assert_eq!(SpeakingRing::Muted.active_energy(), None);
+        assert_eq!(
+            SpeakingRing::Active { level: None }.active_energy(),
+            Some(DEFAULT_SPEAKING_ENERGY)
+        );
+        assert_eq!(
+            SpeakingRing::Active {
+                level: Some(f32::NAN)
+            }
+            .active_energy(),
+            Some(DEFAULT_SPEAKING_ENERGY)
+        );
+        assert_eq!(
+            SpeakingRing::Active {
+                level: Some(f32::INFINITY)
+            }
+            .active_energy(),
+            Some(DEFAULT_SPEAKING_ENERGY)
+        );
+        assert_eq!(
+            SpeakingRing::Active { level: Some(-0.4) }.active_energy(),
+            Some(0.0)
+        );
+        assert_eq!(
+            SpeakingRing::Active { level: Some(1.6) }.active_energy(),
+            Some(1.0)
+        );
+        assert_eq!(
+            SpeakingRing::Active { level: Some(0.42) }.active_energy(),
+            Some(0.42)
+        );
+    }
+
+    #[test]
+    fn smoothed_speaking_and_lerp_f32_respect_endpoints() {
+        let none = SmoothedSpeaking::from_ring(SpeakingRing::None);
+        assert_eq!(none.active_mix, 0.0);
+        assert_eq!(none.muted_mix, 0.0);
+
+        let active = SmoothedSpeaking::from_ring(SpeakingRing::Active { level: Some(0.8) });
+        assert_eq!(active.active_mix, 1.0);
+        assert_eq!(active.muted_mix, 0.0);
+        assert_eq!(active.energy, 0.8);
+
+        let muted = SmoothedSpeaking::from_ring(SpeakingRing::Muted);
+        assert_eq!(muted.active_mix, 0.0);
+        assert_eq!(muted.muted_mix, 1.0);
+
+        assert_eq!(lerp_f32(2.0, 10.0, -0.5), 2.0);
+        assert_eq!(lerp_f32(2.0, 10.0, 0.5), 6.0);
+        assert_eq!(lerp_f32(2.0, 10.0, 1.5), 10.0);
     }
 }

@@ -570,14 +570,17 @@ fn render_channel_block(
                                         );
                                     });
                                 })
-                                .child(avatar_with_status(
-                                    &nick,
-                                    avatar_image,
-                                    Size::XSmall,
-                                    None,
-                                    speaking_ring,
-                                    cx,
-                                ))
+                                .child(
+                                    avatar_with_status(
+                                        &nick,
+                                        avatar_image,
+                                        Size::XSmall,
+                                        None,
+                                        speaking_ring,
+                                        cx,
+                                    )
+                                    .speaking_id(("tree-member-avatar", uid.raw() as u64)),
+                                )
                                 .child(
                                     div()
                                         .flex_1()

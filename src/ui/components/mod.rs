@@ -16,8 +16,8 @@ pub mod labels;
 pub mod skeletons;
 
 pub use avatar::{
-    SpeakingCardVisual, SpeakingRing, avatar_with_status, server_monogram, speaking_card_visual,
-    user_avatar,
+    AvatarWithStatus, SpeakingCardSurface, SpeakingCardVisual, SpeakingRing, avatar_with_status,
+    server_monogram, speaking_card_surface, user_avatar,
 };
 pub use avatar_cropper::{
     AVATAR_CROP_MAX_ZOOM, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_OUTPUT_SIZE, AVATAR_CROP_VIEWPORT_SIZE,
