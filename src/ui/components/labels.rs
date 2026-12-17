@@ -4,7 +4,7 @@
 use crate::platform::TraySupport;
 use client_core::model::{
     AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
-    DesktopQuickSource, LocalNoiseSuppressionLevel, Permission,
+    DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalNoiseSuppressionLevel, Permission,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -16,6 +16,34 @@ pub fn close_hide_action_label(tray_support: TraySupport) -> SharedString {
     match tray_support {
         TraySupport::NativeTray => t!("app.close_dialog.hide_to_tray").into(),
         TraySupport::MinimizeFallback => t!("app.close_dialog.minimize_to_taskbar").into(),
+    }
+}
+
+/// Returns the localized full display label for an AI noise suppression mode.
+pub fn ai_noise_suppression_label(mode: LocalAiNoiseSuppressionMode) -> SharedString {
+    match mode {
+        LocalAiNoiseSuppressionMode::Off => t!("app.personal_settings.ai_ns_mode_off").into(),
+        LocalAiNoiseSuppressionMode::Auto => t!("app.personal_settings.ai_ns_mode_auto").into(),
+        LocalAiNoiseSuppressionMode::Fast => t!("app.personal_settings.ai_ns_mode_fast").into(),
+        LocalAiNoiseSuppressionMode::Quality => {
+            t!("app.personal_settings.ai_ns_mode_quality").into()
+        }
+    }
+}
+
+/// Returns the compact localized label for an AI noise suppression mode inside narrow flyouts.
+pub fn ai_noise_suppression_short_label(mode: LocalAiNoiseSuppressionMode) -> SharedString {
+    match mode {
+        LocalAiNoiseSuppressionMode::Off => t!("app.personal_settings.ai_ns_mode_off_short").into(),
+        LocalAiNoiseSuppressionMode::Auto => {
+            t!("app.personal_settings.ai_ns_mode_auto_short").into()
+        }
+        LocalAiNoiseSuppressionMode::Fast => {
+            t!("app.personal_settings.ai_ns_mode_fast_short").into()
+        }
+        LocalAiNoiseSuppressionMode::Quality => {
+            t!("app.personal_settings.ai_ns_mode_quality_short").into()
+        }
     }
 }
 

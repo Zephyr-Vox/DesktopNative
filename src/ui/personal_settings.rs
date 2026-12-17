@@ -3,22 +3,23 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, audio_device_label, close_hide_action_label, desktop_quick_source_label,
-    desktop_source_icon, hotkey_setting_field, hover_labeled_button, noise_suppression_label,
-    setting_dropdown_button, status_dot,
+    HoverButtonKind, ai_noise_suppression_label, audio_device_label, close_hide_action_label,
+    desktop_quick_source_label, desktop_source_icon, hotkey_setting_field, hover_labeled_button,
+    noise_suppression_label, setting_dropdown_button, status_dot,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
 };
 use client_core::model::{
-    CloseWindowBehavior, DesktopQuickSource, LocalAudioSettings, LocalInputMode,
-    LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS,
-    desktop_executable_matches, normalize_vad_threshold_dbfs, resolve_quick_source_window,
+    CloseWindowBehavior, DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings,
+    LocalInputMode, LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT, VAD_METER_MAX_DBFS,
+    VAD_METER_MIN_DBFS, desktop_executable_matches, normalize_vad_threshold_dbfs,
+    resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, ThemeMode,
+    ActiveTheme as _, Icon, Sizable as _, Size, ThemeMode,
     checkbox::Checkbox,
     group_box::GroupBoxVariant,
     h_flex,
@@ -215,6 +216,15 @@ impl AppSettingsView {
                 (
                     SharedString::from(level.as_str()),
                     noise_suppression_label(level),
+                )
+            })
+            .collect();
+        let ai_ns_options: Vec<(SharedString, SharedString)> = LocalAiNoiseSuppressionMode::ALL
+            .into_iter()
+            .map(|mode| {
+                (
+                    SharedString::from(mode.as_str()),
+                    ai_noise_suppression_label(mode),
                 )
             })
             .collect();
@@ -937,24 +947,73 @@ impl AppSettingsView {
                     .item({
                         let title: SharedString = t!("app.personal_settings.ai_ns_label").into();
                         let desc: SharedString = t!("app.personal_settings.ai_ns_desc").into();
+                        let default_mode = defaults.ai_noise_suppression;
                         SettingItem::render({
+                            let store = store.clone();
                             let title = title.clone();
                             let desc = desc.clone();
-                            move |_, _, cx| {
+                            let ai_ns_options = ai_ns_options.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .local_audio()
+                                    .ai_noise_suppression
+                                    .as_str()
+                                    .into();
+                                let store = store.clone();
                                 setting_item_row(
                                     title.clone(),
                                     Some(desc.clone()),
                                     false,
-                                    Switch::new("audio-ai-ns-sw").checked(false).disabled(true),
+                                    setting_dropdown_button(
+                                        "audio-ai-ns-btn",
+                                        title.clone(),
+                                        ai_ns_options.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            let mode = LocalAiNoiseSuppressionMode::from_str_key(
+                                                val.as_ref(),
+                                            );
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_local_audio(
+                                                    |a| a.set_ai_noise_suppression(mode),
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    ),
                                     cx,
                                 )
                             }
                         })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).local_audio().ai_noise_suppression
+                                        != default_mode
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(
+                                            |a| a.set_ai_noise_suppression(default_mode),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
                         .id("audio-ai-ns")
                         .keywords([
                             title.to_string(),
                             desc.to_string(),
                             "AI".to_string(),
+                            "RNNoise".to_string(),
+                            "DeepFilterNet".to_string(),
                         ])
                     })
                     .item(
@@ -998,7 +1057,7 @@ impl AppSettingsView {
                                             LocalNoiseSuppressionLevel::from_str_key(val.as_ref());
                                         with_store(&store, cx, |s, cx| {
                                             s.update_local_audio(
-                                                |a| a.noise_suppression = level,
+                                                |a| a.set_noise_suppression(level),
                                                 cx,
                                             );
                                         });

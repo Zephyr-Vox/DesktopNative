@@ -97,6 +97,13 @@ pub trait AudioEngine: Send + Sync + 'static {
         let _ = overloaded;
     }
 
+    /// Updates whether a local game is currently detected as running, used by
+    /// `LocalAiNoiseSuppressionMode::Auto` to switch between lightweight RNNoise and
+    /// higher-quality DeepFilterNet3.
+    fn set_game_active(&self, active: bool) {
+        let _ = active;
+    }
+
     /// Plays a discrete UI sound cue through the unified audio output stream.
     fn play_cue(&self, cue: SoundCue) {
         let _ = cue;
@@ -188,6 +195,14 @@ impl AudioEngine for StubAudioEngine {
             target: "client_runtime::audio",
             overloaded,
             "server overload state updated (stub engine)"
+        );
+    }
+
+    fn set_game_active(&self, active: bool) {
+        tracing::trace!(
+            target: "client_runtime::audio",
+            active,
+            "detected game activity state updated (stub engine)"
         );
     }
 

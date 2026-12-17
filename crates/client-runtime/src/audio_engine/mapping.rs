@@ -2,13 +2,14 @@
 
 use audiokit::{PacketDuration, SourceId, SourceKey, StreamId, StreamKind};
 use audiokit_engine::{
-    DesktopCaptureTarget, EngineAudioSettings, InputMode, VoiceDspSettings, config::MAX_LOCAL_GAIN,
+    AiNoiseSuppressionMode, DesktopCaptureTarget, EngineAudioSettings, InputMode, VoiceDspSettings,
+    config::MAX_LOCAL_GAIN,
 };
 use audiokit_processing_sonora::NoiseSuppressionMode;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel, SYSTEM_DEFAULT_DEVICE_ID,
-    SYSTEM_LOOPBACK_SOURCE_ID, SnowflakeId, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS,
-    normalize_vad_threshold_dbfs,
+    LocalAiNoiseSuppressionMode, LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel,
+    SYSTEM_DEFAULT_DEVICE_ID, SYSTEM_LOOPBACK_SOURCE_ID, SnowflakeId, VAD_METER_MAX_DBFS,
+    VAD_METER_MIN_DBFS, normalize_vad_threshold_dbfs,
 };
 use zephyrvox_sdk::StreamTypeId;
 
@@ -78,11 +79,32 @@ pub fn effective_opus_ptime(
     }
 }
 
+/// Resolves the active AudioKit neural denoiser backend from the client-local mode and detected
+/// game state (`Auto` selects lightweight `Rnnoise` while gaming and `DeepFilterNet` otherwise).
+pub const fn effective_ai_noise_suppression(
+    mode: LocalAiNoiseSuppressionMode,
+    game_active: bool,
+) -> AiNoiseSuppressionMode {
+    match mode {
+        LocalAiNoiseSuppressionMode::Off => AiNoiseSuppressionMode::Off,
+        LocalAiNoiseSuppressionMode::Auto => {
+            if game_active {
+                AiNoiseSuppressionMode::Rnnoise
+            } else {
+                AiNoiseSuppressionMode::DeepFilterNet
+            }
+        }
+        LocalAiNoiseSuppressionMode::Fast => AiNoiseSuppressionMode::Rnnoise,
+        LocalAiNoiseSuppressionMode::Quality => AiNoiseSuppressionMode::DeepFilterNet,
+    }
+}
+
 /// Translates [`LocalAudioSettings`] and live runtime modifiers into [`EngineAudioSettings`].
 pub fn map_settings(
     local: &LocalAudioSettings,
     ptt_active: bool,
     overloaded: bool,
+    game_active: bool,
     max_payload_bytes: usize,
 ) -> EngineAudioSettings {
     let input_mode = match local.input_mode {
@@ -90,12 +112,20 @@ pub fn map_settings(
         LocalInputMode::Vad => vad_threshold_to_input_mode(local.vad_threshold),
     };
 
-    let noise_suppression = match local.noise_suppression {
-        LocalNoiseSuppressionLevel::Off => NoiseSuppressionMode::Off,
-        LocalNoiseSuppressionLevel::Low => NoiseSuppressionMode::Low,
-        LocalNoiseSuppressionLevel::Moderate => NoiseSuppressionMode::Moderate,
-        LocalNoiseSuppressionLevel::High => NoiseSuppressionMode::High,
-        LocalNoiseSuppressionLevel::VeryHigh => NoiseSuppressionMode::VeryHigh,
+    let ai_noise_suppression =
+        effective_ai_noise_suppression(local.ai_noise_suppression, game_active);
+    // Fallback guard: when neural denoising is active, always disable classical Sonora NS so
+    // hand-edited settings can never trigger double-suppression artifacts.
+    let noise_suppression = if ai_noise_suppression != AiNoiseSuppressionMode::Off {
+        NoiseSuppressionMode::Off
+    } else {
+        match local.noise_suppression {
+            LocalNoiseSuppressionLevel::Off => NoiseSuppressionMode::Off,
+            LocalNoiseSuppressionLevel::Low => NoiseSuppressionMode::Low,
+            LocalNoiseSuppressionLevel::Moderate => NoiseSuppressionMode::Moderate,
+            LocalNoiseSuppressionLevel::High => NoiseSuppressionMode::High,
+            LocalNoiseSuppressionLevel::VeryHigh => NoiseSuppressionMode::VeryHigh,
+        }
     };
 
     EngineAudioSettings {
@@ -115,6 +145,7 @@ pub fn map_settings(
         dsp: VoiceDspSettings {
             aec_enabled: local.aec_enabled,
             noise_suppression,
+            ai_noise_suppression,
             high_pass_filter: true,
             agc_enabled: local.agc_enabled,
             adaptive_gain: local.agc_enabled,
@@ -248,7 +279,7 @@ mod tests {
             vad_threshold: -36.0,
             opus_ptime_ms: 20,
             auto_overload_downgrade: true,
-            ai_noise_suppression: false,
+            ai_noise_suppression: LocalAiNoiseSuppressionMode::Off,
             aec_enabled: true,
             noise_suppression: LocalNoiseSuppressionLevel::Moderate,
             agc_enabled: false,
@@ -256,7 +287,7 @@ mod tests {
             ..LocalAudioSettings::default()
         };
 
-        let mapped = map_settings(&local, false, false, 1180);
+        let mapped = map_settings(&local, false, false, false, 1180);
         assert_eq!(mapped.input_device_id.as_deref(), Some("wasapi:{mic-1}"));
         assert_eq!(mapped.output_device_id, None);
         assert!((mapped.input_gain - 1.25).abs() < 1e-5);
@@ -268,19 +299,20 @@ mod tests {
         assert_eq!(mapped.max_payload_bytes, 1180);
         assert!(mapped.dsp.aec_enabled);
         assert_eq!(mapped.dsp.noise_suppression, NoiseSuppressionMode::Moderate);
+        assert_eq!(mapped.dsp.ai_noise_suppression, AiNoiseSuppressionMode::Off);
         assert!(!mapped.dsp.agc_enabled);
         assert!(!mapped.dsp.adaptive_gain);
         assert!(mapped.validate().is_ok());
 
         // Enabling AGC turns on full WebRTC AGC2 (both gain controller and adaptive digital gain).
         local.agc_enabled = true;
-        let with_agc = map_settings(&local, false, false, 1180);
+        let with_agc = map_settings(&local, false, false, false, 1180);
         assert!(with_agc.dsp.agc_enabled);
         assert!(with_agc.dsp.adaptive_gain);
         assert!(with_agc.validate().is_ok());
         local.agc_enabled = false;
 
-        // Every background noise suppression level maps 1:1 to Sonora's NS modes.
+        // Every background noise suppression level maps 1:1 to Sonora's NS modes when AI NS is off.
         for (level, expected_mode) in [
             (LocalNoiseSuppressionLevel::Off, NoiseSuppressionMode::Off),
             (LocalNoiseSuppressionLevel::Low, NoiseSuppressionMode::Low),
@@ -295,9 +327,44 @@ mod tests {
             ),
         ] {
             local.noise_suppression = level;
-            let ns_mapped = map_settings(&local, false, false, 1180);
+            let ns_mapped = map_settings(&local, false, false, false, 1180);
             assert_eq!(ns_mapped.dsp.noise_suppression, expected_mode);
         }
+
+        // AI noise suppression modes map cleanly and force Sonora NS Off even if both are set.
+        local.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
+        local.ai_noise_suppression = LocalAiNoiseSuppressionMode::Fast;
+        let fast = map_settings(&local, false, false, false, 1180);
+        assert_eq!(
+            fast.dsp.ai_noise_suppression,
+            AiNoiseSuppressionMode::Rnnoise
+        );
+        assert_eq!(fast.dsp.noise_suppression, NoiseSuppressionMode::Off);
+
+        local.ai_noise_suppression = LocalAiNoiseSuppressionMode::Quality;
+        let quality = map_settings(&local, false, false, true, 1180);
+        assert_eq!(
+            quality.dsp.ai_noise_suppression,
+            AiNoiseSuppressionMode::DeepFilterNet
+        );
+        assert_eq!(quality.dsp.noise_suppression, NoiseSuppressionMode::Off);
+
+        // Auto mode selects DeepFilterNet outside games and RNNoise while a game is active.
+        local.ai_noise_suppression = LocalAiNoiseSuppressionMode::Auto;
+        let auto_idle = map_settings(&local, false, false, false, 1180);
+        assert_eq!(
+            auto_idle.dsp.ai_noise_suppression,
+            AiNoiseSuppressionMode::DeepFilterNet
+        );
+        assert_eq!(auto_idle.dsp.noise_suppression, NoiseSuppressionMode::Off);
+        let auto_gaming = map_settings(&local, false, false, true, 1180);
+        assert_eq!(
+            auto_gaming.dsp.ai_noise_suppression,
+            AiNoiseSuppressionMode::Rnnoise
+        );
+        assert_eq!(auto_gaming.dsp.noise_suppression, NoiseSuppressionMode::Off);
+
+        local.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
         local.noise_suppression = LocalNoiseSuppressionLevel::Moderate;
 
         // Higher dBFS threshold requires louder speech and higher RNN confidence to trigger.
@@ -327,7 +394,7 @@ mod tests {
         // Overload steps ptime up one tier when enabled, and NS VeryHigh maps cleanly.
         local.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
         local.input_mode = LocalInputMode::PushToTalk;
-        let overloaded = map_settings(&local, true, true, 1200);
+        let overloaded = map_settings(&local, true, true, false, 1200);
         assert_eq!(overloaded.opus_ptime, PacketDuration::Ms40);
         assert_eq!(
             overloaded.input_mode,
@@ -340,7 +407,7 @@ mod tests {
         assert!(overloaded.validate().is_ok());
 
         local.auto_overload_downgrade = false;
-        let no_downgrade = map_settings(&local, false, true, 1200);
+        let no_downgrade = map_settings(&local, false, true, false, 1200);
         assert_eq!(no_downgrade.opus_ptime, PacketDuration::Ms20);
     }
 

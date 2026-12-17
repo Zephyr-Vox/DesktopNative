@@ -910,6 +910,86 @@ pub enum LocalInputMode {
     PushToTalk,
 }
 
+/// Neural/AI background noise suppression mode.
+///
+/// Mutually exclusive with [`LocalNoiseSuppressionLevel`]: enabling any neural mode automatically
+/// disables classical Sonora noise suppression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalAiNoiseSuppressionMode {
+    /// Neural noise suppression disabled (default).
+    #[default]
+    Off,
+    /// Automatic backend selection: uses lightweight RNNoise while playing a detected game and
+    /// switches to higher-quality DeepFilterNet3 otherwise.
+    Auto,
+    /// Lightweight, low-latency RNNoise (`nnnoiseless`) for minimal CPU usage.
+    Fast,
+    /// Full-band DeepFilterNet3 (`deep-filter-rt`) for maximum noise suppression quality.
+    Quality,
+}
+
+impl LocalAiNoiseSuppressionMode {
+    /// All selectable AI noise suppression modes ordered from off to highest quality.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Auto, Self::Fast, Self::Quality];
+
+    /// Returns `true` when any neural denoiser mode is active.
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Stable string key used by settings controls and serialization.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Auto => "auto",
+            Self::Fast => "fast",
+            Self::Quality => "quality",
+        }
+    }
+
+    /// Parses a string key back into a [`LocalAiNoiseSuppressionMode`], defaulting to [`Self::Off`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "auto" => Self::Auto,
+            "fast" | "rnnoise" | "performance" => Self::Fast,
+            "quality" | "deep_filter_net" | "deepfilter" => Self::Quality,
+            _ => Self::Off,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for LocalAiNoiseSuppressionMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ModeVisitor;
+
+        impl serde::de::Visitor<'_> for ModeVisitor {
+            type Value = LocalAiNoiseSuppressionMode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string ('off', 'auto', 'fast', 'quality') or legacy boolean")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    LocalAiNoiseSuppressionMode::Fast
+                } else {
+                    LocalAiNoiseSuppressionMode::Off
+                })
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LocalAiNoiseSuppressionMode::from_str_key(v))
+            }
+        }
+
+        deserializer.deserialize_any(ModeVisitor)
+    }
+}
+
 /// Classical background noise suppression strength (WebRTC APM / Sonora NS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1431,8 +1511,10 @@ pub struct LocalAudioSettings {
     pub opus_ptime_ms: u16,
     /// Whether to lower frame rate automatically on `CongestionLevel::Overloaded`.
     pub auto_overload_downgrade: bool,
-    /// Neural/AI background noise cancellation toggle (temporarily disabled until neural backend lands).
-    pub ai_noise_suppression: bool,
+    /// Neural/AI background noise suppression mode (`Off`, `Auto`, `Fast`, `Quality`).
+    ///
+    /// Mutually exclusive with [`Self::noise_suppression`].
+    pub ai_noise_suppression: LocalAiNoiseSuppressionMode,
     /// Acoustic echo cancellation toggle.
     pub aec_enabled: bool,
     /// Background noise suppression strength (`Off`, `Low`, `Moderate`, `High`, `VeryHigh`).
@@ -1456,6 +1538,33 @@ impl LocalAudioSettings {
     pub const fn is_deafened(&self) -> bool {
         self.mute_state.is_deafened()
     }
+
+    /// Updates AI noise suppression mode while enforcing mutual exclusion: enabling any AI mode
+    /// automatically resets classical [`Self::noise_suppression`] to [`LocalNoiseSuppressionLevel::Off`].
+    pub fn set_ai_noise_suppression(&mut self, mode: LocalAiNoiseSuppressionMode) {
+        self.ai_noise_suppression = mode;
+        if mode.is_enabled() {
+            self.noise_suppression = LocalNoiseSuppressionLevel::Off;
+        }
+    }
+
+    /// Updates classical background noise suppression level while enforcing mutual exclusion:
+    /// enabling any non-`Off` level automatically disables [`Self::ai_noise_suppression`].
+    pub fn set_noise_suppression(&mut self, level: LocalNoiseSuppressionLevel) {
+        self.noise_suppression = level;
+        if level != LocalNoiseSuppressionLevel::Off {
+            self.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
+        }
+    }
+
+    /// Enforces mutual exclusion after loading or manually editing `settings.json`: if both AI
+    /// and classical noise suppression are active simultaneously, AI noise suppression takes
+    /// precedence and classical noise suppression is forced to [`LocalNoiseSuppressionLevel::Off`].
+    pub fn enforce_noise_suppression_exclusivity(&mut self) {
+        if self.ai_noise_suppression.is_enabled() {
+            self.noise_suppression = LocalNoiseSuppressionLevel::Off;
+        }
+    }
 }
 
 impl Default for LocalAudioSettings {
@@ -1475,7 +1584,7 @@ impl Default for LocalAudioSettings {
             deafen_hotkey: "Ctrl+Shift+D".to_string(),
             opus_ptime_ms: 20,
             auto_overload_downgrade: true,
-            ai_noise_suppression: false,
+            ai_noise_suppression: LocalAiNoiseSuppressionMode::Off,
             aec_enabled: true,
             noise_suppression: LocalNoiseSuppressionLevel::Moderate,
             agc_enabled: true,
@@ -2027,5 +2136,60 @@ mod tests {
             LocalNoiseSuppressionLevel::from_str_key("unknown"),
             LocalNoiseSuppressionLevel::Moderate
         );
+    }
+
+    #[test]
+    fn ai_noise_suppression_mode_round_trips_legacy_bool_and_enforces_mutual_exclusion() {
+        for mode in LocalAiNoiseSuppressionMode::ALL {
+            assert_eq!(
+                LocalAiNoiseSuppressionMode::from_str_key(mode.as_str()),
+                mode
+            );
+            let json = serde_json::to_string(&mode).unwrap();
+            let decoded: LocalAiNoiseSuppressionMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, mode);
+        }
+        assert_eq!(
+            serde_json::from_str::<LocalAiNoiseSuppressionMode>("false").unwrap(),
+            LocalAiNoiseSuppressionMode::Off
+        );
+        assert_eq!(
+            serde_json::from_str::<LocalAiNoiseSuppressionMode>("true").unwrap(),
+            LocalAiNoiseSuppressionMode::Fast
+        );
+        assert_eq!(
+            serde_json::from_str::<LocalAiNoiseSuppressionMode>("\"unknown_mode\"").unwrap(),
+            LocalAiNoiseSuppressionMode::Off
+        );
+
+        let mut audio = LocalAudioSettings::default();
+        assert_eq!(audio.ai_noise_suppression, LocalAiNoiseSuppressionMode::Off);
+        assert_eq!(
+            audio.noise_suppression,
+            LocalNoiseSuppressionLevel::Moderate
+        );
+
+        // Enabling AI NS automatically disables classical NS.
+        audio.set_ai_noise_suppression(LocalAiNoiseSuppressionMode::Auto);
+        assert_eq!(
+            audio.ai_noise_suppression,
+            LocalAiNoiseSuppressionMode::Auto
+        );
+        assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
+
+        // Enabling classical NS automatically disables AI NS.
+        audio.set_noise_suppression(LocalNoiseSuppressionLevel::High);
+        assert_eq!(audio.ai_noise_suppression, LocalAiNoiseSuppressionMode::Off);
+        assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::High);
+
+        // Manual conflict guard: AI NS wins and clears classical NS.
+        audio.ai_noise_suppression = LocalAiNoiseSuppressionMode::Quality;
+        audio.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
+        audio.enforce_noise_suppression_exclusivity();
+        assert_eq!(
+            audio.ai_noise_suppression,
+            LocalAiNoiseSuppressionMode::Quality
+        );
+        assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
     }
 }

@@ -1030,7 +1030,7 @@ async fn client_settings_persist_across_runtime_restarts() {
     expected.audio.deafen_hotkey = "Ctrl+Alt+D".to_owned();
     expected.audio.opus_ptime_ms = 40;
     expected.audio.auto_overload_downgrade = false;
-    expected.audio.ai_noise_suppression = false;
+    expected.audio.ai_noise_suppression = client_core::model::LocalAiNoiseSuppressionMode::Off;
     expected.audio.aec_enabled = false;
     expected.audio.noise_suppression = client_core::model::LocalNoiseSuppressionLevel::High;
     expected.audio.agc_enabled = false;

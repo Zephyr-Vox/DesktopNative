@@ -110,8 +110,7 @@ impl ClientSettings {
     pub fn sanitize(&mut self) {
         self.audio.desktop_source = None;
         self.audio.local_desktop_audio_sharing = false;
-        // AI noise suppression is temporarily disabled until a real neural denoiser backend lands.
-        self.audio.ai_noise_suppression = false;
+        self.audio.enforce_noise_suppression_exclusivity();
         self.audio.input_volume = clamp_finite(
             self.audio.input_volume,
             0.0,
@@ -311,5 +310,45 @@ mod tests {
         assert!(!mix.is_all_muted());
         assert!(!mix.is_mic_muted());
         assert!(!mix.is_desktop_muted());
+    }
+
+    #[test]
+    fn sanitize_resolves_hand_edited_noise_suppression_conflict_in_favor_of_ai() {
+        use crate::model::{LocalAiNoiseSuppressionMode, LocalNoiseSuppressionLevel};
+
+        let raw = r#"{
+            "audio": {
+                "ai_noise_suppression": "quality",
+                "noise_suppression": "very_high"
+            }
+        }"#;
+        let mut decoded: ClientSettings = serde_json::from_str(raw).expect("parse settings");
+        decoded.sanitize();
+        assert_eq!(
+            decoded.audio.ai_noise_suppression,
+            LocalAiNoiseSuppressionMode::Quality
+        );
+        assert_eq!(
+            decoded.audio.noise_suppression,
+            LocalNoiseSuppressionLevel::Off
+        );
+
+        let legacy_false = r#"{
+            "audio": {
+                "ai_noise_suppression": false,
+                "noise_suppression": "high"
+            }
+        }"#;
+        let mut decoded_legacy: ClientSettings =
+            serde_json::from_str(legacy_false).expect("parse legacy bool settings");
+        decoded_legacy.sanitize();
+        assert_eq!(
+            decoded_legacy.audio.ai_noise_suppression,
+            LocalAiNoiseSuppressionMode::Off
+        );
+        assert_eq!(
+            decoded_legacy.audio.noise_suppression,
+            LocalNoiseSuppressionLevel::High
+        );
     }
 }

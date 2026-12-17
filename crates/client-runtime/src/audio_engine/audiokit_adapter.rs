@@ -14,7 +14,8 @@ use audiokit_engine::{
 };
 use bytes::Bytes;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, LocalUserAudio, SnowflakeId, SoundCue,
+    LocalAiNoiseSuppressionMode, LocalAudioSettings, LocalInputMode, LocalUserAudio, SnowflakeId,
+    SoundCue,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -242,6 +243,7 @@ struct AdapterState {
     local_settings: LocalAudioSettings,
     ptt_active: bool,
     overloaded: bool,
+    game_active: bool,
     max_payload_bytes: usize,
     session_attached: bool,
     session_gen: u64,
@@ -277,7 +279,13 @@ impl AudioKitEngine {
         let sink: Arc<dyn EngineEventSink> = Arc::new(AudioKitSink {
             shared: Arc::clone(&shared),
         });
-        let kit_settings = map_settings(&initial_settings, false, false, DEFAULT_MAX_PAYLOAD_BYTES);
+        let kit_settings = map_settings(
+            &initial_settings,
+            false,
+            false,
+            false,
+            DEFAULT_MAX_PAYLOAD_BYTES,
+        );
         let engine = KitEngine::start_standby_with_host(host, kit_settings, Some(sink))?;
         let cues = decode_embedded_cues();
 
@@ -290,6 +298,7 @@ impl AudioKitEngine {
                 local_settings: initial_settings,
                 ptt_active: false,
                 overloaded: false,
+                game_active: false,
                 max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
                 session_attached: false,
                 session_gen: 0,
@@ -331,6 +340,7 @@ impl AudioKitEngine {
             &st.local_settings,
             st.ptt_active,
             st.overloaded,
+            st.game_active,
             st.max_payload_bytes,
         );
         self.send_cmd(EngineCommand::UpdateSettings(mapped));
@@ -372,7 +382,8 @@ impl AudioEngine for AudioKitEngine {
         st.tokio = Some(tokio);
     }
 
-    fn apply_settings(&self, settings: LocalAudioSettings) {
+    fn apply_settings(&self, mut settings: LocalAudioSettings) {
+        settings.enforce_noise_suppression_exclusivity();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mode_changed = st.local_settings.input_mode != settings.input_mode;
         if mode_changed
@@ -616,6 +627,23 @@ impl AudioEngine for AudioKitEngine {
         }
         st.overloaded = overloaded;
         if st.local_settings.auto_overload_downgrade {
+            self.push_settings(&st);
+        }
+    }
+
+    fn set_game_active(&self, active: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.game_active == active {
+            return;
+        }
+        st.game_active = active;
+        if st.local_settings.ai_noise_suppression == LocalAiNoiseSuppressionMode::Auto {
+            tracing::info!(
+                target: "client_runtime::audio",
+                game_active = active,
+                backend = if active { "rnnoise" } else { "deep_filter_net" },
+                "auto AI noise suppression switching backend"
+            );
             self.push_settings(&st);
         }
     }

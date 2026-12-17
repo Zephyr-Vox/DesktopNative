@@ -253,6 +253,7 @@ impl AppStore {
             self.local_audio.deafen_hotkey.clone(),
         );
         f(&mut self.local_audio);
+        self.local_audio.enforce_noise_suppression_exclusivity();
         let ptt_binding_changed = self.local_audio.ptt_hotkey != prev_hotkeys.0;
         let input_mode_changed = self.local_audio.input_mode != prev_input_mode;
         if input_mode_changed || ptt_binding_changed || self.local_audio.is_mic_muted() {
