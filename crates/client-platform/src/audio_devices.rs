@@ -17,6 +17,10 @@ pub struct AudioDeviceInventory {
     pub inputs: Vec<AudioDeviceEntry>,
     /// Available speaker / playback endpoints (always starts with `"default"`).
     pub outputs: Vec<AudioDeviceEntry>,
+    /// Concrete OS endpoint identifier currently selected as the system default input, if any.
+    pub default_input_id: Option<String>,
+    /// Concrete OS endpoint identifier currently selected as the system default output, if any.
+    pub default_output_id: Option<String>,
 }
 
 impl AudioDeviceInventory {
@@ -25,6 +29,8 @@ impl AudioDeviceInventory {
         Self {
             inputs: vec![system_default_input()],
             outputs: vec![system_default_output()],
+            default_input_id: None,
+            default_output_id: None,
         }
     }
 }
@@ -157,6 +163,9 @@ pub(crate) fn build_audio_device_inventory(
     let mut input_items: Vec<(bool, String, AudioDeviceEntry)> = Vec::new();
     let mut output_items: Vec<(bool, String, AudioDeviceEntry)> = Vec::new();
 
+    let mut default_input_id = None;
+    let mut default_output_id = None;
+
     for endpoint in endpoints {
         let id = endpoint.id.trim();
         let name = endpoint.name.trim();
@@ -166,6 +175,9 @@ pub(crate) fn build_audio_device_inventory(
         let sort_name = name.to_lowercase();
 
         if endpoint.is_input && input_seen.insert(id.to_owned()) {
+            if endpoint.is_default_input {
+                default_input_id = Some(id.to_owned());
+            }
             input_items.push((
                 endpoint.is_default_input,
                 sort_name.clone(),
@@ -178,6 +190,9 @@ pub(crate) fn build_audio_device_inventory(
         }
 
         if endpoint.is_output && output_seen.insert(id.to_owned()) {
+            if endpoint.is_default_output {
+                default_output_id = Some(id.to_owned());
+            }
             output_items.push((
                 endpoint.is_default_output,
                 sort_name,
@@ -208,7 +223,12 @@ pub(crate) fn build_audio_device_inventory(
     outputs.push(system_default_output());
     outputs.extend(output_items.into_iter().map(|(_, _, entry)| entry));
 
-    AudioDeviceInventory { inputs, outputs }
+    AudioDeviceInventory {
+        inputs,
+        outputs,
+        default_input_id,
+        default_output_id,
+    }
 }
 
 fn system_default_input() -> AudioDeviceEntry {
@@ -304,5 +324,7 @@ mod tests {
         let output_ids: Vec<&str> = inv.outputs.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(output_ids, vec!["default", "pulse:duplex"]);
         assert_eq!(inv.outputs[0].kind, AudioDeviceKind::SystemDefaultOutput);
+        assert_eq!(inv.default_input_id.as_deref(), Some("wasapi:{d}"));
+        assert_eq!(inv.default_output_id.as_deref(), Some("pulse:duplex"));
     }
 }

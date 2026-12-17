@@ -9,8 +9,8 @@ use crate::audio_engine::mapping::{
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
 use audiokit_engine::{
-    AudioEngine as KitEngine, AudioHost, EngineCommand, EngineError, EngineEvent, EngineEventSink,
-    EngineTelemetry, InboundPacket, NativeAudioHost, OutboundPacket,
+    AudioEngine as KitEngine, AudioHost, EngineCommand, EngineDeviceDirection, EngineError,
+    EngineEvent, EngineEventSink, EngineTelemetry, InboundPacket, NativeAudioHost, OutboundPacket,
 };
 use bytes::Bytes;
 use client_core::model::{
@@ -687,6 +687,33 @@ impl AudioEngine for AudioKitEngine {
                 "auto AI noise suppression switching backend"
             );
             self.push_settings(&st);
+        }
+    }
+
+    fn on_os_default_device_changed(&self, input_changed: bool, output_changed: bool) {
+        let (reopen_input, reopen_output) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                input_changed && map_device_id(&st.local_settings.input_device).is_none(),
+                output_changed && map_device_id(&st.local_settings.output_device).is_none(),
+            )
+        };
+        if reopen_input {
+            tracing::info!(
+                target: "client_runtime::audio",
+                "OS default input device changed while following system default; reopening capture"
+            );
+            self.send_cmd(EngineCommand::ReopenDevice(EngineDeviceDirection::Input));
+        }
+        if reopen_output {
+            tracing::info!(
+                target: "client_runtime::audio",
+                "OS default output device changed while following system default; reopening playback"
+            );
+            self.send_cmd(EngineCommand::ReopenDevice(EngineDeviceDirection::Output));
+            self.send_cmd(EngineCommand::ReopenDevice(
+                EngineDeviceDirection::DesktopLoopback,
+            ));
         }
     }
 

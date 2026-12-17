@@ -658,7 +658,7 @@ dependencies = [
 [[package]]
 name = "audiokit"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audioadapter-buffers",
  "rubato",
@@ -669,7 +669,7 @@ dependencies = [
 [[package]]
 name = "audiokit-codec-opus"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "opus",
@@ -680,7 +680,7 @@ dependencies = [
 [[package]]
 name = "audiokit-engine"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "audiokit-codec-opus",
@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "audiokit-platform"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "cpal",
@@ -708,7 +708,7 @@ dependencies = [
 [[package]]
 name = "audiokit-processing-deepfilter"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "deep-filter-rt",
@@ -718,7 +718,7 @@ dependencies = [
 [[package]]
 name = "audiokit-processing-rnnoise"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "nnnoiseless",
@@ -727,7 +727,7 @@ dependencies = [
 [[package]]
 name = "audiokit-processing-sonora"
 version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#52c24cc7995c7d30a3e9a328ea15146406c996d7"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#947a3812c096707237400805182048d69e73b9ea"
 dependencies = [
  "audiokit",
  "serde",

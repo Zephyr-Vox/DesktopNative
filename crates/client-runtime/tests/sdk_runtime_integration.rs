@@ -1322,12 +1322,17 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
     let initial = AudioDeviceInventory {
         inputs: vec![default_in.clone(), usb_mic.clone()],
         outputs: vec![default_out.clone()],
+        default_input_id: Some(usb_mic.id.clone()),
+        default_output_id: None,
     };
     let fake_devices = Arc::new(FakeAudioDeviceEnumerator::new(initial.clone()));
+    let spy_audio = Arc::new(SpyAudioEngine::default());
     let mut platform = PlatformBundle::for_testing(&dir);
     platform.audio_devices = Arc::clone(&fake_devices) as _;
 
-    let cfg = SdkRuntimeConfig::new(platform).with_worker_threads(1);
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::clone(&spy_audio) as _)
+        .with_worker_threads(1);
     let (runtime, mut channels) = SdkRuntime::spawn_with_config(cfg);
 
     assert_eq!(runtime.initial_input_devices(), initial.inputs);
@@ -1336,10 +1341,13 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
     // Emit duplicate inventory -> neither InputDevicesChanged nor OutputDevicesChanged fires.
     fake_devices.emit(initial.clone());
 
-    // Add output headphones while keeping inputs unchanged -> only OutputDevicesChanged fires.
+    // Add output headphones (becoming new OS default output) while keeping inputs unchanged ->
+    // only OutputDevicesChanged fires and AudioEngine is notified of the default output switch.
     let updated = AudioDeviceInventory {
         inputs: vec![default_in.clone(), usb_mic.clone()],
         outputs: vec![default_out.clone(), headphones.clone()],
+        default_input_id: Some(usb_mic.id.clone()),
+        default_output_id: Some(headphones.id.clone()),
     };
     fake_devices.emit(updated.clone());
 
@@ -1352,11 +1360,13 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
         other => panic!("expected OutputDevicesChanged, got {other:?}"),
     }
 
-    // Remove USB mic while keeping outputs unchanged -> only InputDevicesChanged fires and
-    // initial_input_devices() reflects the updated snapshot.
+    // Remove USB mic (clearing OS default input) while keeping outputs unchanged ->
+    // only InputDevicesChanged fires and AudioEngine is notified of the default input change.
     let unplugged = AudioDeviceInventory {
         inputs: vec![default_in.clone()],
         outputs: vec![default_out.clone(), headphones.clone()],
+        default_input_id: None,
+        default_output_id: Some(headphones.id.clone()),
     };
     fake_devices.emit(unplugged.clone());
 
@@ -1370,6 +1380,15 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
     }
     assert_eq!(runtime.initial_input_devices(), unplugged.inputs);
     assert_eq!(runtime.initial_output_devices(), unplugged.outputs);
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    while spy_audio.default_device_changes().len() < 2 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        spy_audio.default_device_changes(),
+        vec![(false, true), (true, false)]
+    );
 
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1385,6 +1404,7 @@ async fn audio_device_inventory_initial_and_hotplug_diff_events() {
 struct SpyAudioEngine {
     attached: Mutex<Option<sdk::VoiceSessionId>>,
     history: Mutex<Vec<Option<sdk::VoiceSessionId>>>,
+    default_changes: Mutex<Vec<(bool, bool)>>,
 }
 
 impl SpyAudioEngine {
@@ -1395,11 +1415,24 @@ impl SpyAudioEngine {
     fn history(&self) -> Vec<Option<sdk::VoiceSessionId>> {
         self.history.lock().expect("spy history mutex").clone()
     }
+
+    fn default_device_changes(&self) -> Vec<(bool, bool)> {
+        self.default_changes
+            .lock()
+            .expect("spy default changes mutex")
+            .clone()
+    }
 }
 
 impl client_runtime::AudioEngine for SpyAudioEngine {
     fn apply_settings(&self, _settings: client_core::model::LocalAudioSettings) {}
     fn update_peer_mix(&self, _user_id: SnowflakeId, _audio: LocalUserAudio) {}
+    fn on_os_default_device_changed(&self, input_changed: bool, output_changed: bool) {
+        self.default_changes
+            .lock()
+            .expect("spy default changes mutex")
+            .push((input_changed, output_changed));
+    }
     fn attach_voice_session(&self, session: Option<sdk::VoiceSession>) {
         let sid = session.as_ref().map(sdk::VoiceSession::session_id);
         *self.attached.lock().expect("spy attached mutex") = sid;

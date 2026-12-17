@@ -792,3 +792,167 @@ async fn auto_ai_noise_suppression_hot_switches_on_game_activity_without_error()
     runtime.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn os_default_device_change_reopens_only_when_following_system_default() {
+    use audiokit::ClockDomain;
+    use audiokit_engine::{
+        AudioHost, AudioHostError, DesktopCaptureCapabilities, DesktopCaptureTarget,
+        DeviceDescriptor,
+    };
+    use audiokit_platform::host::{CaptureHandle, PlaybackHandle};
+    use std::sync::Mutex as StdMutex;
+
+    struct SwitchableVirtualHost {
+        inner: VirtualAudioHost,
+        default_input: StdMutex<String>,
+        default_output: StdMutex<String>,
+    }
+
+    impl AudioHost for SwitchableVirtualHost {
+        fn list_devices(&self) -> Result<Vec<DeviceDescriptor>, AudioHostError> {
+            self.inner.list_devices()
+        }
+
+        fn default_device_id(&self, output: bool) -> Option<String> {
+            let guard = if output {
+                self.default_output.lock().unwrap()
+            } else {
+                self.default_input.lock().unwrap()
+            };
+            Some(guard.clone())
+        }
+
+        fn desktop_capabilities(&self) -> DesktopCaptureCapabilities {
+            self.inner.desktop_capabilities()
+        }
+
+        fn open_microphone(
+            &self,
+            device_id: Option<&str>,
+            preferred: audiokit::AudioFormat,
+            queue_ms: u16,
+            domain: ClockDomain,
+        ) -> Result<CaptureHandle, AudioHostError> {
+            let mut handle = self
+                .inner
+                .open_microphone(device_id, preferred, queue_ms, domain)?;
+            handle.resolved_device_id = device_id
+                .map(str::to_owned)
+                .or_else(|| self.default_device_id(false));
+            Ok(handle)
+        }
+
+        fn open_playback(
+            &self,
+            device_id: Option<&str>,
+            preferred: audiokit::AudioFormat,
+            queue_ms: u16,
+            prebuffer_ms: u16,
+        ) -> Result<PlaybackHandle, AudioHostError> {
+            let mut handle =
+                self.inner
+                    .open_playback(device_id, preferred, queue_ms, prebuffer_ms)?;
+            handle.resolved_device_id = device_id
+                .map(str::to_owned)
+                .or_else(|| self.default_device_id(true));
+            Ok(handle)
+        }
+
+        fn open_desktop_capture(
+            &self,
+            target: DesktopCaptureTarget,
+            preferred: audiokit::AudioFormat,
+            queue_ms: u16,
+            domain: ClockDomain,
+        ) -> Result<CaptureHandle, AudioHostError> {
+            self.inner
+                .open_desktop_capture(target, preferred, queue_ms, domain)
+        }
+    }
+
+    let host = Arc::new(SwitchableVirtualHost {
+        inner: VirtualAudioHost::new(),
+        default_input: StdMutex::new("wasapi:mic-a".into()),
+        default_output: StdMutex::new("wasapi:spk-a".into()),
+    });
+    let default_audio = LocalAudioSettings::default();
+    let (dir, runtime, _channels, engine, _server_id, _ws, _udp) = connect_and_join_voice(
+        "default-device-reopen",
+        Arc::clone(&host) as _,
+        default_audio.clone(),
+    )
+    .await;
+
+    let _mic_1 = host.inner.take_mic_ingress().expect("initial mic opened");
+    let _spk_1 = host
+        .inner
+        .take_playback_egress()
+        .expect("initial speaker opened");
+
+    // 1. While following `"default"`, OS default changing A -> B reopens both input & output streams.
+    *host.default_input.lock().unwrap() = "wasapi:mic-b".into();
+    *host.default_output.lock().unwrap() = "wasapi:spk-b".into();
+    engine.on_os_default_device_changed(true, true);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut mic_2 = None;
+    let mut spk_2 = None;
+    while tokio::time::Instant::now() < deadline && (mic_2.is_none() || spk_2.is_none()) {
+        if mic_2.is_none() {
+            mic_2 = host.inner.take_mic_ingress();
+        }
+        if spk_2.is_none() {
+            spk_2 = host.inner.take_playback_egress();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        mic_2.is_some(),
+        "expected default input stream to reopen on OS default change"
+    );
+    assert!(
+        spk_2.is_some(),
+        "expected default output stream to reopen on OS default change"
+    );
+
+    // 2. Duplicate notification while already on B must NOT reopen redundantly.
+    engine.on_os_default_device_changed(true, true);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(host.inner.take_mic_ingress().is_none());
+    assert!(host.inner.take_playback_egress().is_none());
+
+    // 3. Pin to explicit hardware device IDs -> OS default changing B -> C must NOT reopen either stream.
+    let mut pinned = default_audio;
+    pinned.input_device = "wasapi:pinned-mic".into();
+    pinned.output_device = "wasapi:pinned-spk".into();
+    engine.apply_settings(pinned);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let mut mic_pinned = None;
+    let mut spk_pinned = None;
+    while tokio::time::Instant::now() < deadline && (mic_pinned.is_none() || spk_pinned.is_none()) {
+        if mic_pinned.is_none() {
+            mic_pinned = host.inner.take_mic_ingress();
+        }
+        if spk_pinned.is_none() {
+            spk_pinned = host.inner.take_playback_egress();
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(mic_pinned.is_some() && spk_pinned.is_some());
+
+    *host.default_input.lock().unwrap() = "wasapi:mic-c".into();
+    *host.default_output.lock().unwrap() = "wasapi:spk-c".into();
+    engine.on_os_default_device_changed(true, true);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(
+        host.inner.take_mic_ingress().is_none(),
+        "pinned hardware mic must not reopen when OS default changes"
+    );
+    assert!(
+        host.inner.take_playback_egress().is_none(),
+        "pinned hardware speaker must not reopen when OS default changes"
+    );
+
+    runtime.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

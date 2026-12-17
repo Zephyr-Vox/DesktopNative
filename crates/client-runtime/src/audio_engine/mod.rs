@@ -110,6 +110,13 @@ pub trait AudioEngine: Send + Sync + 'static {
         let _ = active;
     }
 
+    /// Notifies the audio engine that the operating system's default input and/or output endpoint
+    /// changed so streams configured to follow `"default"` can seamlessly hot-reopen onto the new
+    /// hardware endpoint.
+    fn on_os_default_device_changed(&self, input_changed: bool, output_changed: bool) {
+        let _ = (input_changed, output_changed);
+    }
+
     /// Plays a discrete UI sound cue through the unified audio output stream.
     fn play_cue(&self, cue: SoundCue) {
         let _ = cue;

@@ -472,11 +472,21 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                     let Some(shared) = weak_shared.upgrade() else {
                         break;
                     };
-                    let (inputs_changed, outputs_changed) = {
+                    let (
+                        inputs_changed,
+                        outputs_changed,
+                        default_input_changed,
+                        default_output_changed,
+                    ) = {
                         let mut guard = shared
                             .audio_devices
                             .write()
                             .unwrap_or_else(|e| e.into_inner());
+                        let default_input_changed = guard.default_input_id != next.default_input_id;
+                        let default_output_changed =
+                            guard.default_output_id != next.default_output_id;
+                        guard.default_input_id = next.default_input_id;
+                        guard.default_output_id = next.default_output_id;
                         let inputs_changed = (guard.inputs != next.inputs).then(|| {
                             guard.inputs = next.inputs.clone();
                             next.inputs
@@ -485,7 +495,12 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                             guard.outputs = next.outputs.clone();
                             next.outputs
                         });
-                        (inputs_changed, outputs_changed)
+                        (
+                            inputs_changed,
+                            outputs_changed,
+                            default_input_changed,
+                            default_output_changed,
+                        )
                     };
                     if let Some(inputs) = inputs_changed {
                         shared
@@ -496,6 +511,12 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
                         shared
                             .event_tx
                             .send(RuntimeEvent::OutputDevicesChanged(outputs));
+                    }
+                    if default_input_changed || default_output_changed {
+                        shared.audio.on_os_default_device_changed(
+                            default_input_changed,
+                            default_output_changed,
+                        );
                     }
                 }
             });
