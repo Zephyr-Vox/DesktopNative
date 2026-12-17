@@ -5,7 +5,7 @@
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
 use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
-    HoverButtonKind, IconLabel, ai_noise_suppression_short_label, audio_device_label,
+    HoverButtonKind, ai_noise_suppression_short_label, audio_device_label,
     desktop_quick_source_label, desktop_source_icon, desktop_source_label, hover_button,
     hover_surface, lerp_oklab, noise_suppression_label, noise_suppression_short_label, status_dot,
     volume_slider_header,
@@ -1204,14 +1204,14 @@ fn render_ai_noise_suppression_picker(
                 .justify_between()
                 .gap_2()
                 .child(
-                    div().flex_1().min_w_0().child(
-                        IconLabel::new(
-                            IconName::AudioLines,
-                            t!("app.personal_settings.ai_ns_label"),
-                        )
-                        .xsmall()
-                        .font_semibold(),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .line_height(px(16.))
+                        .truncate()
+                        .text_xs()
+                        .font_semibold()
+                        .child(t!("app.personal_settings.ai_ns_label")),
                 )
                 .child(
                     div()
