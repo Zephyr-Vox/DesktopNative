@@ -110,6 +110,8 @@ app:
     debug_log_label: "详细调试日志"
     debug_log_desc: "记录更详细的网络、语音与界面调试信息，便于排查问题（立即生效）"
     debug_log_env_override: "当前由环境变量 RUST_LOG 接管；切换此开关将改用应用内日志级别"
+    hide_startup_console_label: "隐藏启动终端"
+    hide_startup_console_desc: "隐藏随程序启动打开的命令行终端窗口，运行日志仍会自动保存到本地（Windows 立即生效）"
     log_files_label: "本地日志文件"
     log_files_summary: "共 %{count} 个文件 · %{size}"
     log_files_empty: "暂无本地日志文件"

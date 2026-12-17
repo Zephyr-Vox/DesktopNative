@@ -1,5 +1,7 @@
 //! Binary entry point for ZephyrVox DesktopNative.
 
+#![cfg_attr(all(target_os = "windows", not(test)), windows_subsystem = "windows")]
+
 extern crate rust_i18n;
 
 #[cfg(not(any(feature = "live-runtime", feature = "mock-runtime")))]
@@ -18,6 +20,7 @@ use crate::fonts::{apply_global_font, load_embedded_fonts};
 use crate::i18n::{detect_system_locale, set_app_locale};
 use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
+use client_core::model::DEFAULT_HIDE_STARTUP_CONSOLE;
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
 use client_platform::{DefaultStoragePaths, PlatformBundle, StoragePaths as _};
 use gpui_kit::component::{Theme, ThemeMode};
@@ -25,11 +28,18 @@ use gpui_kit::component::{Theme, ThemeMode};
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
+    let dirs = DefaultStoragePaths.directories().ok();
+
+    // Apply persisted Windows startup console visibility (unless `--console` explicitly requests it)
+    // before initializing logging so early startup logs immediately reach the console when shown.
+    let hide_startup_console =
+        read_initial_hide_startup_console(dirs.as_ref().map(|d| d.settings_file()).as_deref());
+    client_platform::apply_hide_startup_console(hide_startup_console);
+
     // Initialize non-blocking rotating file + stderr logging and crash-capturing panic hook.
-    let logs_dir = DefaultStoragePaths
-        .directories()
+    let logs_dir = dirs
         .map(|dirs| dirs.logs_dir())
-        .unwrap_or_else(|_| std::env::temp_dir().join("ZephyrVox").join("logs"));
+        .unwrap_or_else(|| std::env::temp_dir().join("ZephyrVox").join("logs"));
     let _logging_guard = logging::init_logging(logs_dir);
 
     // Detect initial UI locale from OS preferences while preserving `en` as fallback.
@@ -60,6 +70,33 @@ fn main() {
                 cx,
             );
         });
+}
+
+// Reads `hide_startup_console` directly from persisted `settings.json` before GPUI/runtime start,
+// allowing `--console` to force the startup console open for the current run.
+fn read_initial_hide_startup_console(settings_path: Option<&std::path::Path>) -> bool {
+    if std::env::args().any(|arg| arg == "--console") {
+        return false;
+    }
+    let Some(path) = settings_path else {
+        return DEFAULT_HIDE_STARTUP_CONSOLE;
+    };
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return DEFAULT_HIDE_STARTUP_CONSOLE;
+    };
+    parse_hide_startup_console_from_json(&raw)
+}
+
+fn parse_hide_startup_console_from_json(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|root| {
+            root.get("settings")
+                .and_then(|s| s.get("hide_startup_console"))
+                .or_else(|| root.get("hide_startup_console"))
+                .and_then(|v| v.as_bool())
+        })
+        .unwrap_or(DEFAULT_HIDE_STARTUP_CONSOLE)
 }
 
 // Selects and spawns the active `ClientRuntime` according to enabled Cargo features and runtime
@@ -180,5 +217,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn parse_hide_startup_console_handles_envelope_and_defaults() {
+        use super::parse_hide_startup_console_from_json;
+        assert!(parse_hide_startup_console_from_json("{}"));
+        assert!(parse_hide_startup_console_from_json("invalid json"));
+        assert!(!parse_hide_startup_console_from_json(
+            r#"{"version":1,"settings":{"hide_startup_console":false}}"#
+        ));
+        assert!(parse_hide_startup_console_from_json(
+            r#"{"version":1,"settings":{"hide_startup_console":true}}"#
+        ));
     }
 }

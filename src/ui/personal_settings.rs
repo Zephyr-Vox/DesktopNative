@@ -14,10 +14,10 @@ use crate::ui::tokens::{
     section_heading, setting_item_row, tabular_numerals,
 };
 use client_core::model::{
-    CloseWindowBehavior, DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings,
-    LocalInputMode, LocalNoiseSuppressionLevel, LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT,
-    VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
-    normalize_vad_threshold_dbfs, resolve_quick_source_window,
+    CloseWindowBehavior, DEFAULT_HIDE_STARTUP_CONSOLE, DesktopQuickSource,
+    LocalAiNoiseSuppressionMode, LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel,
+    LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS,
+    desktop_executable_matches, normalize_vad_threshold_dbfs, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -1357,6 +1357,59 @@ impl AppSettingsView {
                         base_desc.to_string(),
                         "log".to_string(),
                         "debug".to_string(),
+                    ])
+                })
+                .item({
+                    let title: SharedString =
+                        t!("app.personal_settings.hide_startup_console_label").into();
+                    let desc: SharedString =
+                        t!("app.personal_settings.hide_startup_console_desc").into();
+                    SettingItem::render({
+                        let store = store.clone();
+                        let title = title.clone();
+                        let desc = desc.clone();
+                        move |_, _, cx| {
+                            let checked = store.read(cx).hide_startup_console();
+                            let store = store.clone();
+                            setting_item_row(
+                                title.clone(),
+                                Some(desc.clone()),
+                                false,
+                                Switch::new("diagnostics-hide-startup-console-sw")
+                                    .checked(checked)
+                                    .on_change(move |val, _, cx| {
+                                        let val = *val;
+                                        with_store(&store, cx, |s, cx| {
+                                            s.set_hide_startup_console(val, cx);
+                                        });
+                                    }),
+                                cx,
+                            )
+                        }
+                    })
+                    .on_reset(
+                        {
+                            let store = store.clone();
+                            move |cx| {
+                                store.read(cx).hide_startup_console()
+                                    != DEFAULT_HIDE_STARTUP_CONSOLE
+                            }
+                        },
+                        {
+                            let store = store.clone();
+                            move |_, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.set_hide_startup_console(DEFAULT_HIDE_STARTUP_CONSOLE, cx);
+                                });
+                            }
+                        },
+                    )
+                    .id("diagnostics-hide-startup-console")
+                    .keywords([
+                        title.to_string(),
+                        desc.to_string(),
+                        "console".to_string(),
+                        "terminal".to_string(),
                     ])
                 })
                 .item({

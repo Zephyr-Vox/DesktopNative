@@ -12,6 +12,7 @@
 pub mod activity;
 pub mod audio_devices;
 pub mod autostart;
+pub mod console;
 pub mod desktop_capture;
 pub mod hotkeys;
 pub mod notifications;
@@ -35,6 +36,7 @@ pub use activity::{
 pub use audio_devices::CpalAudioDeviceEnumerator;
 pub use audio_devices::{AudioDeviceEnumerator, AudioDeviceInventory, StubAudioDeviceEnumerator};
 pub use autostart::{AutostartManager, NoopAutostartManager};
+pub use console::{apply_hide_startup_console, is_startup_console_control_supported};
 pub use desktop_capture::{
     DesktopCaptureCapabilities, DesktopCaptureEnumerator, StubDesktopCaptureEnumerator,
 };

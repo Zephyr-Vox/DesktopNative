@@ -11,6 +11,7 @@
 
 mod activity;
 mod audio_devices;
+pub(crate) mod console;
 mod desktop_capture;
 mod game_catalog;
 mod hotkeys;

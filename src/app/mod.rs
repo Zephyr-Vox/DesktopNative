@@ -143,6 +143,7 @@ pub struct AppStore {
     pub(super) right_sidebar_open: bool,
     pub(super) ui_sounds_enabled: bool,
     pub(super) log_level: LogLevelPreference,
+    pub(super) hide_startup_console: bool,
     pub(super) log_stats: LogStorageStats,
     pub(super) ptt_active: bool,
     pub(super) active_overlay: ActiveOverlay,
@@ -279,6 +280,7 @@ impl AppStore {
             right_sidebar_open: settings.right_sidebar_open,
             ui_sounds_enabled: settings.ui_sounds_enabled,
             log_level: settings.log_level,
+            hide_startup_console: settings.hide_startup_console,
             log_stats: LogStorageStats::default(),
             ptt_active: false,
             active_overlay: ActiveOverlay::None,
@@ -706,6 +708,7 @@ impl AppStore {
             right_sidebar_open: self.right_sidebar_open,
             ui_sounds_enabled: self.ui_sounds_enabled,
             log_level: self.log_level,
+            hide_startup_console: self.hide_startup_console,
             audio: self.local_audio.clone(),
             user_audio: self.user_audio.clone(),
         };
@@ -935,6 +938,27 @@ impl AppStore {
         if self.log_level != level || logging::is_env_override_active() {
             self.log_level = level;
             logging::set_log_level(level);
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
+    /// Returns whether the startup command-line console window should be hidden (Windows).
+    pub fn hide_startup_console(&self) -> bool {
+        self.hide_startup_console
+    }
+
+    /// Updates whether the startup command-line console window is hidden, applies it immediately
+    /// on Windows, and persists the preference.
+    pub fn set_hide_startup_console(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.hide_startup_console != hide {
+            self.hide_startup_console = hide;
+            client_platform::apply_hide_startup_console(hide);
+            tracing::info!(
+                target: "desktop_native::logging",
+                hide_startup_console = hide,
+                "updated startup console visibility preference"
+            );
             self.persist_settings();
             cx.notify();
         }

@@ -62,6 +62,9 @@ impl<'de> Deserialize<'de> for LogLevelPreference {
     }
 }
 
+/// Default setting for hiding the OS console window launched with the desktop binary on Windows.
+pub const DEFAULT_HIDE_STARTUP_CONSOLE: bool = true;
+
 /// Complete client-local preferences persisted across restarts in `settings.json`.
 ///
 /// Server-scoped account data (profiles, avatars, roles) lives on each community server, while
@@ -86,6 +89,8 @@ pub struct ClientSettings {
     pub ui_sounds_enabled: bool,
     /// Persisted diagnostic logging verbosity (`info` or `debug`).
     pub log_level: LogLevelPreference,
+    /// Whether to hide the startup command-line console window (effective on Windows).
+    pub hide_startup_console: bool,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
@@ -103,6 +108,7 @@ impl Default for ClientSettings {
             right_sidebar_open: true,
             ui_sounds_enabled: true,
             log_level: LogLevelPreference::default(),
+            hide_startup_console: DEFAULT_HIDE_STARTUP_CONSOLE,
             audio: LocalAudioSettings::default(),
             user_audio: BTreeMap::new(),
         }
@@ -418,5 +424,10 @@ mod tests {
         let missing: ClientSettings =
             serde_json::from_str(r#"{}"#).expect("default missing log_level");
         assert_eq!(missing.log_level, LogLevelPreference::Info);
+        assert!(missing.hide_startup_console);
+
+        let visible: ClientSettings = serde_json::from_str(r#"{"hide_startup_console":false}"#)
+            .expect("parse hide_startup_console=false");
+        assert!(!visible.hide_startup_console);
     }
 }
