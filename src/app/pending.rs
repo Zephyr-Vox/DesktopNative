@@ -80,6 +80,10 @@ pub enum PendingOp {
     CreateMute,
     /// Updating or removing a specific moderation mute (`If-Match` scoped).
     MuteMutate(SnowflakeId),
+    /// Exporting diagnostic log files to a `.zip` archive.
+    ExportLogs,
+    /// Clearing persisted diagnostic log files.
+    ClearLogs,
 }
 
 /// Cached asynchronous resources for on-demand Server Administration pages and sub-views.

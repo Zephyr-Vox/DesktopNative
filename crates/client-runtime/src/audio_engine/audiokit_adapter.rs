@@ -428,6 +428,9 @@ impl AudioEngine for AudioKitEngine {
         settings.enforce_noise_suppression_exclusivity();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mode_changed = st.local_settings.input_mode != settings.input_mode;
+        let device_changed = st.local_settings.input_device != settings.input_device
+            || st.local_settings.output_device != settings.output_device;
+        let ai_ns_changed = st.local_settings.ai_noise_suppression != settings.ai_noise_suppression;
         if mode_changed
             || settings.input_mode != LocalInputMode::PushToTalk
             || settings.is_mic_muted()
@@ -435,6 +438,16 @@ impl AudioEngine for AudioKitEngine {
             st.ptt_active = false;
         }
         st.local_settings = settings;
+        if mode_changed || device_changed || ai_ns_changed {
+            tracing::info!(
+                target: "client_runtime::audio",
+                input_device = %st.local_settings.input_device,
+                output_device = %st.local_settings.output_device,
+                input_mode = ?st.local_settings.input_mode,
+                ai_ns = st.local_settings.ai_noise_suppression.as_str(),
+                "updated audio configuration"
+            );
+        }
         tracing::debug!(
             target: "client_runtime::audio",
             input_mode = ?st.local_settings.input_mode,
@@ -566,10 +579,18 @@ impl AudioEngine for AudioKitEngine {
                     );
                 }
 
+                let was_attached = st.session_attached;
                 if !st.session_attached {
                     st.session_attached = true;
                     self.send_cmd(EngineCommand::AttachSession);
                 }
+                tracing::info!(
+                    target: "client_runtime::audio",
+                    session_gen = st.session_gen,
+                    max_payload_bytes = next_payload,
+                    channel_switch = was_attached,
+                    "attached audio engine voice session"
+                );
             }
             None => {
                 *self
@@ -590,6 +611,10 @@ impl AudioEngine for AudioKitEngine {
                 if st.session_attached {
                     st.session_attached = false;
                     self.send_cmd(EngineCommand::DetachSession);
+                    tracing::info!(
+                        target: "client_runtime::audio",
+                        "detached audio engine voice session"
+                    );
                 }
             }
         }

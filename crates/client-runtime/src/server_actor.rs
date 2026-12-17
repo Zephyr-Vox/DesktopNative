@@ -1269,6 +1269,12 @@ fn handle_client_event(
             };
             shared.set_initial_syncing(slot, syncing_now);
             if conn_changed {
+                tracing::info!(
+                    target: "client_runtime::connection",
+                    server_id = %slot.id,
+                    ?status,
+                    "realtime connection status changed"
+                );
                 shared.emit_servers_changed();
             }
             if status == sdk::ConnectionStatus::Live {
@@ -1379,6 +1385,12 @@ fn handle_client_event(
             shared.emit_telemetry_if_active(slot);
         }
         sdk::ClientEvent::Disconnected { will_reconnect, .. } => {
+            tracing::warn!(
+                target: "client_runtime::connection",
+                server_id = %slot.id,
+                will_reconnect,
+                "realtime connection disconnected"
+            );
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.client_gen != my_gen {
@@ -1407,6 +1419,12 @@ fn handle_client_event(
         sdk::ClientEvent::AuthRevoked(reason) => {
             shared.detach_voice_session_for(&slot.id);
             let mapped = sdk_auth_revoked_reason(&reason);
+            tracing::warn!(
+                target: "client_runtime::connection",
+                server_id = %slot.id,
+                reason = ?mapped,
+                "server authentication revoked"
+            );
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.client_gen != my_gen {
@@ -1433,6 +1451,24 @@ fn handle_client_event(
             shared.emit_telemetry_if_active(slot);
         }
         sdk::ClientEvent::Closed(close_reason) => {
+            match &close_reason {
+                sdk::CloseReason::ClientDisconnected | sdk::CloseReason::Shutdown => {
+                    tracing::info!(
+                        target: "client_runtime::connection",
+                        server_id = %slot.id,
+                        reason = ?close_reason,
+                        "realtime connection closed"
+                    );
+                }
+                _ => {
+                    tracing::warn!(
+                        target: "client_runtime::connection",
+                        server_id = %slot.id,
+                        reason = ?close_reason,
+                        "realtime connection closed unexpectedly"
+                    );
+                }
+            }
             let mut clear_snapshot = false;
             let mut changed = false;
             {

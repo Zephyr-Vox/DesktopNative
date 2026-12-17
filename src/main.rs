@@ -10,6 +10,7 @@ compile_error!(
 pub mod app;
 pub mod fonts;
 pub mod i18n;
+pub mod logging;
 pub mod platform;
 pub mod ui;
 
@@ -18,19 +19,18 @@ use crate::i18n::{detect_system_locale, set_app_locale};
 use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
-use client_platform::PlatformBundle;
+use client_platform::{DefaultStoragePaths, PlatformBundle, StoragePaths as _};
 use gpui_kit::component::{Theme, ThemeMode};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
-    // Initialize lightweight tracing subscriber honoring `RUST_LOG` (defaulting to `info`).
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
+    // Initialize non-blocking rotating file + stderr logging and crash-capturing panic hook.
+    let logs_dir = DefaultStoragePaths
+        .directories()
+        .map(|dirs| dirs.logs_dir())
+        .unwrap_or_else(|_| std::env::temp_dir().join("ZephyrVox").join("logs"));
+    let _logging_guard = logging::init_logging(logs_dir);
 
     // Detect initial UI locale from OS preferences while preserving `en` as fallback.
     let initial_locale = detect_system_locale();

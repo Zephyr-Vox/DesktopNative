@@ -32,7 +32,7 @@ serde_json = "1.0.157"
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "registry", "std"] }
 zephyrvox-sdk = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
 zephyrvox-testkit = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
 
@@ -52,8 +52,11 @@ client-core.workspace = true
 client-mock = { workspace = true, optional = true }
 client-platform.workspace = true
 client-runtime = { workspace = true, optional = true }
+crc32fast = "1.5.6"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 gpui-kit = "0.13.0"
 image = "0.25.10"
+jiff = "1.1.1"
 rust-i18n.workspace = true
 serde.workspace = true
 serde_json.workspace = true

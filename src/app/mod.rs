@@ -20,6 +20,7 @@ pub use telemetry::VoiceTelemetryStore;
 use crate::app::avatar::AvatarStore;
 use crate::app::overlay::CapsuleFlyoutState;
 use crate::i18n::AppLocale;
+use crate::logging::{self, LogStorageStats};
 use crate::platform::{DesktopWindowHost, TraySupport};
 use client_core::model::*;
 use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle};
@@ -139,6 +140,8 @@ pub struct AppStore {
     pub(super) collapsed_groups: BTreeSet<SnowflakeId>,
     pub(super) right_sidebar_open: bool,
     pub(super) ui_sounds_enabled: bool,
+    pub(super) log_level: LogLevelPreference,
+    pub(super) log_stats: LogStorageStats,
     pub(super) ptt_active: bool,
     pub(super) active_overlay: ActiveOverlay,
     pub(super) member_menu: Option<MemberContextMenu>,
@@ -193,6 +196,7 @@ impl AppStore {
     ) -> Self {
         let mut settings = runtime.initial_settings();
         settings.sanitize();
+        logging::apply_persisted_log_level(settings.log_level);
 
         let servers = runtime.initial_servers();
         let active_server_id = settings
@@ -272,6 +276,8 @@ impl AppStore {
             collapsed_groups: BTreeSet::new(),
             right_sidebar_open: settings.right_sidebar_open,
             ui_sounds_enabled: settings.ui_sounds_enabled,
+            log_level: settings.log_level,
+            log_stats: LogStorageStats::default(),
             ptt_active: false,
             active_overlay: ActiveOverlay::None,
             member_menu: None,
@@ -697,6 +703,7 @@ impl AppStore {
                 .then(|| self.active_server_id.clone()),
             right_sidebar_open: self.right_sidebar_open,
             ui_sounds_enabled: self.ui_sounds_enabled,
+            log_level: self.log_level,
             audio: self.local_audio.clone(),
             user_audio: self.user_audio.clone(),
         };
@@ -781,10 +788,11 @@ impl AppStore {
     }
 
     // Cancels pending async generations and clears transient loading states across server
-    // transitions, logouts, or hard fixture resets.
+    // transitions, logouts, or hard fixture resets (preserving client-local diagnostic ops).
     pub(super) fn reset_async_state(&mut self) {
         self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
-        self.in_flight.clear();
+        self.in_flight
+            .retain(|op| matches!(op, PendingOp::ExportLogs | PendingOp::ClearLogs));
         self.avatar_upload_progress = None;
         self.local_voice_validating = false;
         self.pending_join_cue_channel = None;
@@ -912,6 +920,229 @@ impl AppStore {
             self.persist_settings();
             cx.notify();
         }
+    }
+
+    /// Returns the persisted diagnostic log verbosity preference.
+    pub fn log_level(&self) -> LogLevelPreference {
+        self.log_level
+    }
+
+    /// Updates the diagnostic log verbosity, hot-reloads the active tracing filter, and persists
+    /// the preference.
+    pub fn set_log_level(&mut self, level: LogLevelPreference, cx: &mut Context<Self>) {
+        if self.log_level != level || logging::is_env_override_active() {
+            self.log_level = level;
+            logging::set_log_level(level);
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
+    /// Returns the cached managed log file count and byte size for display in App Settings.
+    pub fn log_storage_stats(&self) -> LogStorageStats {
+        self.log_stats
+    }
+
+    /// Refreshes cached diagnostic log file count and disk usage on a background thread.
+    pub fn refresh_log_stats(&mut self, cx: &mut Context<Self>) {
+        let bg = cx.background_executor().spawn(async move {
+            logging::flush_logs();
+            logging::log_storage_stats()
+        });
+        cx.spawn(async move |weak, cx| {
+            let stats = bg.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.log_stats != stats {
+                    this.log_stats = stats;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the local diagnostic logs directory in the operating system's file manager.
+    pub fn open_logs_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = logging::logs_dir() else {
+            window.push_notification(
+                Notification::error(t!("app.personal_settings.logs_unavailable").to_string()),
+                cx,
+            );
+            return;
+        };
+        if let Err(err) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(
+                target: "desktop_native::logging",
+                path = %dir.display(),
+                %err,
+                "failed to create logs directory before opening"
+            );
+            window.push_notification(
+                Notification::error(t!("app.personal_settings.logs_unavailable").to_string()),
+                cx,
+            );
+            return;
+        }
+        cx.open_with_system(&dir);
+    }
+
+    /// Prompts the user for a destination `.zip` path and exports all persisted logs plus a
+    /// non-sensitive diagnostic summary on a background thread.
+    pub fn export_logs_archive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending(&PendingOp::ExportLogs) || self.is_pending(&PendingOp::ClearLogs) {
+            return;
+        }
+        let Some(logs_dir) = logging::logs_dir() else {
+            window.push_notification(
+                Notification::error(t!("app.personal_settings.logs_unavailable").to_string()),
+                cx,
+            );
+            return;
+        };
+
+        let initial_dir = std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(std::path::PathBuf::from)
+            .and_then(|home| {
+                [home.join("Desktop"), home.join("Downloads"), home]
+                    .into_iter()
+                    .find(|dir| dir.is_dir())
+            })
+            .unwrap_or(logs_dir);
+        let suggested_name = logging::suggested_export_filename();
+
+        self.in_flight.insert(PendingOp::ExportLogs);
+        cx.notify();
+
+        let prompt = cx.prompt_for_new_path(&initial_dir, Some(&suggested_name));
+        let bg_executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let selection = prompt.await;
+            let dest_path = match selection {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.in_flight.remove(&PendingOp::ExportLogs);
+                        cx.notify();
+                    });
+                    return;
+                }
+                Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.in_flight.remove(&PendingOp::ExportLogs);
+                        window.push_notification(
+                            Notification::error(
+                                t!("app.personal_settings.logs_export_failed", error = msg)
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let (result, stats) = bg_executor
+                .spawn(async move {
+                    let res = logging::export_logs_zip(&dest_path);
+                    logging::flush_logs();
+                    let stats = logging::log_storage_stats();
+                    (res, stats)
+                })
+                .await;
+
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&PendingOp::ExportLogs);
+                this.log_stats = stats;
+                match result {
+                    Ok(report) => {
+                        let size = logging::format_bytes(report.archive_bytes);
+                        window.push_notification(
+                            Notification::success(
+                                t!(
+                                    "app.personal_settings.logs_export_success",
+                                    count = report.archived_log_files,
+                                    size = size
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(
+                                t!("app.personal_settings.logs_export_failed", error = err)
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Safely deletes all persisted diagnostic log files on a background thread and updates the
+    /// displayed storage stats.
+    pub fn clear_diagnostic_logs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending(&PendingOp::ClearLogs) || self.is_pending(&PendingOp::ExportLogs) {
+            return;
+        }
+        self.in_flight.insert(PendingOp::ClearLogs);
+        cx.notify();
+        if window.has_active_dialog(cx) {
+            window.refresh();
+        }
+
+        let bg = cx.background_executor().spawn(async move {
+            let res = logging::clear_logs();
+            logging::flush_logs();
+            let stats = logging::log_storage_stats();
+            (res, stats)
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let (result, stats) = bg.await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&PendingOp::ClearLogs);
+                this.log_stats = stats;
+                match result {
+                    Ok(report) => {
+                        window.close_dialog(cx);
+                        let size = logging::format_bytes(report.freed_bytes);
+                        window.push_notification(
+                            Notification::success(
+                                t!(
+                                    "app.personal_settings.logs_clear_success",
+                                    count = report.deleted_files,
+                                    size = size
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(
+                                t!("app.personal_settings.logs_clear_failed", error = err)
+                                    .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+                if window.has_active_dialog(cx) {
+                    window.refresh();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Returns whether Push-to-Talk is currently held down.

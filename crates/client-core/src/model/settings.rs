@@ -18,6 +18,50 @@ pub enum ThemePreference {
     Light,
 }
 
+/// Persisted client diagnostic logging verbosity preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevelPreference {
+    /// Standard production logging (`info` for ZephyrVox crates, `warn` for noisy third-party crates).
+    #[default]
+    Info,
+    /// Verbose diagnostic logging (`debug` for ZephyrVox crates, `warn` for noisy third-party crates).
+    Debug,
+}
+
+impl LogLevelPreference {
+    /// Returns the canonical persisted string key.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Debug => "debug",
+        }
+    }
+
+    /// Parses a persisted or UI key, defaulting unrecognized values safely to [`Self::Info`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "debug" | "verbose" => Self::Debug,
+            _ => Self::Info,
+        }
+    }
+
+    /// Returns `true` when verbose debug logging is enabled.
+    pub const fn is_debug(self) -> bool {
+        matches!(self, Self::Debug)
+    }
+}
+
+impl<'de> Deserialize<'de> for LogLevelPreference {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_key(&raw))
+    }
+}
+
 /// Complete client-local preferences persisted across restarts in `settings.json`.
 ///
 /// Server-scoped account data (profiles, avatars, roles) lives on each community server, while
@@ -40,6 +84,8 @@ pub struct ClientSettings {
     pub right_sidebar_open: bool,
     /// Whether UI voice/mute/channel sound cues are enabled.
     pub ui_sounds_enabled: bool,
+    /// Persisted diagnostic logging verbosity (`info` or `debug`).
+    pub log_level: LogLevelPreference,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
@@ -56,6 +102,7 @@ impl Default for ClientSettings {
             active_server_id: None,
             right_sidebar_open: true,
             ui_sounds_enabled: true,
+            log_level: LogLevelPreference::default(),
             audio: LocalAudioSettings::default(),
             user_audio: BTreeMap::new(),
         }
@@ -350,5 +397,26 @@ mod tests {
             decoded_legacy.audio.noise_suppression,
             LocalNoiseSuppressionLevel::High
         );
+    }
+
+    #[test]
+    fn log_level_preference_round_trips_and_falls_back_to_info() {
+        let mut settings = ClientSettings::default();
+        assert_eq!(settings.log_level, LogLevelPreference::Info);
+        assert!(!settings.log_level.is_debug());
+
+        settings.log_level = LogLevelPreference::Debug;
+        let json = serde_json::to_string(&settings).expect("serialize settings");
+        let decoded: ClientSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert_eq!(decoded.log_level, LogLevelPreference::Debug);
+        assert!(decoded.log_level.is_debug());
+
+        let unknown: ClientSettings =
+            serde_json::from_str(r#"{"log_level":"trace"}"#).expect("fallback unknown log_level");
+        assert_eq!(unknown.log_level, LogLevelPreference::Info);
+
+        let missing: ClientSettings =
+            serde_json::from_str(r#"{}"#).expect("default missing log_level");
+        assert_eq!(missing.log_level, LogLevelPreference::Info);
     }
 }
