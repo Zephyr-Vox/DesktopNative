@@ -174,9 +174,8 @@ fn render_server_header(
 
     h_flex()
         .h(HEADER_HEIGHT)
-        .pl_1p5()
-        .pr_3()
-        .gap_2()
+        .px_2()
+        .gap_1p5()
         .items_center()
         .justify_between()
         .border_b_1()
@@ -190,15 +189,15 @@ fn render_server_header(
                     .id("server-header-overview")
                     .flex_1()
                     .min_w_0()
+                    .h_7()
                     .px_1p5()
-                    .py_1()
                     .rounded_md()
                     .items_center()
                     .gap_1p5()
                     .cursor_pointer()
                     .bg(lerp_oklab(
                         cx.theme().transparent,
-                        cx.theme().sidebar_accent,
+                        HoverButtonKind::Ghost.hover_bg(cx),
                         t,
                     ))
                     .on_click(move |_, _, cx| {
@@ -227,7 +226,7 @@ fn render_server_header(
                 .trigger(hover_button(
                     "server-header-menu-btn",
                     HoverButtonKind::Ghost,
-                    |btn| btn.xsmall().icon(Icon::new(IconName::ChevronDown)),
+                    |btn| btn.small().size_7().icon(Icon::new(IconName::ChevronDown)),
                 ))
                 .content({
                     let store = store.clone();

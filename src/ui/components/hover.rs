@@ -264,6 +264,11 @@ impl HoverButtonKind {
         }
     }
 
+    /// Returns the semantic hover background color for this button preset.
+    pub fn hover_bg(self, cx: &App) -> Hsla {
+        self.palette(cx).hover_bg
+    }
+
     // Applies non-animated native variant tokens when disabled, loading, selected, or open.
     fn apply_static(self, button: Button, cx: &App) -> Button {
         match self {
