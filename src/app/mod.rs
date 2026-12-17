@@ -60,6 +60,8 @@ pub enum AppSettingsTab {
     Appearance,
     /// Client-local audio devices, voice capture, frame duration, and audio processing.
     Audio,
+    /// Client-local diagnostic logging verbosity, log archive export, and log cleanup.
+    Developer,
 }
 
 /// Tabs inside the per-server Account Settings overlay.

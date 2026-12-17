@@ -33,6 +33,7 @@ app:
     tab_security: "Account Security"
     tab_audio: "Voice & Audio"
     tab_appearance: "Appearance & Language"
+    tab_developer: "Developer & Debug"
     avatar_label: "Avatar"
     upload_avatar: "Upload Avatar"
     delete_avatar: "Remove Avatar"

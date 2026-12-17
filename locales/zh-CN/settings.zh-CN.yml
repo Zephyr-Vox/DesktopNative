@@ -33,6 +33,7 @@ app:
     tab_security: "账号安全"
     tab_audio: "语音与音频"
     tab_appearance: "外观与语言"
+    tab_developer: "开发与调试"
     avatar_label: "头像"
     upload_avatar: "上传头像"
     delete_avatar: "移除头像"
