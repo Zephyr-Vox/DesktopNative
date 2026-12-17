@@ -7,12 +7,13 @@ use crate::app::{
 };
 use crate::ui::components::{
     IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status, danger_tag,
-    labeled_button_loading, secondary_tag, signal_status_button, voice_member_mute_icons,
+    labeled_button_loading, secondary_button_variant, secondary_tag, signal_status_button,
+    voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
     SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
-    meta_text, modal_heading, panel_card, section_heading,
+    meta_text, modal_heading, panel_card, secondary_surface_hover, section_heading,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -412,6 +413,7 @@ fn render_voice_stage(
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
+                    .hover(|s| s.bg(secondary_surface_hover(cx)))
                     .on_mouse_down(MouseButton::Left, {
                         let store = store.clone();
                         move |event, _, cx| {
@@ -728,7 +730,7 @@ fn render_floating_voice_capsule(
                                 if effective_mic_muted {
                                     btn.danger()
                                 } else {
-                                    btn.secondary()
+                                    btn.custom(secondary_button_variant(cx))
                                 }
                             })
                             .icon(Icon::new(if effective_mic_muted {
@@ -756,7 +758,7 @@ fn render_floating_voice_capsule(
                             if local_audio.is_deafened() {
                                 btn.danger()
                             } else {
-                                btn.secondary()
+                                btn.custom(secondary_button_variant(cx))
                             }
                         })
                         .icon(Icon::new(if local_audio.is_deafened() {
@@ -779,7 +781,7 @@ fn render_floating_voice_capsule(
                     Anchor::BottomLeft,
                     store,
                     Button::new("capsule-audio-proc")
-                        .secondary()
+                        .custom(secondary_button_variant(cx))
                         .icon(Icon::new(IconName::AudioLines))
                         .on_click({
                             let store = store.clone();
@@ -817,13 +819,13 @@ fn render_floating_voice_capsule(
                             })
                             .map(|btn| {
                                 if !desktop_supported {
-                                    btn.secondary()
+                                    btn.custom(secondary_button_variant(cx))
                                 } else if server_muted_desktop {
                                     btn.danger()
                                 } else if sharing_desktop {
                                     btn.primary()
                                 } else {
-                                    btn.secondary()
+                                    btn.custom(secondary_button_variant(cx))
                                 }
                             })
                             .icon(Icon::new(if sharing_desktop {

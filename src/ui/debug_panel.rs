@@ -3,7 +3,7 @@
 
 use crate::app::{AppStore, with_store};
 use crate::i18n::AppLocale;
-use crate::ui::components::{IconLabel, labeled_button};
+use crate::ui::components::{IconLabel, labeled_button, secondary_button_variant};
 use crate::ui::dialogs::open_close_confirm_dialog;
 use crate::ui::tokens::{DEBUG_PANEL_WIDTH, HEADER_HEIGHT};
 use client_core::model::{AuthRevokedReason, MockPersona};
@@ -384,7 +384,7 @@ pub fn render_debug_panel(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 t!("app.debug.reset_fixtures"),
                                 Size::Small,
                             )
-                            .secondary()
+                            .custom(secondary_button_variant(cx))
                             .w_full()
                             .on_click({
                                 let store = store.clone();

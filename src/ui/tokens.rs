@@ -5,9 +5,9 @@
 //! Dark and Light modes. Centralizing these tokens makes iterative visual tuning a single-site
 //! change.
 
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, FontFeatures, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
+    App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
 use std::sync::{Arc, LazyLock};
 
@@ -255,6 +255,20 @@ pub fn setting_item_row(
         .gap_4()
         .child(header)
         .child(control)
+}
+
+/// High-contrast hover fill derived from `cx.theme().secondary`.
+///
+/// `gpui-kit`'s default Dark and Light themes assign identical or nearly identical colors to
+/// `secondary`, `secondary_hover`, and `accent`, so interactive secondary surfaces mix slightly
+/// toward `foreground` for consistent hover feedback in both themes.
+pub fn secondary_surface_hover(cx: &App) -> Hsla {
+    cx.theme().secondary.mix_oklab(cx.theme().foreground, 0.90)
+}
+
+/// High-contrast active-press fill derived from `cx.theme().secondary`.
+pub fn secondary_surface_active(cx: &App) -> Hsla {
+    cx.theme().secondary.mix_oklab(cx.theme().foreground, 0.82)
 }
 
 #[cfg(test)]

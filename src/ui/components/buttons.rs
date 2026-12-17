@@ -1,11 +1,11 @@
 //! Standardized icon-label buttons, menu rows, signal meters, and settings dropdown triggers.
 
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::tokens::{secondary_surface_active, secondary_surface_hover, tabular_numerals};
 use client_core::model::CongestionLevel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable, Size,
-    button::Button,
+    button::{Button, ButtonCustomVariant},
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
 };
@@ -386,4 +386,18 @@ pub fn setting_dropdown_button(
                 ))
             })
         })
+}
+
+/// High-contrast secondary button variant using theme-aware surface mixes.
+///
+/// `gpui-kit`'s built-in `Button::secondary()` uses near-identical normal and hover fills in Dark
+/// mode and identical fills in Light mode; this variant preserves neutral secondary styling while
+/// providing unmistakable hover and active-press feedback in both themes.
+pub fn secondary_button_variant(cx: &App) -> ButtonCustomVariant {
+    ButtonCustomVariant::new(cx)
+        .color(cx.theme().secondary)
+        .foreground(cx.theme().secondary_foreground)
+        .hover(secondary_surface_hover(cx))
+        .hover_foreground(cx.theme().foreground)
+        .active(secondary_surface_active(cx))
 }

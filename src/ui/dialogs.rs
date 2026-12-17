@@ -12,7 +12,9 @@ use crate::ui::select_items::{
     build_scope_groups,
 };
 use crate::ui::server_settings::mutes::mute_kind_label;
-use crate::ui::tokens::{DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text};
+use crate::ui::tokens::{
+    DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, secondary_surface_hover,
+};
 use client_core::model::{
     CloseWindowAction, CreateMuteInput, Mute, MuteKind, ScopeRef, ServerCard, ServerProfile,
     SnowflakeId, server_card::normalize_fingerprint,
@@ -1033,6 +1035,13 @@ struct CloseWindowDialogBody {
     tray_support: TraySupport,
 }
 
+// Edge position of a radio option row inside `CloseWindowDialogBody`'s grouped container.
+#[derive(Clone, Copy)]
+enum CloseOptionPosition {
+    Top,
+    Bottom,
+}
+
 impl CloseWindowDialogBody {
     // Renders one full-width clickable radio row inside the close-options grouped container.
     fn render_option_row(
@@ -1041,10 +1050,14 @@ impl CloseWindowDialogBody {
         radio_id: &'static str,
         option: CloseWindowAction,
         label: SharedString,
-        with_top_border: bool,
+        position: CloseOptionPosition,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let selected = self.action == option;
+        // GPUI's `overflow_hidden` clips to an axis-aligned rectangle rather than border radii, so
+        // edge rows apply a concentric inner radius (`radius_lg - 1px`) to keep hover fills inside
+        // the rounded container border.
+        let inner_radius = (cx.theme().radius_lg - px(1.)).max(px(0.));
         h_flex()
             .id(row_id)
             .w_full()
@@ -1054,10 +1067,15 @@ impl CloseWindowDialogBody {
             .items_center()
             .justify_between()
             .cursor_pointer()
-            .when(with_top_border, |row| {
-                row.border_t_1().border_color(cx.theme().border)
+            .map(|row| match position {
+                CloseOptionPosition::Top => row.rounded_tl(inner_radius).rounded_tr(inner_radius),
+                CloseOptionPosition::Bottom => row
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .rounded_bl(inner_radius)
+                    .rounded_br(inner_radius),
             })
-            .hover(|s| s.bg(cx.theme().accent.opacity(0.35)))
+            .hover(|s| s.bg(secondary_surface_hover(cx)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.action = option;
                 cx.notify();
@@ -1086,7 +1104,7 @@ impl Render for CloseWindowDialogBody {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w_full()
-            .rounded_lg()
+            .rounded(cx.theme().radius_lg)
             .bg(cx.theme().secondary)
             .border_1()
             .border_color(cx.theme().border)
@@ -1096,7 +1114,7 @@ impl Render for CloseWindowDialogBody {
                 "close-opt-hide-tray-radio",
                 CloseWindowAction::HideToTray,
                 close_hide_action_label(self.tray_support),
-                false,
+                CloseOptionPosition::Top,
                 cx,
             ))
             .child(self.render_option_row(
@@ -1104,7 +1122,7 @@ impl Render for CloseWindowDialogBody {
                 "close-opt-quit-radio",
                 CloseWindowAction::Quit,
                 t!("app.close_dialog.quit_app").into(),
-                true,
+                CloseOptionPosition::Bottom,
                 cx,
             ))
     }

@@ -28,7 +28,8 @@ pub use badges::{
 };
 pub use buttons::{
     IconLabel, context_menu_button, context_menu_button_loading, icon_label_button, labeled_button,
-    labeled_button_loading, setting_dropdown_button, signal_status_button,
+    labeled_button_loading, secondary_button_variant, setting_dropdown_button,
+    signal_status_button,
 };
 pub use forms::{
     inline_notice, render_server_card_preview, searchable_select, setting_divided_row,

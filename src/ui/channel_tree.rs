@@ -8,7 +8,8 @@ use crate::app::{
 use crate::ui::components::{
     IconLabel, SpeakingRing, VoiceMemberMuteIcons, avatar_with_status, compact_role_tag,
     context_menu_button, context_menu_button_loading, format_activity_text, presence_color,
-    presence_label, status_dot, success_tag, voice_member_mute_icons, warning_tag,
+    presence_label, secondary_button_variant, status_dot, success_tag, voice_member_mute_icons,
+    warning_tag,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
@@ -821,15 +822,13 @@ fn render_self_user_bar(
                                     .map(|(idx, st)| {
                                         let active = current_status == st;
                                         Button::new(("presence-opt", idx))
-                                            .map(
-                                                |btn| {
-                                                    if active {
-                                                        btn.secondary()
-                                                    } else {
-                                                        btn.ghost()
-                                                    }
-                                                },
-                                            )
+                                            .map(|btn| {
+                                                if active {
+                                                    btn.custom(secondary_button_variant(cx))
+                                                } else {
+                                                    btn.ghost()
+                                                }
+                                            })
                                             .w_full()
                                             .h_8()
                                             .px_2p5()
@@ -896,7 +895,7 @@ fn render_self_user_bar(
                                             Button::new(("presence-privacy-opt", idx))
                                                 .map(|btn| {
                                                     if active {
-                                                        btn.secondary()
+                                                        btn.custom(secondary_button_variant(cx))
                                                     } else {
                                                         btn.ghost()
                                                     }

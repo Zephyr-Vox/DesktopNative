@@ -7,7 +7,9 @@ use crate::ui::components::{
     context_menu_button, context_menu_button_loading, server_monogram, success_tag, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
-use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH};
+use crate::ui::tokens::{
+    POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_active, secondary_surface_hover,
+};
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -52,9 +54,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
     let rail_tool_variant = ButtonCustomVariant::new(cx)
         .color(cx.theme().transparent)
         .foreground(cx.theme().muted_foreground)
-        .hover(cx.theme().accent)
-        .hover_foreground(cx.theme().accent_foreground)
-        .active(cx.theme().secondary);
+        .hover(secondary_surface_hover(cx))
+        .hover_foreground(cx.theme().foreground)
+        .active(secondary_surface_active(cx));
 
     v_flex()
         .w(SERVER_RAIL_WIDTH)
@@ -157,8 +159,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 })
                                 .when(!is_active, |this| {
                                     this.hover(|s| {
-                                        s.bg(cx.theme().accent)
-                                            .text_color(cx.theme().accent_foreground)
+                                        s.bg(secondary_surface_hover(cx))
+                                            .text_color(cx.theme().foreground)
                                     })
                                 })
                                 .child(server_monogram(&srv.display_name))
