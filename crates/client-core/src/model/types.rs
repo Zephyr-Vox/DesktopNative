@@ -952,10 +952,11 @@ impl LocalAiNoiseSuppressionMode {
     /// All selectable AI noise suppression modes ordered from off to highest quality.
     pub const ALL: [Self; 4] = [Self::Off, Self::Auto, Self::Fast, Self::Quality];
 
-    /// Returns `true` when any neural denoiser mode is active.
-    pub const fn is_enabled(self) -> bool {
-        !matches!(self, Self::Off)
-    }
+    // Disabled: neural noise suppression is currently inactive.
+    // /// Returns `true` when any neural denoiser mode is active.
+    // pub const fn is_enabled(self) -> bool {
+    //     !matches!(self, Self::Off)
+    // }
 
     /// Stable string key used by settings controls and serialization.
     pub const fn as_str(self) -> &'static str {
@@ -1530,9 +1531,8 @@ pub struct LocalAudioSettings {
     pub opus_ptime_ms: u16,
     /// Whether to lower frame rate automatically on `CongestionLevel::Overloaded`.
     pub auto_overload_downgrade: bool,
-    /// Neural/AI background noise suppression mode (`Off`, `Auto`, `Fast`, `Quality`).
-    ///
-    /// Mutually exclusive with [`Self::noise_suppression`].
+    /// Neural/AI background noise suppression mode (`Off`, `Auto`, `Fast`, `Quality`), currently
+    /// forced to [`LocalAiNoiseSuppressionMode::Off`].
     pub ai_noise_suppression: LocalAiNoiseSuppressionMode,
     /// Acoustic echo cancellation toggle.
     pub aec_enabled: bool,
@@ -1558,32 +1558,34 @@ impl LocalAudioSettings {
         self.mute_state.is_deafened()
     }
 
-    /// Updates AI noise suppression mode while enforcing mutual exclusion: enabling any AI mode
-    /// automatically resets classical [`Self::noise_suppression`] to [`LocalNoiseSuppressionLevel::Off`].
-    pub fn set_ai_noise_suppression(&mut self, mode: LocalAiNoiseSuppressionMode) {
-        self.ai_noise_suppression = mode;
-        if mode.is_enabled() {
-            self.noise_suppression = LocalNoiseSuppressionLevel::Off;
-        }
-    }
+    // AI noise suppression is temporarily disabled; keep mutual-exclusion setters commented out.
+    // /// Updates AI noise suppression mode while enforcing mutual exclusion: enabling any AI mode
+    // /// automatically resets classical [`Self::noise_suppression`] to [`LocalNoiseSuppressionLevel::Off`].
+    // pub fn set_ai_noise_suppression(&mut self, mode: LocalAiNoiseSuppressionMode) {
+    //     self.ai_noise_suppression = mode;
+    //     if mode.is_enabled() {
+    //         self.noise_suppression = LocalNoiseSuppressionLevel::Off;
+    //     }
+    // }
 
-    /// Updates classical background noise suppression level while enforcing mutual exclusion:
-    /// enabling any non-`Off` level automatically disables [`Self::ai_noise_suppression`].
+    /// Updates classical background noise suppression level while keeping disabled
+    /// [`Self::ai_noise_suppression`] forced to [`LocalAiNoiseSuppressionMode::Off`].
     pub fn set_noise_suppression(&mut self, level: LocalNoiseSuppressionLevel) {
         self.noise_suppression = level;
-        if level != LocalNoiseSuppressionLevel::Off {
-            self.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
-        }
+        // if level != LocalNoiseSuppressionLevel::Off {
+        //     self.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
+        // }
+        self.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
     }
 
-    /// Enforces mutual exclusion after loading or manually editing `settings.json`: if both AI
-    /// and classical noise suppression are active simultaneously, AI noise suppression takes
-    /// precedence and classical noise suppression is forced to [`LocalNoiseSuppressionLevel::Off`].
-    pub fn enforce_noise_suppression_exclusivity(&mut self) {
-        if self.ai_noise_suppression.is_enabled() {
-            self.noise_suppression = LocalNoiseSuppressionLevel::Off;
-        }
-    }
+    // /// Enforces mutual exclusion after loading or manually editing `settings.json`: if both AI
+    // /// and classical noise suppression are active simultaneously, AI noise suppression takes
+    // /// precedence and classical noise suppression is forced to [`LocalNoiseSuppressionLevel::Off`].
+    // pub fn enforce_noise_suppression_exclusivity(&mut self) {
+    //     if self.ai_noise_suppression.is_enabled() {
+    //         self.noise_suppression = LocalNoiseSuppressionLevel::Off;
+    //     }
+    // }
 }
 
 impl Default for LocalAudioSettings {
@@ -2205,27 +2207,25 @@ mod tests {
             LocalNoiseSuppressionLevel::Moderate
         );
 
-        // Enabling AI NS automatically disables classical NS.
-        audio.set_ai_noise_suppression(LocalAiNoiseSuppressionMode::Auto);
-        assert_eq!(
-            audio.ai_noise_suppression,
-            LocalAiNoiseSuppressionMode::Auto
-        );
-        assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
+        // AI noise suppression is temporarily disabled; mutual-exclusion tests are commented out.
+        // audio.set_ai_noise_suppression(LocalAiNoiseSuppressionMode::Auto);
+        // assert_eq!(
+        //     audio.ai_noise_suppression,
+        //     LocalAiNoiseSuppressionMode::Auto
+        // );
+        // assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
 
-        // Enabling classical NS automatically disables AI NS.
         audio.set_noise_suppression(LocalNoiseSuppressionLevel::High);
         assert_eq!(audio.ai_noise_suppression, LocalAiNoiseSuppressionMode::Off);
         assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::High);
 
-        // Manual conflict guard: AI NS wins and clears classical NS.
-        audio.ai_noise_suppression = LocalAiNoiseSuppressionMode::Quality;
-        audio.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
-        audio.enforce_noise_suppression_exclusivity();
-        assert_eq!(
-            audio.ai_noise_suppression,
-            LocalAiNoiseSuppressionMode::Quality
-        );
-        assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
+        // audio.ai_noise_suppression = LocalAiNoiseSuppressionMode::Quality;
+        // audio.noise_suppression = LocalNoiseSuppressionLevel::VeryHigh;
+        // audio.enforce_noise_suppression_exclusivity();
+        // assert_eq!(
+        //     audio.ai_noise_suppression,
+        //     LocalAiNoiseSuppressionMode::Quality
+        // );
+        // assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
     }
 }

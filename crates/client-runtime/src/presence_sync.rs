@@ -3,9 +3,9 @@
 use crate::activity_fsm::{ActivityFsm, PublishedActivity};
 use crate::convert::{core_presence_to_sdk, sdk_error_to_app_error};
 use crate::server_actor::{RuntimeShared, ServerSlot};
-use client_core::model::{
-    ActivityKind, ActivityPrivacy, AppError, PresenceStatus, UserActivity, UserPresence,
-};
+use client_core::model::{ActivityPrivacy, AppError, PresenceStatus, UserActivity, UserPresence};
+// Neural noise suppression auto-mode game activity sync is temporarily disabled.
+// use client_core::model::ActivityKind;
 use client_core::runtime::{EventReceiver, event_channel};
 use client_platform::PowerNetworkEvent;
 use std::sync::Arc;
@@ -156,16 +156,17 @@ pub fn spawn_activity_coordinator(
     cmd_tx
 }
 
-fn sync_audio_game_activity(shared: &RuntimeShared, published: Option<&PublishedActivity>) {
-    let game_active = published.is_some_and(|act| act.kind == ActivityKind::Playing);
-    shared.audio.set_game_active(game_active);
-}
+// AI noise suppression auto-mode game activity sync is temporarily disabled.
+// fn sync_audio_game_activity(shared: &RuntimeShared, published: Option<&PublishedActivity>) {
+//     let game_active = published.is_some_and(|act| act.kind == ActivityKind::Playing);
+//     shared.audio.set_game_active(game_active);
+// }
 
 async fn apply_published_to_servers(
     shared: &Arc<RuntimeShared>,
     next_pub: Option<PublishedActivity>,
 ) {
-    sync_audio_game_activity(shared, next_pub.as_ref());
+    // sync_audio_game_activity(shared, next_pub.as_ref());
     if let Some(ref act) = next_pub {
         tracing::info!(
             target: "client_runtime::activity",
@@ -194,7 +195,7 @@ async fn apply_published_to_servers(
 }
 
 async fn best_effort_sleep_clear(shared: &Arc<RuntimeShared>, next_pub: Option<PublishedActivity>) {
-    sync_audio_game_activity(shared, next_pub.as_ref());
+    // sync_audio_game_activity(shared, next_pub.as_ref());
     {
         let mut guard = shared
             .published_activity
@@ -252,7 +253,7 @@ fn invalidate_server_projections(
     shared: &Arc<RuntimeShared>,
     current_pub: Option<PublishedActivity>,
 ) {
-    sync_audio_game_activity(shared, current_pub.as_ref());
+    // sync_audio_game_activity(shared, current_pub.as_ref());
     {
         let mut guard = shared
             .published_activity

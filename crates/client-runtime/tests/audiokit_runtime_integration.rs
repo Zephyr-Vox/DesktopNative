@@ -706,92 +706,93 @@ async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn auto_ai_noise_suppression_hot_switches_on_game_activity_without_error() {
-    use client_core::model::{LocalAiNoiseSuppressionMode, LocalNoiseSuppressionLevel};
-
-    let host = Arc::new(VirtualAudioHost::new());
-    let mut audio = LocalAudioSettings {
-        input_mode: LocalInputMode::PushToTalk,
-        aec_enabled: false,
-        agc_enabled: false,
-        ..LocalAudioSettings::default()
-    };
-    audio.set_ai_noise_suppression(LocalAiNoiseSuppressionMode::Auto);
-    assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
-
-    let (dir, runtime, _channels, engine, _server_id, _ws, _udp) =
-        connect_and_join_voice("auto-ai-ns", Arc::clone(&host) as _, audio).await;
-
-    let mut mic_in = host.take_mic_ingress().expect("virtual mic opened");
-    let tone = sine_mono(48_000, 480, 440.0, 0.25);
-    runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
-
-    // 1. Outside games: Auto uses DeepFilterNet3.
-    let initial_pkts = engine
-        .engine_telemetry()
-        .map_or(0, |t| t.capture_stats.packets);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < deadline
-        && engine
-            .engine_telemetry()
-            .is_none_or(|t| t.capture_stats.packets <= initial_pkts + 1)
-    {
-        mic_in.begin_callback();
-        for &s in &tone {
-            mic_in.push(&[s], None, CaptureFlags::default());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let telem_idle = engine.engine_telemetry().expect("telemetry");
-    assert!(telem_idle.capture_stats.packets > initial_pkts + 1);
-    assert_eq!(telem_idle.last_error, None);
-
-    // 2. Game becomes active: Auto switches to lightweight RNNoise cleanly.
-    engine.set_game_active(true);
-    let before_game_pkts = engine
-        .engine_telemetry()
-        .map_or(0, |t| t.capture_stats.packets);
-    let game_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < game_deadline
-        && engine
-            .engine_telemetry()
-            .is_none_or(|t| t.capture_stats.packets <= before_game_pkts + 2)
-    {
-        mic_in.begin_callback();
-        for &s in &tone {
-            mic_in.push(&[s], None, CaptureFlags::default());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let telem_game = engine.engine_telemetry().expect("telemetry");
-    assert!(telem_game.capture_stats.packets > before_game_pkts + 2);
-    assert_eq!(telem_game.last_error, None);
-
-    // 3. Game exits: Auto switches back to DeepFilterNet3 cleanly.
-    engine.set_game_active(false);
-    let after_game_pkts = engine
-        .engine_telemetry()
-        .map_or(0, |t| t.capture_stats.packets);
-    let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-    while tokio::time::Instant::now() < exit_deadline
-        && engine
-            .engine_telemetry()
-            .is_none_or(|t| t.capture_stats.packets <= after_game_pkts + 2)
-    {
-        mic_in.begin_callback();
-        for &s in &tone {
-            mic_in.push(&[s], None, CaptureFlags::default());
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    let telem_exit = engine.engine_telemetry().expect("telemetry");
-    assert!(telem_exit.capture_stats.packets > after_game_pkts + 2);
-    assert_eq!(telem_exit.last_error, None);
-
-    runtime.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
-}
+// AI noise suppression is temporarily disabled; keep auto hot-switch test commented out.
+// #[tokio::test]
+// async fn auto_ai_noise_suppression_hot_switches_on_game_activity_without_error() {
+//     use client_core::model::{LocalAiNoiseSuppressionMode, LocalNoiseSuppressionLevel};
+//
+//     let host = Arc::new(VirtualAudioHost::new());
+//     let mut audio = LocalAudioSettings {
+//         input_mode: LocalInputMode::PushToTalk,
+//         aec_enabled: false,
+//         agc_enabled: false,
+//         ..LocalAudioSettings::default()
+//     };
+//     audio.set_ai_noise_suppression(LocalAiNoiseSuppressionMode::Auto);
+//     assert_eq!(audio.noise_suppression, LocalNoiseSuppressionLevel::Off);
+//
+//     let (dir, runtime, _channels, engine, _server_id, _ws, _udp) =
+//         connect_and_join_voice("auto-ai-ns", Arc::clone(&host) as _, audio).await;
+//
+//     let mut mic_in = host.take_mic_ingress().expect("virtual mic opened");
+//     let tone = sine_mono(48_000, 480, 440.0, 0.25);
+//     runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
+//
+//     // 1. Outside games: Auto uses DeepFilterNet3.
+//     let initial_pkts = engine
+//         .engine_telemetry()
+//         .map_or(0, |t| t.capture_stats.packets);
+//     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+//     while tokio::time::Instant::now() < deadline
+//         && engine
+//             .engine_telemetry()
+//             .is_none_or(|t| t.capture_stats.packets <= initial_pkts + 1)
+//     {
+//         mic_in.begin_callback();
+//         for &s in &tone {
+//             mic_in.push(&[s], None, CaptureFlags::default());
+//         }
+//         tokio::time::sleep(Duration::from_millis(10)).await;
+//     }
+//     let telem_idle = engine.engine_telemetry().expect("telemetry");
+//     assert!(telem_idle.capture_stats.packets > initial_pkts + 1);
+//     assert_eq!(telem_idle.last_error, None);
+//
+//     // 2. Game becomes active: Auto switches to lightweight RNNoise cleanly.
+//     engine.set_game_active(true);
+//     let before_game_pkts = engine
+//         .engine_telemetry()
+//         .map_or(0, |t| t.capture_stats.packets);
+//     let game_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+//     while tokio::time::Instant::now() < game_deadline
+//         && engine
+//             .engine_telemetry()
+//             .is_none_or(|t| t.capture_stats.packets <= before_game_pkts + 2)
+//     {
+//         mic_in.begin_callback();
+//         for &s in &tone {
+//             mic_in.push(&[s], None, CaptureFlags::default());
+//         }
+//         tokio::time::sleep(Duration::from_millis(10)).await;
+//     }
+//     let telem_game = engine.engine_telemetry().expect("telemetry");
+//     assert!(telem_game.capture_stats.packets > before_game_pkts + 2);
+//     assert_eq!(telem_game.last_error, None);
+//
+//     // 3. Game exits: Auto switches back to DeepFilterNet3 cleanly.
+//     engine.set_game_active(false);
+//     let after_game_pkts = engine
+//         .engine_telemetry()
+//         .map_or(0, |t| t.capture_stats.packets);
+//     let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+//     while tokio::time::Instant::now() < exit_deadline
+//         && engine
+//             .engine_telemetry()
+//             .is_none_or(|t| t.capture_stats.packets <= after_game_pkts + 2)
+//     {
+//         mic_in.begin_callback();
+//         for &s in &tone {
+//             mic_in.push(&[s], None, CaptureFlags::default());
+//         }
+//         tokio::time::sleep(Duration::from_millis(10)).await;
+//     }
+//     let telem_exit = engine.engine_telemetry().expect("telemetry");
+//     assert!(telem_exit.capture_stats.packets > after_game_pkts + 2);
+//     assert_eq!(telem_exit.last_error, None);
+//
+//     runtime.shutdown().await;
+//     let _ = std::fs::remove_dir_all(&dir);
+// }
 
 #[tokio::test]
 async fn os_default_device_change_reopens_only_when_following_system_default() {

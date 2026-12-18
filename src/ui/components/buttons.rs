@@ -452,13 +452,14 @@ pub fn setting_dropdown_button(
     current_value: SharedString,
     size: Size,
     on_select: impl Fn(SharedString, &mut App) + 'static,
-) -> impl IntoElement {
+) -> SettingDropdownButton {
     SettingDropdownButton {
         id: id.into(),
         accessible_title: accessible_title.into(),
         options,
         current_value,
         size,
+        disabled: false,
         on_select: Rc::new(on_select),
     }
 }
@@ -466,23 +467,31 @@ pub fn setting_dropdown_button(
 // Selection handler invoked with the chosen option key.
 type DropdownSelectCallback = Rc<dyn Fn(SharedString, &mut App)>;
 
-// Tracks `DropdownMenuPopover` open state so `HoverButton` yields to native selected styling
-// whenever the menu is open instead of painting animated resting/hover styles over it.
+/// Native `gpui-kit` settings dropdown trigger returned by [`setting_dropdown_button`].
+///
+/// Tracks `DropdownMenuPopover` open state so `HoverButton` yields to native selected styling
+/// whenever the menu is open instead of painting animated resting/hover styles over it.
 #[derive(IntoElement)]
-struct SettingDropdownButton {
+pub struct SettingDropdownButton {
     id: ElementId,
     accessible_title: SharedString,
     options: Vec<(SharedString, SharedString)>,
     current_value: SharedString,
     size: Size,
+    disabled: bool,
     on_select: DropdownSelectCallback,
+}
+
+impl SettingDropdownButton {
+    /// Disables the dropdown trigger and suppresses its popup menu when `disabled` is `true`.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 impl RenderOnce for SettingDropdownButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let open_state =
-            window.use_keyed_state((self.id.clone(), "dropdown-open"), cx, |_, _| false);
-        let is_open = *open_state.read(cx);
         let selected_label = self
             .options
             .iter()
@@ -490,10 +499,24 @@ impl RenderOnce for SettingDropdownButton {
             .map(|(_, label)| label.clone())
             .unwrap_or_else(|| self.current_value.clone());
         let title = self.accessible_title;
+        let size = self.size;
+
+        if self.disabled {
+            return hover_button(self.id, HoverButtonKind::Outline, move |btn| {
+                btn.accessibility_label(format!("{title}: {selected_label}"))
+                    .label(selected_label)
+                    .dropdown_caret(true)
+                    .with_size(size)
+            })
+            .disabled(true);
+        }
+
+        let open_state =
+            window.use_keyed_state((self.id.clone(), "dropdown-open"), cx, |_, _| false);
+        let is_open = *open_state.read(cx);
         let options = self.options;
         let current_value = self.current_value;
         let on_select = self.on_select;
-        let size = self.size;
 
         hover_button(self.id, HoverButtonKind::Outline, move |btn| {
             btn.accessibility_label(format!("{title}: {selected_label}"))
