@@ -4,7 +4,6 @@
 use client_core::model::{ActivityPrivacy, ClientSettings, ServerCard};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::Notify;
@@ -15,8 +14,6 @@ const REGISTRY_VERSION: u32 = 1;
 
 /// Current on-disk JSON schema version for `settings.json`.
 const SETTINGS_VERSION: u32 = 1;
-
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// One saved server entry stored in `servers.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,61 +85,37 @@ pub fn generate_server_id() -> String {
     format!("srv-{suffix}")
 }
 
-/// Atomically writes raw `bytes` to `path` via a unique sibling temp file and rename.
+/// Atomically writes raw `bytes` to `path` via a unique sibling temp file, `sync_all`, and rename.
 pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("create directory {}: {err}", parent.display()))?;
-    }
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
-
-    std::fs::write(&tmp_path, bytes)
-        .map_err(|err| format!("write {}: {err}", tmp_path.display()))?;
-
-    #[cfg(windows)]
-    {
-        if std::fs::rename(&tmp_path, path).is_err() {
-            // Windows `MoveFile` fails when the target file already exists; remove and retry.
-            let _ = std::fs::remove_file(path);
-            if let Err(err) = std::fs::rename(&tmp_path, path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                return Err(format!(
-                    "rename {} -> {}: {err}",
-                    tmp_path.display(),
-                    path.display()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        std::fs::rename(&tmp_path, path).map_err(|err| {
-            let _ = std::fs::remove_file(&tmp_path);
-            format!("rename {} -> {}: {err}", tmp_path.display(), path.display())
-        })
-    }
+    client_platform::write_file_atomic(path, bytes, false).map_err(|err| err.to_string())
 }
 
 // Reads and deserializes a JSON state file, returning `None` when absent or invalid.
 fn load_json_file<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
     match std::fs::read_to_string(path) {
-        Ok(raw) => match serde_json::from_str::<T>(&raw) {
-            Ok(parsed) => Some(parsed),
-            Err(err) => {
+        Ok(raw) => {
+            let trimmed = raw.strip_prefix('\u{feff}').unwrap_or(&raw).trim();
+            if trimmed.is_empty() {
                 tracing::warn!(
                     target: "client_runtime::persistence",
                     path = %path.display(),
-                    %err,
-                    "failed to parse {label}; using defaults"
+                    "{label} is empty; using defaults"
                 );
-                None
+                return None;
             }
-        },
+            match serde_json::from_str::<T>(trimmed) {
+                Ok(parsed) => Some(parsed),
+                Err(err) => {
+                    tracing::warn!(
+                        target: "client_runtime::persistence",
+                        path = %path.display(),
+                        %err,
+                        "failed to parse {label}; using defaults"
+                    );
+                    None
+                }
+            }
+        }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             tracing::warn!(

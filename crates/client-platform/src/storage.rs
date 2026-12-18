@@ -1,7 +1,14 @@
 //! Operating system storage path resolution for configuration, state, and cache files.
 
 use crate::PlatformError;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const RENAME_RETRY_ATTEMPTS: usize = 5;
+const RENAME_RETRY_DELAY: Duration = Duration::from_millis(25);
 
 /// Application directory name under OS user config/data roots.
 pub const APP_DIR_NAME: &str = "ZephyrVox";
@@ -162,4 +169,68 @@ impl StoragePaths for FixedStoragePaths {
             cache_dir: self.root.join("cache"),
         })
     }
+}
+
+/// Atomically writes `bytes` to `path` via a unique sibling temp file, `sync_all`, and bounded
+/// rename retries (handling transient antivirus/indexing locks on Windows).
+///
+/// When `restricted_mode` is `true`, creates the temp file with `0600` permissions on Unix so
+/// sensitive payloads (such as auth tokens) are never briefly world-readable.
+pub fn write_file_atomic(
+    path: &Path,
+    bytes: &[u8],
+    restricted_mode: bool,
+) -> Result<(), PlatformError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| PlatformError::Io(format!("create {}: {err}", parent.display())))?;
+    }
+
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("state");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if restricted_mode {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        #[cfg(not(unix))]
+        let _ = restricted_mode;
+
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|err| PlatformError::Io(format!("create {}: {err}", tmp_path.display())))?;
+        file.write_all(bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|err| {
+                let _ = std::fs::remove_file(&tmp_path);
+                PlatformError::Io(format!("write {}: {err}", tmp_path.display()))
+            })?;
+    }
+
+    let mut last_err = None;
+    for attempt in 0..RENAME_RETRY_ATTEMPTS {
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt + 1 < RENAME_RETRY_ATTEMPTS => {
+                last_err = Some(err);
+                std::thread::sleep(RENAME_RETRY_DELAY);
+            }
+            Err(err) => {
+                last_err = Some(err);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp_path);
+    let err = last_err.expect("rename retry loop runs at least once");
+    Err(PlatformError::Io(format!(
+        "rename {} -> {}: {err}",
+        tmp_path.display(),
+        path.display()
+    )))
 }

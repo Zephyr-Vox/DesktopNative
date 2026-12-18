@@ -51,6 +51,7 @@ pub use resources::{RESOURCES_DIR_ENV, resolve_resource_file, resource_root_cand
 pub use secrets::{FileSecretStore, MemorySecretStore, SecretStore, StoredTokenPair};
 pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,
+    write_file_atomic,
 };
 pub use tray::{NoopSystemTray, SystemTray, TrayAction, TrayLabels, TrayState};
 pub use uninstall::cleanup_all_user_data_and_registry;

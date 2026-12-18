@@ -40,17 +40,25 @@ impl CredentialStore for PlatformCredentialStore {
                     .saturating_sub(stored.server_time)
                     .max(1)
             };
-            let pair = TokenPair::from_wire(
+            match TokenPair::from_wire(
                 stored.access_token,
                 stored.refresh_token,
                 expires_in_ms,
                 stored.access_expires_at,
                 stored.server_time,
-            )
-            .map_err(|err| {
-                CredentialStoreError::Storage(format!("corrupt stored token pair: {err}"))
-            })?;
-            Ok(Some(pair))
+            ) {
+                Ok(pair) => Ok(Some(pair)),
+                Err(err) => {
+                    tracing::warn!(
+                        target: "client_runtime::credentials",
+                        server_id = %self.server_id,
+                        %err,
+                        "discarding corrupt stored token pair"
+                    );
+                    let _ = self.store.clear_tokens(&self.server_id);
+                    Ok(None)
+                }
+            }
         })
     }
 
