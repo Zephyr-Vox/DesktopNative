@@ -432,10 +432,25 @@ impl AppStore {
     /// Opens or repositions the right-click member context menu at the cursor click position,
     /// using cached admin user details when available and triggering an async fetch otherwise.
     pub fn open_member_menu(&mut self, menu: MemberContextMenu, cx: &mut Context<Self>) {
-        let can_read = self
+        let (can_read, member_avatar) = self
             .snapshot
             .as_ref()
-            .is_some_and(|s| s.has_server_perm(Permission::UserRead));
+            .map(|s| {
+                let avatar = if s.self_state.id == menu.user_id {
+                    s.self_state.avatar.clone()
+                } else {
+                    s.users
+                        .iter()
+                        .find(|u| u.id == menu.user_id)
+                        .and_then(|u| u.avatar.clone())
+                };
+                (s.has_server_perm(Permission::UserRead), avatar)
+            })
+            .unwrap_or((false, None));
+        if let Some(avatar) = member_avatar {
+            let sid = self.active_server_id.clone();
+            self.prefetch_avatar(&sid, &avatar, cx);
+        }
         self.member_menu_detail = if can_read {
             if let Some(users) = self.admin_cache.users.data() {
                 users.iter().find(|u| u.id == menu.user_id).cloned()

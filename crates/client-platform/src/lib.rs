@@ -17,6 +17,7 @@ pub mod desktop_capture;
 pub mod hotkeys;
 pub mod notifications;
 pub mod power;
+pub mod resources;
 pub mod secrets;
 pub mod storage;
 pub mod tray;
@@ -45,6 +46,7 @@ pub use notifications::{
     DesktopNotification, DesktopNotificationService, NoopNotificationService, NotificationUrgency,
 };
 pub use power::{NoopPowerNetworkMonitor, PowerNetworkEvent, PowerNetworkMonitor};
+pub use resources::{RESOURCES_DIR_ENV, resolve_resource_file, resource_root_candidates};
 pub use secrets::{FileSecretStore, MemorySecretStore, SecretStore, StoredTokenPair};
 pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,

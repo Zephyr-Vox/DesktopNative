@@ -1,66 +1,128 @@
-//! Embedded MiSans font bundle and global theme font registration.
+//! External 2-weight MiSans font loader and global theme typography registration.
+//!
+//! Font files (`MiSans-Medium.otf` and `MiSans-Bold.otf`, subsetted to cover Latin, common
+//! symbols, punctuation, Kana, and GB2312 Chinese) are distributed externally under
+//! `<resources>/fonts/` so they do not bloat the main executable's `.rodata` section. Rare
+//! characters outside the subset fall back seamlessly to native OS system fonts.
 
+use client_platform::resolve_resource_file;
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight};
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Primary global font family covering both Latin and Simplified Chinese glyphs.
+/// Primary bundled font family covering Latin and common Simplified Chinese glyphs.
 pub const APP_FONT_FAMILY: &str = "MiSans";
 
-/// Secondary fallback font family kept registered for GPUI's built-in default font probe
-/// and extended Latin/Greek/Cyrillic coverage.
-pub const FALLBACK_FONT_FAMILY: &str = "Noto Sans";
+// External 2-weight MiSans OpenType filenames located under `<resources>/fonts/`.
+const EXTERNAL_FONT_PATHS: [&str; 2] = ["fonts/MiSans-Medium.otf", "fonts/MiSans-Bold.otf"];
 
-/// Embedded MiSans Medium (OS/2 weight 380, matched for CSS `400` normal body text).
-const MISANS_MEDIUM: &[u8] = include_bytes!("../assets/fonts/MiSans-Medium.otf");
+// Records whether at least one external MiSans face was successfully registered at startup.
+static EXTERNAL_FONTS_LOADED: AtomicBool = AtomicBool::new(false);
 
-/// Embedded MiSans Demibold (OS/2 weight 450, matched for CSS `500` medium emphasis).
-const MISANS_DEMIBOLD: &[u8] = include_bytes!("../assets/fonts/MiSans-Demibold.otf");
-
-/// Embedded MiSans Bold (OS/2 weight 630, matched for CSS `600`/`700` headings and emphasis).
-const MISANS_BOLD: &[u8] = include_bytes!("../assets/fonts/MiSans-Bold.otf");
-
-/// Embedded Noto Sans Regular (400) TrueType font bytes for GPUI fallback resolution.
-const NOTO_SANS_LATIN_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Regular.ttf");
-
-/// Registers all embedded MiSans weights (plus the Latin `Noto Sans` fallback)
-/// with the GPUI text system.
-///
-/// Call this before [`gpui_kit::init`] so both GPUI's built-in fallback font probe and
-/// our global `MiSans` UI typography resolve deterministically without falling back
-/// to mismatched system CJK/serif fonts.
-pub fn load_embedded_fonts(cx: &App) {
-    let fonts = vec![
-        Cow::Borrowed(MISANS_MEDIUM),
-        Cow::Borrowed(MISANS_DEMIBOLD),
-        Cow::Borrowed(MISANS_BOLD),
-        Cow::Borrowed(NOTO_SANS_LATIN_REGULAR),
-    ];
-    if let Err(err) = cx.text_system().add_fonts(fonts) {
-        tracing::error!("failed to load embedded MiSans fonts: {err:#}");
+// Returns OS-native fallback families for rare CJK / extended scripts outside the MiSans subset,
+// and as the primary UI family when external font files are absent.
+fn platform_fallback_fonts() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &["Microsoft YaHei UI", "Segoe UI"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        &["PingFang SC", ".AppleSystemUIFont"]
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        &["Noto Sans CJK SC", "Noto Sans", "DejaVu Sans"]
     }
 }
 
-/// Builds the root [`Font`] descriptor using [`APP_FONT_FAMILY`] with an explicit
-/// fallback chain including [`FALLBACK_FONT_FAMILY`].
+// Returns the active primary UI font family (`MiSans` when loaded, otherwise the OS default).
+fn active_primary_font_family() -> &'static str {
+    if EXTERNAL_FONTS_LOADED.load(Ordering::Acquire) {
+        APP_FONT_FAMILY
+    } else {
+        platform_fallback_fonts()[0]
+    }
+}
+
+/// Loads the external 2-weight MiSans font files from `<resources>/fonts/` and registers them
+/// with the GPUI text system.
+///
+/// Call this before [`gpui_kit::init`] so GPUI's global typography resolves `MiSans`
+/// deterministically. Passing owned buffers ensures temporary read allocations are freed
+/// immediately after the OS font loader ingests them. Missing font files log a warning and
+/// fall back cleanly to native OS UI fonts.
+pub fn load_external_fonts(cx: &App) {
+    let mut loaded_blobs: Vec<Cow<'static, [u8]>> = Vec::with_capacity(EXTERNAL_FONT_PATHS.len());
+
+    for rel_path in EXTERNAL_FONT_PATHS {
+        let Some(path) = resolve_resource_file(rel_path) else {
+            tracing::warn!(
+                target: "desktop_native::fonts",
+                path = rel_path,
+                "external font file not found; falling back to system fonts if unavailable"
+            );
+            continue;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => loaded_blobs.push(Cow::Owned(bytes)),
+            Err(err) => {
+                tracing::warn!(
+                    target: "desktop_native::fonts",
+                    path = %path.display(),
+                    %err,
+                    "failed to read external font file"
+                );
+            }
+        }
+    }
+
+    if loaded_blobs.len() < EXTERNAL_FONT_PATHS.len() {
+        EXTERNAL_FONTS_LOADED.store(false, Ordering::Release);
+        return;
+    }
+
+    match cx.text_system().add_fonts(loaded_blobs) {
+        Ok(()) => {
+            EXTERNAL_FONTS_LOADED.store(true, Ordering::Release);
+        }
+        Err(err) => {
+            EXTERNAL_FONTS_LOADED.store(false, Ordering::Release);
+            tracing::error!(
+                target: "desktop_native::fonts",
+                "failed to register external MiSans fonts: {err:#}"
+            );
+        }
+    }
+}
+
+/// Builds the root [`Font`] descriptor using [`APP_FONT_FAMILY`] (when loaded) with an explicit
+/// OS-native fallback chain for rare characters outside the MiSans subset.
 pub fn app_root_font() -> Font {
+    let primary = active_primary_font_family();
+    let mut fallbacks = Vec::with_capacity(1 + platform_fallback_fonts().len());
+    fallbacks.push(primary.to_string());
+    for &family in platform_fallback_fonts() {
+        if family != primary {
+            fallbacks.push(family.to_string());
+        }
+    }
     Font {
-        family: APP_FONT_FAMILY.into(),
+        family: primary.into(),
         features: FontFeatures::default(),
-        fallbacks: Some(FontFallbacks::from_fonts(vec![
-            APP_FONT_FAMILY.to_string(),
-            FALLBACK_FONT_FAMILY.to_string(),
-        ])),
+        fallbacks: Some(FontFallbacks::from_fonts(fallbacks)),
         weight: FontWeight::NORMAL,
         style: FontStyle::Normal,
     }
 }
 
-/// Applies [`APP_FONT_FAMILY`] globally to `gpui-component` and `gpui-base` theme tokens.
+/// Applies the active primary font family globally to `gpui-component` and `gpui-base` theme tokens.
 pub fn apply_global_font(cx: &mut App) {
+    let family = active_primary_font_family();
     Theme::update(cx, |theme| {
-        theme.font_family = APP_FONT_FAMILY.into();
-        theme.mono_font_family = APP_FONT_FAMILY.into();
+        theme.font_family = family.into();
+        theme.mono_font_family = family.into();
     });
 }
 
@@ -69,10 +131,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_font_blobs_have_valid_opentype_headers() {
-        assert!(MISANS_MEDIUM.starts_with(b"OTTO"));
-        assert!(MISANS_DEMIBOLD.starts_with(b"OTTO"));
-        assert!(MISANS_BOLD.starts_with(b"OTTO"));
-        assert!(NOTO_SANS_LATIN_REGULAR.starts_with(&[0x00, 0x01, 0x00, 0x00]));
+    fn external_misans_font_files_have_valid_opentype_headers() {
+        for rel_path in EXTERNAL_FONT_PATHS {
+            let path = resolve_resource_file(rel_path)
+                .unwrap_or_else(|| panic!("expected external font file at {rel_path}"));
+            let bytes = std::fs::read(&path).expect("read external font");
+            assert!(
+                bytes.starts_with(b"OTTO"),
+                "expected CFF OpenType header in {}",
+                path.display()
+            );
+            assert!(
+                bytes.windows(4).any(|w| w == b"tnum"),
+                "expected tabular-numeral (`tnum`) OpenType feature in {}",
+                path.display()
+            );
+        }
     }
 }

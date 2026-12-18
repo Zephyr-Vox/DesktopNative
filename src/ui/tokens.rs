@@ -112,7 +112,7 @@ pub fn tabular_numerals() -> FontFeatures {
 }
 
 // ---------------------------------------------------------------------------
-// Semantic Typography Builders (GPUI `rem` Scale + 3-Weight MiSans Hierarchy)
+// Semantic Typography Builders (GPUI `rem` Scale + 2-Weight MiSans Hierarchy)
 // ---------------------------------------------------------------------------
 
 /// Renders muted `text_xs` (`12px`, `400`) metadata, captions, and secondary status text.

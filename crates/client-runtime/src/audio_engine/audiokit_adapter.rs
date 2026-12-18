@@ -1,6 +1,6 @@
 //! Production [`AudioEngine`] adapter backed by `audiokit-engine`.
 
-use crate::audio_engine::cues::{DecodedCueBank, decode_embedded_cues};
+use crate::audio_engine::cues::LazyCueBank;
 use crate::audio_engine::mapping::{
     DEFAULT_MAX_PAYLOAD_BYTES, inspect_opus_packet_duration, map_device_id, map_settings,
     parse_desktop_capture_target, percent_to_gain, source_key_for, stream_kind_for,
@@ -303,7 +303,7 @@ struct AdapterState {
 pub struct AudioKitEngine {
     engine: Arc<StdMutex<Option<KitEngine>>>,
     shared: Arc<BridgeShared>,
-    cues: DecodedCueBank,
+    cues: LazyCueBank,
     state: StdMutex<AdapterState>,
 }
 
@@ -325,7 +325,7 @@ impl AudioKitEngine {
         });
         let kit_settings = map_settings(&initial_settings, false, false, DEFAULT_MAX_PAYLOAD_BYTES);
         let engine = KitEngine::start_standby_with_host(host, kit_settings, Some(sink))?;
-        let cues = decode_embedded_cues();
+        let cues = LazyCueBank::new();
 
         Ok(Self {
             engine: Arc::new(StdMutex::new(Some(engine))),
@@ -739,10 +739,10 @@ impl AudioEngine for AudioKitEngine {
     }
 
     fn play_cue(&self, cue: SoundCue) {
-        if let Some(pcm) = self.cues[cue.index()].as_ref() {
+        if let Some(pcm) = self.cues.get_or_load(cue) {
             // AudioKit multiplies cue gain by `settings.output_gain` inside the render bus.
             self.send_cmd(EngineCommand::PlayCue {
-                cue: Arc::clone(pcm),
+                cue: pcm,
                 gain: 1.0,
             });
         }

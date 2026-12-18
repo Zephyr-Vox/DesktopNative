@@ -762,30 +762,79 @@ impl AppStore {
         .detach();
     }
 
-    // Prefetches all avatar images referenced by the currently active server snapshot.
+    // Prefetches avatar images referenced by the active server snapshot up to a bounded budget,
+    // prioritizing self, active voice participants, online members, and remaining members.
     pub(super) fn prefetch_snapshot_avatars(&mut self, cx: &mut Context<Self>) {
+        const MAX_SNAPSHOT_PREFETCH_AVATARS: usize = 96;
+
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
         let sid = self.active_server_id.clone();
+        let mut queued = 0usize;
+        let mut seen = BTreeSet::<String>::new();
+        let mut queue_avatar = |store: &mut Self, avatar: &str, cx: &mut Context<Self>| -> bool {
+            if queued >= MAX_SNAPSHOT_PREFETCH_AVATARS {
+                return false;
+            }
+            if seen.insert(avatar.to_owned()) {
+                store.prefetch_avatar(&sid, avatar, cx);
+                queued += 1;
+            }
+            true
+        };
+
         if let Some(ref avatar) = snap.self_state.avatar {
-            self.prefetch_avatar(&sid, avatar, cx);
+            let _ = queue_avatar(self, avatar, cx);
         }
+
+        let voice_user_ids: BTreeSet<SnowflakeId> = snap
+            .voice_memberships
+            .iter()
+            .map(|member| member.user_id)
+            .collect();
+
+        // Tier 1: participants currently visible inside voice channels.
         for user in &snap.users {
-            if let Some(ref avatar) = user.avatar {
-                self.prefetch_avatar(&sid, avatar, cx);
+            if voice_user_ids.contains(&user.id)
+                && let Some(ref avatar) = user.avatar
+                && !queue_avatar(self, avatar, cx)
+            {
+                return;
+            }
+        }
+
+        // Tier 2: online/idle/dnd members before offline directory entries.
+        for user in &snap.users {
+            if user.presence.status != PresenceStatus::Offline
+                && let Some(ref avatar) = user.avatar
+                && !queue_avatar(self, avatar, cx)
+            {
+                return;
+            }
+        }
+
+        // Tier 3: remaining offline members within budget.
+        for user in &snap.users {
+            if let Some(ref avatar) = user.avatar
+                && !queue_avatar(self, avatar, cx)
+            {
+                return;
             }
         }
     }
 
-    // Prefetches all avatar images referenced by loaded administrative `UserDetail` records.
+    // Prefetches avatar images referenced by loaded administrative `UserDetail` records up to a
+    // bounded budget so large member directories do not flood memory or HTTP connections.
     pub(super) fn prefetch_user_details_avatars(
         &mut self,
         users: &[UserDetail],
         cx: &mut Context<Self>,
     ) {
+        const MAX_ADMIN_PREFETCH_AVATARS: usize = 96;
+
         let sid = self.active_server_id.clone();
-        for user in users {
+        for user in users.iter().take(MAX_ADMIN_PREFETCH_AVATARS) {
             if let Some(ref avatar) = user.avatar {
                 self.prefetch_avatar(&sid, avatar, cx);
             }

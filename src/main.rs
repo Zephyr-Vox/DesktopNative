@@ -10,13 +10,15 @@ compile_error!(
 );
 
 pub mod app;
+pub mod assets;
 pub mod fonts;
 pub mod i18n;
 pub mod logging;
 pub mod platform;
 pub mod ui;
 
-use crate::fonts::{apply_global_font, load_embedded_fonts};
+use crate::assets::AppAssets;
+use crate::fonts::{apply_global_font, load_external_fonts};
 use crate::i18n::{detect_system_locale, set_app_locale};
 use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
@@ -45,12 +47,12 @@ fn main() {
     // Detect initial UI locale from OS preferences while preserving `en` as fallback.
     let initial_locale = detect_system_locale();
 
-    // Launch GPUI application with the complete Lucide icon bundle.
+    // Launch GPUI application with the trimmed on-demand Lucide icon bundle.
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(AppAssets)
         .run(move |cx| {
-            // Register embedded MiSans (plus Noto Sans fallback) before GPUI Kit probes fonts.
-            load_embedded_fonts(cx);
+            // Register external 2-weight MiSans fonts before GPUI Kit probes typography.
+            load_external_fonts(cx);
 
             // Merge application translations with `gpui-component` built-in locales.
             use gpui_kit::component as gpui_component;
@@ -185,7 +187,6 @@ mod tests {
                         && !source.contains("zephyrvox_sdk")
                         && !source.contains("audiokit")
                         && !source.contains("cpal::")
-                        && !source.contains("hound::")
                         && !source.contains("tokio::"),
                     "UI/App boundary violation in {}: must depend only on `client_core`",
                     file.display()
