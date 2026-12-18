@@ -348,6 +348,7 @@ pub fn spawn_server_presence_sync(
                                             | AppError::InvalidInput
                                             | AppError::Forbidden
                                             | AppError::InvalidCredentials
+                                            | AppError::SessionExpired
                                             | AppError::Banned
                                     );
                                     if terminal_for_voice {
@@ -411,6 +412,7 @@ pub fn spawn_server_presence_sync(
                                         | AppError::Forbidden
                                         | AppError::NotFound
                                         | AppError::InvalidCredentials
+                                        | AppError::SessionExpired
                                         | AppError::Banned
                                 );
                                 if non_retryable {

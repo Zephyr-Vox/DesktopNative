@@ -928,7 +928,9 @@ impl RuntimeShared {
                             self.set_initial_syncing(&slot, false);
                             let next_conn = if matches!(
                                 app_err,
-                                AppError::InvalidCredentials | AppError::Banned
+                                AppError::InvalidCredentials
+                                    | AppError::SessionExpired
+                                    | AppError::Banned
                             ) {
                                 ServerConnectionState::Unauthenticated
                             } else {

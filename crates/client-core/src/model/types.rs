@@ -1857,27 +1857,72 @@ pub enum AppError {
     /// Business state conflict (`409`).
     #[error("state conflict")]
     Conflict,
+    /// Chosen username is already registered on this server (`409`).
+    #[error("username is already taken")]
+    UsernameTaken,
+    /// Custom RBAC role key already exists (`409`).
+    #[error("role key already exists")]
+    RoleAlreadyExists,
+    /// Server reached the maximum number of channel groups (`409`).
+    #[error("channel group limit reached")]
+    GroupLimitReached,
+    /// Server reached the maximum number of channels (`409`).
+    #[error("channel limit reached")]
+    ChannelLimitReached,
+    /// An active mute already exists for the same user, scope, and kind (`409`).
+    #[error("active mute conflict")]
+    MuteConflict,
+    /// Server reached the maximum number of active mutes (`409`).
+    #[error("active mute limit reached")]
+    MuteLimitReached,
     /// Target channel has reached configured capacity (`409` code 7).
     #[error("voice channel full")]
     ChannelFull,
+    /// Target channel does not support voice connections (`channel.not_voice`).
+    #[error("channel does not support voice")]
+    ChannelNotVoice,
+    /// User already holds an active voice session on another device (`voice.takeover_required`).
+    #[error("voice session takeover required")]
+    VoiceTakeoverRequired,
     /// Group cannot be deleted while it still contains channels.
     #[error("group not empty")]
     GroupNotEmpty,
-    /// Action rejected because target is self, owner, or peer/higher rank.
-    #[error("target user or role is protected")]
+    /// Action rejected because target member has equal or higher rank (`rbac.protected_target`).
+    #[error("target user has equal or higher rank")]
     ProtectedTarget,
+    /// Action cannot target the currently signed-in account (`user.self_action`).
+    #[error("cannot perform this action on yourself")]
+    SelfActionForbidden,
+    /// Last remaining server owner cannot be removed or demoted (`rbac.last_owner_protected`).
+    #[error("cannot modify or remove the last server owner")]
+    LastOwnerProtected,
+    /// Built-in or immutable role cannot be modified or deleted (`rbac.role_protected`).
+    #[error("built-in role cannot be modified or deleted")]
+    RoleProtected,
     /// Role cannot be deleted while referenced elsewhere.
     #[error("role is still referenced")]
     RoleInUse,
     /// Channel ACL addition requires granting the private parent group too.
     #[error("private parent group access required")]
     PrivateParentRequired,
-    /// Invalid username/password or activation/invite code.
-    #[error("invalid credentials")]
+    /// Wrong username or password on sign-in (`auth.invalid_credentials`).
+    #[error("invalid username or password")]
     InvalidCredentials,
-    /// Invalid activation or invite code.
-    #[error("invalid code")]
-    InvalidCode,
+    /// Active session token expired, revoked, or unauthorized (`auth.unauthorized` / `token_expired` / `refresh_*`).
+    #[error("session expired or unauthorized")]
+    SessionExpired,
+    /// Current password supplied for password rotation is incorrect (`auth.invalid_password`).
+    #[error("current password is incorrect")]
+    InvalidCurrentPassword,
+    /// Registration invite code is invalid or exhausted (`auth.invite_invalid`).
+    #[error("invite code is invalid or exhausted")]
+    InviteInvalid,
+    /// Registration invite code has expired (`auth.invite_expired`).
+    #[error("invite code has expired")]
+    InviteExpired,
+    /// First-owner server activation code is invalid or expired (`auth.activation_invalid`).
+    #[error("activation code is invalid")]
+    ActivationInvalid,
     /// First-owner activation attempted on an already-initialized server.
     #[error("owner already exists")]
     OwnerAlreadyExists,
@@ -1896,6 +1941,12 @@ pub enum AppError {
     /// Server rate limit triggered (`429`).
     #[error("rate limited; try again shortly")]
     RateLimited,
+    /// Server is temporarily unavailable or shutting down (`server.unavailable`).
+    #[error("server is temporarily unavailable")]
+    ServerUnavailable,
+    /// Server is currently overloaded (`server.overloaded`).
+    #[error("server is overloaded")]
+    ServerOverloaded,
     /// Realtime control connection is currently offline or not yet live.
     #[error("control connection is not live")]
     NotConnected,

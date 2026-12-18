@@ -783,10 +783,7 @@ pub fn state_event_invalidations(kind: &sdk::StateEventKind) -> Vec<AdminCacheIn
 pub fn protocol_error_to_app_error(err: &sdk::ProtocolError) -> core::AppError {
     if matches!(
         err.code,
-        sdk::ErrorCode::RequestInvalidParameters
-            | sdk::ErrorCode::RequestMalformed
-            | sdk::ErrorCode::AuthInvalidPassword
-            | sdk::ErrorCode::ChannelNotVoice
+        sdk::ErrorCode::RequestInvalidParameters | sdk::ErrorCode::RequestMalformed
     ) {
         if !err.fields.is_empty() {
             let detail = err
@@ -810,9 +807,9 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
         sdk::ErrorCode::RequestInvalidParameters
         | sdk::ErrorCode::RequestMalformed
         | sdk::ErrorCode::RequestMethodNotAllowed
-        | sdk::ErrorCode::RequestUnsupportedMediaType
-        | sdk::ErrorCode::AuthInvalidPassword
-        | sdk::ErrorCode::ChannelNotVoice => core::AppError::InvalidInput,
+        | sdk::ErrorCode::RequestUnsupportedMediaType => core::AppError::InvalidInput,
+        sdk::ErrorCode::AuthInvalidPassword => core::AppError::InvalidCurrentPassword,
+        sdk::ErrorCode::ChannelNotVoice => core::AppError::ChannelNotVoice,
         sdk::ErrorCode::RequestPayloadTooLarge => core::AppError::PayloadTooLarge,
         sdk::ErrorCode::UserAvatarTooLarge => core::AppError::AvatarTooLarge,
         sdk::ErrorCode::RequestPreconditionRequired | sdk::ErrorCode::RequestPreconditionFailed => {
@@ -828,34 +825,35 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
         | sdk::ErrorCode::AuthInviteNotFound
         | sdk::ErrorCode::VoiceNotInChannel => core::AppError::NotFound,
         sdk::ErrorCode::RbacForbidden => core::AppError::Forbidden,
-        sdk::ErrorCode::RbacProtectedTarget
-        | sdk::ErrorCode::RbacLastOwnerProtected
-        | sdk::ErrorCode::RbacRoleProtected
-        | sdk::ErrorCode::UserSelfAction => core::AppError::ProtectedTarget,
+        sdk::ErrorCode::RbacProtectedTarget => core::AppError::ProtectedTarget,
+        sdk::ErrorCode::UserSelfAction => core::AppError::SelfActionForbidden,
+        sdk::ErrorCode::RbacLastOwnerProtected => core::AppError::LastOwnerProtected,
+        sdk::ErrorCode::RbacRoleProtected => core::AppError::RoleProtected,
         sdk::ErrorCode::RbacRoleInUse => core::AppError::RoleInUse,
         sdk::ErrorCode::GroupNotEmpty => core::AppError::GroupNotEmpty,
         sdk::ErrorCode::ChannelFull => core::AppError::ChannelFull,
         sdk::ErrorCode::ChannelPrivateParentRequired => core::AppError::PrivateParentRequired,
-        sdk::ErrorCode::AuthInvalidCredentials
-        | sdk::ErrorCode::AuthUnauthorized
+        sdk::ErrorCode::AuthInvalidCredentials => core::AppError::InvalidCredentials,
+        sdk::ErrorCode::AuthUnauthorized
         | sdk::ErrorCode::AuthTokenExpired
         | sdk::ErrorCode::AuthRefreshInvalid
-        | sdk::ErrorCode::AuthRefreshReused => core::AppError::InvalidCredentials,
-        sdk::ErrorCode::AuthInviteInvalid
-        | sdk::ErrorCode::AuthInviteExpired
-        | sdk::ErrorCode::AuthActivationInvalid => core::AppError::InvalidCode,
+        | sdk::ErrorCode::AuthRefreshReused => core::AppError::SessionExpired,
+        sdk::ErrorCode::AuthInviteInvalid => core::AppError::InviteInvalid,
+        sdk::ErrorCode::AuthInviteExpired => core::AppError::InviteExpired,
+        sdk::ErrorCode::AuthActivationInvalid => core::AppError::ActivationInvalid,
         sdk::ErrorCode::AuthOwnerAlreadyExists => core::AppError::OwnerAlreadyExists,
         sdk::ErrorCode::AuthAccountBanned => core::AppError::Banned,
         sdk::ErrorCode::AuthRegistrationDisabled => core::AppError::RegistrationDisabled,
-        sdk::ErrorCode::AuthUsernameTaken
-        | sdk::ErrorCode::RbacRoleAlreadyExists
-        | sdk::ErrorCode::GroupLimitReached
-        | sdk::ErrorCode::ChannelLimitReached
-        | sdk::ErrorCode::ModerationMuteConflict
-        | sdk::ErrorCode::ModerationMuteLimitReached
-        | sdk::ErrorCode::RequestIdempotencyMismatch
-        | sdk::ErrorCode::VoiceTakeoverRequired
-        | sdk::ErrorCode::VoiceSessionStale => core::AppError::Conflict,
+        sdk::ErrorCode::AuthUsernameTaken => core::AppError::UsernameTaken,
+        sdk::ErrorCode::RbacRoleAlreadyExists => core::AppError::RoleAlreadyExists,
+        sdk::ErrorCode::GroupLimitReached => core::AppError::GroupLimitReached,
+        sdk::ErrorCode::ChannelLimitReached => core::AppError::ChannelLimitReached,
+        sdk::ErrorCode::ModerationMuteConflict => core::AppError::MuteConflict,
+        sdk::ErrorCode::ModerationMuteLimitReached => core::AppError::MuteLimitReached,
+        sdk::ErrorCode::VoiceTakeoverRequired => core::AppError::VoiceTakeoverRequired,
+        sdk::ErrorCode::RequestIdempotencyMismatch | sdk::ErrorCode::VoiceSessionStale => {
+            core::AppError::Conflict
+        }
         sdk::ErrorCode::ServerRateLimited | sdk::ErrorCode::SyncTooManyInflight => {
             core::AppError::RateLimited
         }
@@ -863,9 +861,8 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
         | sdk::ErrorCode::VoiceControlUnavailable
         | sdk::ErrorCode::VoiceSessionExpired
         | sdk::ErrorCode::VoiceSessionRevoked => core::AppError::NotConnected,
-        sdk::ErrorCode::ServerUnavailable | sdk::ErrorCode::ServerOverloaded => {
-            core::AppError::Network(fallback_msg.to_owned())
-        }
+        sdk::ErrorCode::ServerUnavailable => core::AppError::ServerUnavailable,
+        sdk::ErrorCode::ServerOverloaded => core::AppError::ServerOverloaded,
         sdk::ErrorCode::ServerInternalError | sdk::ErrorCode::Unknown { .. } => {
             core::AppError::Internal(fallback_msg.to_owned())
         }
@@ -876,9 +873,9 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
 pub fn http_error_to_app_error(err: &sdk::HttpError) -> core::AppError {
     match err {
         sdk::HttpError::Api { error, .. } => protocol_error_to_app_error(error),
-        sdk::HttpError::AuthRequired => core::AppError::InvalidCredentials,
+        sdk::HttpError::AuthRequired => core::AppError::SessionExpired,
         sdk::HttpError::AuthExpired(Some(code)) => error_code_to_app_error(code, &err.to_string()),
-        sdk::HttpError::AuthExpired(None) => core::AppError::InvalidCredentials,
+        sdk::HttpError::AuthExpired(None) => core::AppError::SessionExpired,
         sdk::HttpError::InvalidRequest(_) => core::AppError::InvalidInput,
         sdk::HttpError::TlsPinMismatch { .. }
         | sdk::HttpError::TlsInvalidCertificate
@@ -905,7 +902,7 @@ pub fn sdk_error_to_app_error(err: &sdk::SdkError) -> core::AppError {
                         core::AppError::Banned
                     }
                     sdk::RealtimeError::AuthRevoked(_) | sdk::RealtimeError::AuthExpired(_) => {
-                        core::AppError::InvalidCredentials
+                        core::AppError::SessionExpired
                     }
                     sdk::RealtimeError::Disconnected { .. }
                     | sdk::RealtimeError::ReconnectExhausted => core::AppError::NotConnected,
@@ -1032,6 +1029,30 @@ mod tests {
             protocol_error_to_app_error(&proto_err),
             core::AppError::Validation("password: must contain a digit".to_owned())
         );
+        let wrong_current_pw = sdk::ProtocolError {
+            code: sdk::ErrorCode::AuthInvalidPassword,
+            message: "wrong current password".to_owned(),
+            retryable: false,
+            fields: BTreeMap::new(),
+            details: serde_json::Value::Null,
+            retry_after: None,
+        };
+        assert_eq!(
+            protocol_error_to_app_error(&wrong_current_pw),
+            core::AppError::InvalidCurrentPassword
+        );
+        let not_voice = sdk::ProtocolError {
+            code: sdk::ErrorCode::ChannelNotVoice,
+            message: "channel is text-only".to_owned(),
+            retryable: false,
+            fields: BTreeMap::new(),
+            details: serde_json::Value::Null,
+            retry_after: None,
+        };
+        assert_eq!(
+            protocol_error_to_app_error(&not_voice),
+            core::AppError::ChannelNotVoice
+        );
         assert_eq!(
             error_code_to_app_error(&sdk::ErrorCode::ServerRateLimited, ""),
             core::AppError::RateLimited
@@ -1039,6 +1060,78 @@ mod tests {
         assert_eq!(
             error_code_to_app_error(&sdk::ErrorCode::ChannelPrivateParentRequired, ""),
             core::AppError::PrivateParentRequired
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthUsernameTaken, ""),
+            core::AppError::UsernameTaken
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::RbacRoleAlreadyExists, ""),
+            core::AppError::RoleAlreadyExists
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::GroupLimitReached, ""),
+            core::AppError::GroupLimitReached
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ChannelLimitReached, ""),
+            core::AppError::ChannelLimitReached
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ModerationMuteConflict, ""),
+            core::AppError::MuteConflict
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ModerationMuteLimitReached, ""),
+            core::AppError::MuteLimitReached
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthTokenExpired, ""),
+            core::AppError::SessionExpired
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthInvalidPassword, ""),
+            core::AppError::InvalidCurrentPassword
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthInviteInvalid, ""),
+            core::AppError::InviteInvalid
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthInviteExpired, ""),
+            core::AppError::InviteExpired
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthActivationInvalid, ""),
+            core::AppError::ActivationInvalid
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::UserSelfAction, ""),
+            core::AppError::SelfActionForbidden
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::RbacLastOwnerProtected, ""),
+            core::AppError::LastOwnerProtected
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::RbacRoleProtected, ""),
+            core::AppError::RoleProtected
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ServerUnavailable, ""),
+            core::AppError::ServerUnavailable
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ServerOverloaded, ""),
+            core::AppError::ServerOverloaded
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ChannelNotVoice, ""),
+            core::AppError::ChannelNotVoice
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::VoiceTakeoverRequired, ""),
+            core::AppError::VoiceTakeoverRequired
         );
     }
 

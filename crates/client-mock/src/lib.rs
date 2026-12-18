@@ -562,7 +562,7 @@ impl ClientBackend for MockBackend {
             return Err(AppError::OwnerAlreadyExists);
         }
         if !is_valid_activation_code(code) {
-            return Err(AppError::InvalidCode);
+            return Err(AppError::ActivationInvalid);
         }
         if !is_valid_username(username) || !is_valid_password(password) {
             return Err(AppError::InvalidInput);
@@ -653,12 +653,12 @@ impl ClientBackend for MockBackend {
             .iter()
             .any(|u| u.username.eq_ignore_ascii_case(username))
         {
-            return Err(AppError::Conflict);
+            return Err(AppError::UsernameTaken);
         }
         if srv.profile.auth_status.registration_mode == RegistrationMode::Invite {
-            let code = invite.ok_or(AppError::InvalidCode)?;
+            let code = invite.ok_or(AppError::InviteInvalid)?;
             if !is_valid_invite_code(code) {
-                return Err(AppError::InvalidCode);
+                return Err(AppError::InviteInvalid);
             }
         }
 
@@ -754,7 +754,7 @@ impl ClientBackend for MockBackend {
             return Err(AppError::NotFound);
         }
         if channel.mode != ChannelMode::Voice {
-            return Err(AppError::Conflict);
+            return Err(AppError::ChannelNotVoice);
         }
 
         // Projected capacity check ensures same-user takeover does not consume a second seat.
@@ -1410,8 +1410,11 @@ impl ClientBackend for MockBackend {
         if !srv.users.iter().any(|u| u.id == user_id) {
             return Err(AppError::NotFound);
         }
+        if actor == user_id {
+            return Err(AppError::SelfActionForbidden);
+        }
         let (target_owner, target_rank, _) = srv.user_channel_authority(user_id, &channel)?;
-        if actor == user_id || target_owner || (!actor_owner && actor_rank <= target_rank) {
+        if target_owner || (!actor_owner && actor_rank <= target_rank) {
             return Err(AppError::ProtectedTarget);
         }
         let in_channel = srv
@@ -1433,7 +1436,10 @@ impl ClientBackend for MockBackend {
             return Err(AppError::Forbidden);
         }
         let actor = srv.actor_id()?;
-        if actor == user_id || srv.is_owner(user_id) {
+        if actor == user_id {
+            return Err(AppError::SelfActionForbidden);
+        }
+        if srv.is_owner(user_id) {
             return Err(AppError::ProtectedTarget);
         }
         let user = srv
@@ -1473,7 +1479,10 @@ impl ClientBackend for MockBackend {
             return Err(AppError::Forbidden);
         }
         let actor = srv.actor_id()?;
-        if actor == user_id || srv.is_owner(user_id) {
+        if actor == user_id {
+            return Err(AppError::SelfActionForbidden);
+        }
+        if srv.is_owner(user_id) {
             return Err(AppError::ProtectedTarget);
         }
         let before = srv.users.len();
@@ -1571,7 +1580,7 @@ impl ClientBackend for MockBackend {
             return Err(AppError::ProtectedTarget);
         }
         if srv.roles.iter().any(|r| r.key == key) {
-            return Err(AppError::Conflict);
+            return Err(AppError::RoleAlreadyExists);
         }
         let role = Role {
             key: key.to_string(),
@@ -1652,7 +1661,10 @@ impl ClientBackend for MockBackend {
         if role.etag() != if_match {
             return Err(AppError::PreconditionFailed);
         }
-        if role.builtin || role.rank >= actor_rank {
+        if role.builtin {
+            return Err(AppError::RoleProtected);
+        }
+        if role.rank >= actor_rank {
             return Err(AppError::ProtectedTarget);
         }
         let referenced = srv.bindings.iter().any(|b| b.role_key == key)
@@ -1697,7 +1709,7 @@ impl ClientBackend for MockBackend {
         scope: ScopeRef,
     ) -> Result<RoleBinding, AppError> {
         if role_key == "owner" {
-            return Err(AppError::ProtectedTarget);
+            return Err(AppError::LastOwnerProtected);
         }
         let srv = self.server_mut(server_id)?;
         if !srv.actor_has_perm(Permission::RoleManage) {
@@ -1746,7 +1758,10 @@ impl ClientBackend for MockBackend {
             .find(|b| b.id == binding_id)
             .cloned()
             .ok_or(AppError::NotFound)?;
-        if binding.role_key == "owner" || srv.user_server_rank(binding.user_id) >= actor_rank {
+        if binding.role_key == "owner" {
+            return Err(AppError::LastOwnerProtected);
+        }
+        if srv.user_server_rank(binding.user_id) >= actor_rank {
             return Err(AppError::ProtectedTarget);
         }
         srv.bindings.retain(|b| b.id != binding_id);
@@ -1827,7 +1842,7 @@ impl ClientBackend for MockBackend {
             return Err(AppError::Forbidden);
         }
         if actor == target_user_id {
-            return Err(AppError::ProtectedTarget);
+            return Err(AppError::SelfActionForbidden);
         }
         let target = srv
             .users
@@ -1888,8 +1903,10 @@ impl ClientBackend for MockBackend {
             return Err(AppError::Forbidden);
         }
         let actor = srv.actor_id()?;
-        if actor == input.user_id
-            || srv.is_owner(input.user_id)
+        if actor == input.user_id {
+            return Err(AppError::SelfActionForbidden);
+        }
+        if srv.is_owner(input.user_id)
             || srv.user_server_rank(input.user_id) >= srv.user_server_rank(actor)
         {
             return Err(AppError::ProtectedTarget);
@@ -1899,7 +1916,7 @@ impl ClientBackend for MockBackend {
             .iter()
             .any(|m| m.scope == input.scope && m.user_id == input.user_id && m.kind == input.kind)
         {
-            return Err(AppError::Conflict);
+            return Err(AppError::MuteConflict);
         }
         let now = 1_796_800_900_000_i64;
         let expires_at = input
@@ -1941,8 +1958,10 @@ impl ClientBackend for MockBackend {
             .find(|m| m.id == mute_id)
             .ok_or(AppError::NotFound)?
             .user_id;
-        if actor == target_uid
-            || srv.is_owner(target_uid)
+        if actor == target_uid {
+            return Err(AppError::SelfActionForbidden);
+        }
+        if srv.is_owner(target_uid)
             || srv.user_server_rank(target_uid) >= srv.user_server_rank(actor)
         {
             return Err(AppError::ProtectedTarget);
@@ -2470,7 +2489,7 @@ mod tests {
         assert!(admin_snap.has_channel_perm(ch_main_hall, Permission::MemberKick));
         assert_eq!(
             mock.kick_channel_member("zephyr-main", ch_main_hall, bob),
-            Err(AppError::ProtectedTarget)
+            Err(AppError::SelfActionForbidden)
         );
         assert_eq!(
             mock.kick_channel_member("zephyr-main", ch_main_hall, alice),

@@ -145,14 +145,16 @@ async fn connect_after_auth(
         {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             if st.profile.connection == ServerConnectionState::Syncing {
-                st.profile.connection =
-                    if matches!(app_err, AppError::InvalidCredentials | AppError::Banned) {
-                        ServerConnectionState::Unauthenticated
-                    } else {
-                        ServerConnectionState::Offline {
-                            reason: app_err.to_string(),
-                        }
-                    };
+                st.profile.connection = if matches!(
+                    app_err,
+                    AppError::InvalidCredentials | AppError::SessionExpired | AppError::Banned
+                ) {
+                    ServerConnectionState::Unauthenticated
+                } else {
+                    ServerConnectionState::Offline {
+                        reason: app_err.to_string(),
+                    }
+                };
             }
         }
         shared.emit_servers_changed();
