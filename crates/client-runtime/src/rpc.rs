@@ -16,12 +16,12 @@ use crate::server_actor::{
 };
 use bytes::Bytes;
 use client_core::model::{
-    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AvatarAsset,
-    AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput, CreateGroupInput,
-    CreateInviteInput, CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry, Invite, Mute,
-    MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef,
-    ServerCard, ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
-    UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
+    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
+    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput,
+    CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry,
+    Invite, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding,
+    ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot,
+    SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1909,6 +1909,21 @@ impl ClientRuntime for SdkRuntime {
                 .map_err(|err| http_error_to_app_error(&err))?;
             Ok(admin_metrics_to_server_metrics(&resp.data))
         })
+    }
+
+    fn update_state(&self) -> AppUpdateState {
+        self.shared.updater.state()
+    }
+
+    fn check_for_updates(&self) {
+        self.shared.updater.trigger_check(&self.shared);
+    }
+
+    fn schedule_apply_pending_update_and_restart(&self) -> Result<(), AppError> {
+        let preference = self.shared.settings.snapshot().update_source;
+        self.shared
+            .updater
+            .schedule_apply_pending_update_and_restart(preference)
     }
 }
 

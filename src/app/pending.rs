@@ -84,6 +84,8 @@ pub enum PendingOp {
     ExportLogs,
     /// Clearing persisted diagnostic log files.
     ClearLogs,
+    /// Applying a staged application update and restarting the process.
+    ApplyUpdate,
 }
 
 /// Cached asynchronous resources for on-demand Server Administration pages and sub-views.

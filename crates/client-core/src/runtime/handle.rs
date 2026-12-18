@@ -5,12 +5,12 @@
 //! `RustSDK` + `AudioKit` + `Desktop OS Adapter` runtime).
 
 use crate::model::{
-    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AudioDeviceEntry, AuthRevokedReason,
-    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput,
-    CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite, DebugSimulationState,
-    DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission, PermissionConfigView,
-    PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics, ServerProfile,
-    ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
+    AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
+    AuthRevokedReason, AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings,
+    CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite,
+    DebugSimulationState, DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission,
+    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics,
+    ServerProfile, ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
 };
 use crate::runtime::channel::{BoxFuture, EventReceiver, WatchReceiver};
 use crate::runtime::events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
@@ -498,6 +498,26 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Loads server runtime metrics and LoadController diagnostics.
     fn get_metrics(&self, server_id: String) -> BoxFuture<'_, Result<ServerMetrics, AppError>>;
+
+    // -----------------------------------------------------------------------
+    // Application Auto-Updater (Velopack on Windows; no-op elsewhere)
+    // -----------------------------------------------------------------------
+
+    /// Returns the latest known [`AppUpdateState`] snapshot for the running installation.
+    fn update_state(&self) -> AppUpdateState {
+        AppUpdateState::Unsupported
+    }
+
+    /// Triggers a non-blocking update check (and automatic background download when newer).
+    fn check_for_updates(&self) {}
+
+    /// Schedules the staged update package to apply as soon as this process exits and relaunch
+    /// the updated application. The caller should initiate graceful app shutdown immediately on `Ok(())`.
+    fn schedule_apply_pending_update_and_restart(&self) -> Result<(), AppError> {
+        Err(AppError::Internal(
+            "automatic updates are not supported in this runtime".into(),
+        ))
+    }
 
     // -----------------------------------------------------------------------
     // Optional Debug Simulation Extension (MockRuntime only)

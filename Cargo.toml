@@ -32,6 +32,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "registry", "std"] }
+velopack = { version = "1.2.161", features = ["public-utils"] }
 zephyrvox-sdk = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
 zephyrvox-testkit = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
 
@@ -40,6 +41,10 @@ name = "desktop-native"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[[bin]]
+name = "ZephyrVox"
+path = "src/main.rs"
 
 [features]
 default = ["live-runtime"]
@@ -63,6 +68,9 @@ sys-locale = "0.3.2"
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+velopack.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"

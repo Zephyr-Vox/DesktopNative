@@ -1,8 +1,9 @@
 //! Event, telemetry, and local control message contracts between Runtime and UI Shell.
 
 use crate::model::{
-    AppError, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings,
-    LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId, SoundCue, VoiceStats,
+    AppError, AppUpdateState, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry,
+    LocalAudioSettings, LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId,
+    SoundCue, VoiceStats,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -123,6 +124,8 @@ pub enum RuntimeEvent {
         /// Current simulation flags.
         state: DebugSimulationState,
     },
+    /// Application auto-updater lifecycle or download progress changed.
+    UpdateStateChanged(AppUpdateState),
 }
 
 /// Low-latency, fire-and-forget local audio commands dispatched from UI Shell to Runtime/AudioKit.

@@ -21,6 +21,7 @@ pub mod resources;
 pub mod secrets;
 pub mod storage;
 pub mod tray;
+pub mod uninstall;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -52,6 +53,7 @@ pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,
 };
 pub use tray::{NoopSystemTray, SystemTray, TrayAction, TrayLabels, TrayState};
+pub use uninstall::cleanup_all_user_data_and_registry;
 
 use std::path::Path;
 use std::sync::Arc;

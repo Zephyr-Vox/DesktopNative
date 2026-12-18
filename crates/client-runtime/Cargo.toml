@@ -21,6 +21,7 @@ zephyrvox-sdk.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 audiokit-engine = { workspace = true, features = ["windows-process-loopback"] }
+velopack.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 audiokit-platform = { workspace = true, features = ["linux-pulseaudio"] }

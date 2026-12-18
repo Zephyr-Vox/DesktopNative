@@ -35,6 +35,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
     #[cfg(feature = "mock-runtime")]
     let has_debug = state.has_debug_controls();
     let theme_mode = state.theme_mode();
+    let has_ready_update = state.update_state().ready_version().is_some();
 
     let next_theme = match theme_mode {
         ThemeMode::Dark => ThemeMode::Light,
@@ -243,20 +244,45 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                 })
                 .child({
                     let store = store.clone();
-                    hover_button("rail-app-settings", HoverButtonKind::RailTool, move |btn| {
-                        btn.size(RAIL_TILE_SIZE)
-                            .rounded_lg()
-                            .icon(Icon::new(IconName::Settings).size(px(18.)))
-                            .tooltip(t!("app.rail.app_settings"))
-                            .on_click(move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(
-                                        ActiveOverlay::AppSettings(AppSettingsTab::default()),
-                                        cx,
-                                    );
-                                });
-                            })
-                    })
+                    let target_tab = if has_ready_update {
+                        AppSettingsTab::About
+                    } else {
+                        AppSettingsTab::default()
+                    };
+                    div()
+                        .relative()
+                        .size(RAIL_TILE_SIZE)
+                        .child(hover_button(
+                            "rail-app-settings",
+                            HoverButtonKind::RailTool,
+                            move |btn| {
+                                btn.size(RAIL_TILE_SIZE)
+                                    .rounded_lg()
+                                    .icon(Icon::new(IconName::Settings).size(px(18.)))
+                                    .tooltip(t!("app.rail.app_settings"))
+                                    .on_click(move |_, _, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.set_overlay(
+                                                ActiveOverlay::AppSettings(target_tab),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                            },
+                        ))
+                        .when(has_ready_update, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.))
+                                    .right(px(4.))
+                                    .size(px(9.))
+                                    .rounded_full()
+                                    .bg(cx.theme().primary)
+                                    .border_2()
+                                    .border_color(cx.theme().title_bar),
+                            )
+                        })
                 }),
         )
 }

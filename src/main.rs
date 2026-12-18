@@ -30,6 +30,15 @@ use gpui_kit::component::{Theme, ThemeMode};
 rust_i18n::i18n!("locales", fallback = "en");
 
 fn main() {
+    #[cfg(target_os = "windows")]
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(true)
+        .set_app_user_model_id("ZephyrVox.Desktop")
+        .on_before_uninstall_fast_callback(|_| {
+            client_platform::cleanup_all_user_data_and_registry();
+        })
+        .run();
+
     let dirs = DefaultStoragePaths.directories().ok();
 
     // Apply persisted Windows startup console visibility (unless `--console` explicitly requests it)

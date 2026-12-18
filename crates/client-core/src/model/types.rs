@@ -919,6 +919,59 @@ pub fn normalize_vad_threshold_dbfs(value: f32) -> f32 {
     }
 }
 
+/// Lifecycle state of the client-local application auto-updater.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AppUpdateState {
+    /// Automatic updates are unavailable in this runtime (for example non-Windows or portable/dev runs).
+    #[default]
+    Unsupported,
+    /// Installed and idle; no check has completed yet in this session.
+    Idle,
+    /// Checking remote release feed for newer versions.
+    Checking,
+    /// Installed version matches or exceeds the latest published release.
+    UpToDate,
+    /// Downloading and verifying an update package in the background (`0..=100`).
+    Downloading {
+        /// Target semantic version string (for example `"0.2.0"`).
+        version: String,
+        /// Download progress percentage in `0..=100`.
+        progress: u8,
+    },
+    /// Update package is downloaded, verified, and staged locally for restart or next launch.
+    ReadyToInstall {
+        /// Target semantic version string ready to apply.
+        version: String,
+        /// Optional release notes text provided by the update feed.
+        release_notes: Option<String>,
+    },
+    /// Last update check or download failed with a recoverable error message.
+    Failed {
+        /// Human-readable error detail.
+        message: String,
+    },
+}
+
+impl AppUpdateState {
+    /// Returns `true` when the runtime is running from an update-capable installation.
+    pub const fn is_supported(&self) -> bool {
+        !matches!(self, Self::Unsupported)
+    }
+
+    /// Returns `true` while an update check or package download is actively running.
+    pub const fn is_busy(&self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading { .. })
+    }
+
+    /// Returns the ready-to-install target version when an update package is staged locally.
+    pub fn ready_version(&self) -> Option<&str> {
+        match self {
+            Self::ReadyToInstall { version, .. } => Some(version.as_str()),
+            _ => None,
+        }
+    }
+}
+
 /// Client-local input activation mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum LocalInputMode {

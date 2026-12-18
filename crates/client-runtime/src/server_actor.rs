@@ -10,6 +10,7 @@ use crate::convert::{
 use crate::credentials::PlatformCredentialStore;
 use crate::persistence::{PersistedRegistry, PersistedServerEntry, SettingsStore, save_registry};
 use crate::presence_sync::spawn_server_presence_sync;
+use crate::updater::UpdaterController;
 use client_core::model::{
     ActivityPrivacy, AppError, AuthStatus, DEFAULT_AVATAR_BASE_PATH, DesktopAudioSourceEntry,
     PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata,
@@ -45,6 +46,8 @@ pub struct RuntimeShared {
     pub(crate) settings: Arc<SettingsStore>,
     /// Disk-backed, singleflight-deduplicated cache for downloaded avatar images.
     pub(crate) avatar_cache: Arc<AvatarCache>,
+    /// Background Velopack update checker and staged installer controller.
+    pub(crate) updater: Arc<UpdaterController>,
     /// Optional injected HTTP transport override (used by `zephyrvox-testkit` tests).
     pub http_transport: Option<Arc<dyn HttpTransport>>,
     /// Optional injected WebSocket connector override (used by `zephyrvox-testkit` tests).
@@ -510,6 +513,7 @@ impl RuntimeShared {
         if self.shutdown_started.swap(true, Ordering::AcqRel) {
             return;
         }
+        self.updater.shutdown();
         self.settings.flush();
 
         if let Some(cmd_tx) = self

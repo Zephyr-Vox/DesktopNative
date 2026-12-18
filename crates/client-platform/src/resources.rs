@@ -33,12 +33,15 @@ pub fn resource_root_candidates() -> Vec<PathBuf> {
         push_unique(&mut roots, cwd.join("assets"));
     }
 
-    // Fallback to the workspace `assets/` folder for `cargo run` and `cargo test` invocations.
-    let workspace_assets = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("assets");
-    push_unique(&mut roots, workspace_assets);
+    // Fallback to the workspace `assets/` folder for debug `cargo run` and `cargo test` runs.
+    #[cfg(debug_assertions)]
+    {
+        let workspace_assets = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets");
+        push_unique(&mut roots, workspace_assets);
+    }
 
     roots
 }

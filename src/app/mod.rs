@@ -62,6 +62,8 @@ pub enum AppSettingsTab {
     Audio,
     /// Client-local diagnostic logging verbosity, log archive export, and log cleanup.
     Developer,
+    /// Application version, update source mirror selection, and auto-update status.
+    About,
 }
 
 /// Tabs inside the per-server Account Settings overlay.
@@ -144,6 +146,8 @@ pub struct AppStore {
     pub(super) ui_sounds_enabled: bool,
     pub(super) log_level: LogLevelPreference,
     pub(super) hide_startup_console: bool,
+    pub(super) update_source: UpdateSourcePreference,
+    pub(super) update_state: AppUpdateState,
     pub(super) log_stats: LogStorageStats,
     pub(super) ptt_active: bool,
     pub(super) active_overlay: ActiveOverlay,
@@ -234,6 +238,7 @@ impl AppStore {
         let desktop_audio_sources = runtime.initial_desktop_sources();
         let desktop_audio_supported = runtime.desktop_audio_supported();
         let running_audio_windows = runtime.initial_running_windows();
+        let update_state = runtime.update_state();
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
         let mut events_rx = channels.events;
@@ -281,6 +286,8 @@ impl AppStore {
             ui_sounds_enabled: settings.ui_sounds_enabled,
             log_level: settings.log_level,
             hide_startup_console: settings.hide_startup_console,
+            update_source: settings.update_source,
+            update_state,
             log_stats: LogStorageStats::default(),
             ptt_active: false,
             active_overlay: ActiveOverlay::None,
@@ -626,6 +633,12 @@ impl AppStore {
                     cx.notify();
                 }
             }
+            RuntimeEvent::UpdateStateChanged(state) => {
+                if self.update_state != state {
+                    self.update_state = state;
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -709,6 +722,7 @@ impl AppStore {
             ui_sounds_enabled: self.ui_sounds_enabled,
             log_level: self.log_level,
             hide_startup_console: self.hide_startup_console,
+            update_source: self.update_source,
             audio: self.local_audio.clone(),
             user_audio: self.user_audio.clone(),
         };
@@ -995,6 +1009,71 @@ impl AppStore {
     /// Returns whether the startup command-line console window should be hidden (Windows).
     pub fn hide_startup_console(&self) -> bool {
         self.hide_startup_console
+    }
+
+    /// Returns whether the local user is currently connected to a voice channel on the active server.
+    pub fn is_in_voice_channel(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id())
+            .is_some()
+    }
+
+    /// Returns the current application auto-update lifecycle state.
+    pub fn update_state(&self) -> &AppUpdateState {
+        &self.update_state
+    }
+
+    /// Returns the preferred download source for application updates.
+    pub fn update_source(&self) -> UpdateSourcePreference {
+        self.update_source
+    }
+
+    /// Updates the preferred download source for application updates and persists it.
+    pub fn set_update_source(&mut self, source: UpdateSourcePreference, cx: &mut Context<Self>) {
+        if self.update_source != source {
+            self.update_source = source;
+            self.persist_settings();
+            cx.notify();
+        }
+    }
+
+    /// Triggers an asynchronous check (and automatic background download if available) for updates.
+    pub fn check_for_updates(&self) {
+        self.runtime.check_for_updates();
+    }
+
+    /// Schedules Velopack to apply the pre-downloaded update after exit, then gracefully quits the app.
+    pub fn apply_pending_update_and_restart(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_pending(&PendingOp::ApplyUpdate) {
+            return;
+        }
+        match self.runtime.schedule_apply_pending_update_and_restart() {
+            Ok(()) => {
+                self.in_flight.insert(PendingOp::ApplyUpdate);
+                cx.notify();
+                let host = self.window_host();
+                cx.defer(move |cx| {
+                    host.quit_application(cx);
+                });
+            }
+            Err(err) => {
+                window.push_notification(
+                    Notification::error(
+                        t!(
+                            "app.personal_settings.update_apply_failed",
+                            error = error_message(&err)
+                        )
+                        .to_string(),
+                    ),
+                    cx,
+                );
+            }
+        }
     }
 
     /// Updates whether the startup command-line console window is hidden, applies it immediately

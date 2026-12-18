@@ -18,6 +18,7 @@ mod hotkeys;
 mod power;
 mod smtc;
 mod tray;
+pub(crate) mod uninstall;
 mod win32;
 
 pub(crate) use activity::WindowsActivityDetector;

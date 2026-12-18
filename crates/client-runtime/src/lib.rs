@@ -13,6 +13,7 @@ mod persistence;
 pub mod presence_sync;
 mod rpc;
 mod server_actor;
+pub mod updater;
 
 pub use audio_engine::{AudioEngine, AudioKitEngine, AudioRuntimeCallback, StubAudioEngine};
 
@@ -22,6 +23,7 @@ use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
 };
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
+use crate::updater::UpdaterController;
 use client_core::model::{AppError, ServerConnectionState, SnowflakeId, VoiceStats};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
@@ -129,9 +131,11 @@ impl SdkRuntime {
             });
         let settings = SettingsStore::load(settings_path);
         settings.spawn_writer(&tokio_handle);
-        let initial_audio = settings.snapshot().audio;
+        let initial_settings = settings.snapshot();
+        let initial_audio = initial_settings.audio;
         let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
+        let updater = Arc::new(UpdaterController::new(initial_settings.update_source));
 
         let audio: Arc<dyn AudioEngine> = match config.audio_engine {
             Some(engine) => engine,
@@ -156,6 +160,7 @@ impl SdkRuntime {
             registry_path,
             settings,
             avatar_cache,
+            updater,
             http_transport: config.http_transport,
             ws_connector: config.ws_connector,
             event_tx,
@@ -258,8 +263,9 @@ impl SdkRuntime {
             });
         }
 
-        // Start OS platform capability listeners.
+        // Start OS platform capability listeners and background auto-update loop.
         start_platform_bridges(&shared);
+        shared.updater.start_background_loop(&shared);
 
         let runtime: RuntimeHandle = Arc::new(Self {
             shared,

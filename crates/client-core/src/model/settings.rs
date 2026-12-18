@@ -62,6 +62,48 @@ impl<'de> Deserialize<'de> for LogLevelPreference {
     }
 }
 
+/// Preferred remote source for checking and downloading desktop client updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSourcePreference {
+    /// Direct GitHub Releases (`github.com/Zephyr-Vox/DesktopNative`, default).
+    #[default]
+    GithubDirect,
+    /// China-friendly GitHub release proxy (`gh-proxy.com`).
+    GhProxyMirror,
+}
+
+impl UpdateSourcePreference {
+    /// All selectable update source modes in display order.
+    pub const ALL: [Self; 2] = [Self::GithubDirect, Self::GhProxyMirror];
+
+    /// Returns the canonical persisted string key.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GithubDirect => "github_direct",
+            Self::GhProxyMirror => "gh_proxy_mirror",
+        }
+    }
+
+    /// Parses a persisted or UI key, defaulting unrecognized values safely to [`Self::GithubDirect`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "gh_proxy_mirror" | "gh_proxy" | "mirror" => Self::GhProxyMirror,
+            _ => Self::GithubDirect,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UpdateSourcePreference {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_key(&raw))
+    }
+}
+
 /// Default setting for hiding the OS console window launched with the desktop binary on Windows.
 pub const DEFAULT_HIDE_STARTUP_CONSOLE: bool = true;
 
@@ -91,6 +133,8 @@ pub struct ClientSettings {
     pub log_level: LogLevelPreference,
     /// Whether to hide the startup command-line console window (effective on Windows).
     pub hide_startup_console: bool,
+    /// Preferred remote download source for automatic application updates.
+    pub update_source: UpdateSourcePreference,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
@@ -109,6 +153,7 @@ impl Default for ClientSettings {
             ui_sounds_enabled: true,
             log_level: LogLevelPreference::default(),
             hide_startup_console: DEFAULT_HIDE_STARTUP_CONSOLE,
+            update_source: UpdateSourcePreference::default(),
             audio: LocalAudioSettings::default(),
             user_audio: BTreeMap::new(),
         }
@@ -472,5 +517,20 @@ mod tests {
         let visible: ClientSettings = serde_json::from_str(r#"{"hide_startup_console":false}"#)
             .expect("parse hide_startup_console=false");
         assert!(!visible.hide_startup_console);
+    }
+
+    #[test]
+    fn update_source_preference_round_trips_and_defaults_to_github_direct() {
+        let mut settings = ClientSettings::default();
+        assert_eq!(settings.update_source, UpdateSourcePreference::GithubDirect);
+
+        settings.update_source = UpdateSourcePreference::GhProxyMirror;
+        let json = serde_json::to_string(&settings).expect("serialize settings");
+        let decoded: ClientSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert_eq!(decoded.update_source, UpdateSourcePreference::GhProxyMirror);
+
+        let unknown: ClientSettings =
+            serde_json::from_str(r#"{"update_source":"unknown_mirror"}"#).expect("fallback");
+        assert_eq!(unknown.update_source, UpdateSourcePreference::GithubDirect);
     }
 }

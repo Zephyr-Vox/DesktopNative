@@ -1,0 +1,276 @@
+name: Release Windows (Velopack)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional version override (defaults to Cargo.toml workspace version, e.g. 0.1.0)"
+        required: false
+        default: ""
+      publish_release:
+        description: "Publish a GitHub Release for this manual run"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows-x64:
+    name: Build & Package Windows x64
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CHANNEL: win-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content -Raw -Path "Cargo.toml"
+          if ($cargoToml -notmatch '(?ms)\[workspace\.package\].*?^\s*version\s*=\s*"([^"]+)"') {
+            throw "Failed to parse [workspace.package].version from Cargo.toml"
+          }
+          $cargoVersion = $Matches[1]
+
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+            $version = $tag.TrimStart("v")
+            if ($version -ne $cargoVersion) {
+              throw "Tag version '$version' ($tag) does not match Cargo.toml workspace version '$cargoVersion'."
+            }
+            $shouldPublish = "true"
+          } else {
+            $override = "${{ inputs.version }}".Trim().TrimStart("v")
+            $version = if ([string]::IsNullOrWhiteSpace($override)) { $cargoVersion } else { $override }
+            $tag = "v$version"
+            $shouldPublish = if ("${{ inputs.publish_release }}" -eq "true") { "true" } else { "false" }
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "publish=$shouldPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Resolved version=$version tag=$tag publish=$shouldPublish"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup .NET SDK 8 for Velopack CLI
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install Velopack CLI (vpk)
+        shell: pwsh
+        run: |
+          dotnet tool update -g vpk
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Run workspace tests
+        shell: pwsh
+        run: cargo test --workspace
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --release --bin ZephyrVox
+
+      - name: Generate English release notes
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $repo = "${{ github.repository }}"
+
+          $allTags = @(git tag --list "v*.*.*" --sort=-v:refname --merged HEAD | Where-Object { $_ -and $_ -ne $tag })
+          $prevTag = if ($allTags.Count -gt 0) { $allTags[0] } else { "" }
+
+          $range = if ($prevTag) { "$prevTag..HEAD" } else { "HEAD" }
+          $rawCommits = @(git log $range --no-merges --pretty=format:"%s (%h)")
+
+          $features = [System.Collections.Generic.List[string]]::new()
+          $performance = [System.Collections.Generic.List[string]]::new()
+          $fixes = [System.Collections.Generic.List[string]]::new()
+          $other = [System.Collections.Generic.List[string]]::new()
+
+          foreach ($line in $rawCommits) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line -match '^([a-zA-Z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$') {
+              $kind = $Matches[1].ToLowerInvariant()
+              $scope = if ($Matches.ContainsKey(2)) { $Matches[2] } else { "" }
+              $body = $Matches[4]
+              if ($body.Length -gt 0) {
+                $body = $body.Substring(0, 1).ToUpperInvariant() + $body.Substring(1)
+              }
+              $formatted = if ($scope) { "- **$scope**: $body" } else { "- $body" }
+              switch ($kind) {
+                "feat" { $features.Add($formatted) }
+                "perf" { $performance.Add($formatted) }
+                "fix"  { $fixes.Add($formatted) }
+                default { $other.Add($formatted) }
+              }
+            } else {
+              $other.Add("- $line")
+            }
+          }
+
+          $notes = [System.Collections.Generic.List[string]]::new()
+          $notes.Add("## ZephyrVox $tag")
+          $notes.Add("")
+
+          if ($features.Count -gt 0) {
+            $notes.Add("### Features")
+            foreach ($item in $features) { $notes.Add($item) }
+            $notes.Add("")
+          }
+          if ($performance.Count -gt 0) {
+            $notes.Add("### Performance")
+            foreach ($item in $performance) { $notes.Add($item) }
+            $notes.Add("")
+          }
+          if ($fixes.Count -gt 0) {
+            $notes.Add("### Fixes")
+            foreach ($item in $fixes) { $notes.Add($item) }
+            $notes.Add("")
+          }
+          if ($other.Count -gt 0) {
+            $notes.Add("### Maintenance & Other Changes")
+            foreach ($item in $other) { $notes.Add($item) }
+            $notes.Add("")
+          }
+          if ($features.Count -eq 0 -and $performance.Count -eq 0 -and $fixes.Count -eq 0 -and $other.Count -eq 0) {
+            $notes.Add("Initial release of ZephyrVox DesktopNative.")
+            $notes.Add("")
+          }
+
+          $notes.Add("### Downloads")
+          $notes.Add('- **Windows x64 Installer (Recommended)**: `ZephyrVoxApp-win-x64-Setup.exe` — supports automatic background updates and clean uninstallation.')
+          $notes.Add('- **Windows x64 Portable**: `ZephyrVoxApp-win-x64-Portable.zip` — extract and run without installation.')
+          $notes.Add("")
+
+          if ($prevTag) {
+            $notes.Add("**Full Changelog**: https://github.com/$repo/compare/$prevTag...$tag")
+          }
+
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          $notes -join "`n" | Set-Content -Path "dist/release-notes.md" -Encoding utf8NoBOM
+          Get-Content -Path "dist/release-notes.md"
+
+      - name: Download previous release for delta updates
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Path "dist/releases" -Force | Out-Null
+          $prevPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & vpk download github `
+            --repoUrl "https://github.com/${{ github.repository }}" `
+            --channel "$env:CHANNEL" `
+            --outputDir "dist/releases" `
+            --token "$env:GITHUB_TOKEN"
+          $exitCode = $LASTEXITCODE
+          $ErrorActionPreference = $prevPreference
+          if ($exitCode -ne 0) {
+            Write-Host "::notice::No previous Velopack release found on channel '$env:CHANNEL'; generating full package without delta."
+          }
+          exit 0
+
+      - name: Package Windows installer and update artifacts
+        shell: pwsh
+        env:
+          SIGN_COMMAND: ${{ secrets.SIGN_COMMAND }}
+        run: |
+          .\scripts\package-win-velopack.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -Channel "$env:CHANNEL" `
+            -ReleaseNotesPath "dist\release-notes.md" `
+            -SignTemplate "$env:SIGN_COMMAND"
+
+      - name: Collect release artifacts for upload
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $channel = "$env:CHANNEL"
+          $uploadDir = "dist/upload"
+          New-Item -ItemType Directory -Path $uploadDir -Force | Out-Null
+
+          $feedPath = Join-Path "dist/releases" "releases.$channel.json"
+          if (-not (Test-Path -Path $feedPath -PathType Leaf)) {
+            throw "Expected Velopack release feed not found: $feedPath"
+          }
+          Copy-Item -Path $feedPath -Destination $uploadDir -Force
+
+          $feed = Get-Content -Raw -Path $feedPath | ConvertFrom-Json
+          $versionAssets = @($feed.Assets | Where-Object { $_.Version -eq $version })
+          if ($versionAssets.Count -eq 0) {
+            throw "No assets for version '$version' found in $feedPath"
+          }
+          foreach ($asset in $versionAssets) {
+            $src = Join-Path "dist/releases" $asset.FileName
+            if (-not (Test-Path -Path $src -PathType Leaf)) {
+              throw "Asset listed in feed is missing on disk: $src"
+            }
+            Copy-Item -Path $src -Destination $uploadDir -Force
+          }
+
+          foreach ($pattern in @("*-Setup.exe", "*-Portable.zip", "RELEASES*")) {
+            foreach ($file in @(Get-ChildItem -Path "dist/releases" -Filter $pattern -File)) {
+              Copy-Item -Path $file.FullName -Destination $uploadDir -Force
+            }
+          }
+
+          if (-not (Get-ChildItem -Path $uploadDir -Filter "*-Setup.exe" -File)) {
+            throw "Expected Windows Setup.exe installer not found in dist/releases"
+          }
+          if (-not (Get-ChildItem -Path $uploadDir -Filter "*-Portable.zip" -File)) {
+            throw "Expected Windows Portable.zip archive not found in dist/releases"
+          }
+
+          Get-ChildItem -Path $uploadDir | Format-Table Name, Length
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zephyrvox-win-x64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/upload/*
+            dist/release-notes.md
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $files = @(Get-ChildItem -Path "dist/upload" -File | ForEach-Object { $_.FullName })
+          $prevPreference = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & gh release view $tag 1>$null 2>$null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPreference
+          if ($exists) {
+            & gh release edit $tag --title "ZephyrVox $tag" --notes-file "dist/release-notes.md"
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+            & gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          } else {
+            & gh release create $tag @files `
+              --title "ZephyrVox $tag" `
+              --notes-file "dist/release-notes.md" `
+              --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }

@@ -18,6 +18,7 @@ pub use id::SnowflakeId;
 pub use server_card::{SCHEME_PLAIN, SCHEME_TLS, SERVER_CARD_VERSION, ServerCard, ServerCardError};
 pub use settings::{
     ClientSettings, DEFAULT_HIDE_STARTUP_CONSOLE, LogLevelPreference, ThemePreference,
+    UpdateSourcePreference,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub use types::*;
