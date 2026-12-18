@@ -41,6 +41,9 @@ const CMD_TOGGLE_DEAFEN: usize = 1003;
 const CMD_QUIT: usize = 1004;
 
 const TRAY_ICON_SIZE: usize = 32;
+// Pre-rendered 32x32 premultiplied-BGRA application icon rasterized from `assets/icons/app.svg`.
+const TRAY_ICON_BASE_BGRA: &[u8; TRAY_ICON_SIZE * TRAY_ICON_SIZE * 4] =
+    include_bytes!("../../../../assets/icons/tray-base-32.bgra");
 
 /// Visual badge state reflected on the Windows tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -486,84 +489,60 @@ impl Drop for OwnedBitmap {
     }
 }
 
-// Renders a 32x32 BGRA premultiplied-alpha badge pixel buffer (`Z` monogram + status dot).
+// Composites a straight-alpha foreground color over an existing premultiplied BGRA pixel.
+#[inline]
+fn blend_premul_over(dst_bgra: [f32; 4], src_rgb: [f32; 3], src_a: f32) -> [f32; 4] {
+    let inv = 1.0 - src_a;
+    [
+        src_rgb[2] * src_a + dst_bgra[0] * inv,
+        src_rgb[1] * src_a + dst_bgra[1] * inv,
+        src_rgb[0] * src_a + dst_bgra[2] * inv,
+        src_a + dst_bgra[3] * inv,
+    ]
+}
+
+// Renders a 32x32 BGRA premultiplied-alpha tray icon from the app icon base and optional status dot.
 fn render_tray_icon_pixels(badge: TrayBadgeKind) -> Vec<u8> {
-    let size = TRAY_ICON_SIZE;
-    let mut pixels = vec![0_u8; size * size * 4];
+    let mut pixels = TRAY_ICON_BASE_BGRA.to_vec();
 
-    // Base rounded-square badge geometry in pixel coordinates.
-    let center = (size as f32 - 1.0) * 0.5;
-    let half = 13.5_f32;
-    let radius = 6.0_f32;
+    let Some(dot_rgb) = (match badge {
+        TrayBadgeKind::Idle => None,
+        TrayBadgeKind::InVoiceLive => Some([34.0 / 255.0, 197.0 / 255.0, 94.0 / 255.0]),
+        TrayBadgeKind::Muted => Some([245.0 / 255.0, 158.0 / 255.0, 11.0 / 255.0]),
+        TrayBadgeKind::Deafened => Some([239.0 / 255.0, 68.0 / 255.0, 68.0 / 255.0]),
+    }) else {
+        return pixels;
+    };
 
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f32;
-            let py = y as f32;
-
-            // Signed distance to rounded rectangle for smooth anti-aliased edges.
-            let qx = (px - center).abs() - (half - radius);
-            let qy = (py - center).abs() - (half - radius);
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-            let inside = qx.max(qy).min(0.0);
-            let sdf = outside + inside - radius;
-            let bg_alpha = (0.5 - sdf).clamp(0.0, 1.0);
-
-            if bg_alpha <= 0.001 {
+    // Composite the bottom-right status indicator dot and dark separation ring over the app icon.
+    for y in 0..TRAY_ICON_SIZE {
+        for x in 0..TRAY_ICON_SIZE {
+            let dx = x as f32 - 25.0;
+            let dy = y as f32 - 25.0;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > 6.2 {
                 continue;
             }
 
-            // Brand indigo-blue background (`#3B5BDB`) with subtle vertical gradient.
-            let grad = py / (size as f32 - 1.0);
-            let mut r = 74.0 - 18.0 * grad;
-            let mut g = 104.0 - 22.0 * grad;
-            let mut b = 242.0 - 24.0 * grad;
-            let mut a = bg_alpha;
+            let idx = (y * TRAY_ICON_SIZE + x) * 4;
+            let mut bgra = [
+                pixels[idx] as f32 / 255.0,
+                pixels[idx + 1] as f32 / 255.0,
+                pixels[idx + 2] as f32 / 255.0,
+                pixels[idx + 3] as f32 / 255.0,
+            ];
 
-            // Crisp geometric "Z" glyph inside `9..=22` bounds.
-            let in_top_bar = (8.5..=22.5).contains(&px) && (8.5..=11.5).contains(&py);
-            let in_bottom_bar = (8.5..=22.5).contains(&px) && (20.5..=23.5).contains(&py);
-            let diag_x = 22.0 - ((py - 10.0) / 12.0) * 13.0;
-            let in_diag = (10.0..=22.0).contains(&py) && (px - diag_x).abs() <= 1.7;
-            if in_top_bar || in_bottom_bar || in_diag {
-                r = 248.0;
-                g = 250.0;
-                b = 252.0;
+            let ring_a = (6.2 - dist).clamp(0.0, 1.0);
+            bgra = blend_premul_over(bgra, [12.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0], ring_a);
+
+            if dist <= 4.8 {
+                let dot_a = (4.8 - dist).clamp(0.0, 1.0);
+                bgra = blend_premul_over(bgra, dot_rgb, dot_a);
             }
 
-            // Optional bottom-right status indicator dot with dark cutout ring.
-            if let Some((dot_r, dot_g, dot_b)) = match badge {
-                TrayBadgeKind::Idle => None,
-                TrayBadgeKind::InVoiceLive => Some((34.0_f32, 197.0_f32, 94.0_f32)),
-                TrayBadgeKind::Muted => Some((245.0_f32, 158.0_f32, 11.0_f32)),
-                TrayBadgeKind::Deafened => Some((239.0_f32, 68.0_f32, 68.0_f32)),
-            } {
-                let dx = px - 25.0;
-                let dy = py - 25.0;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist <= 6.2 {
-                    if dist <= 4.3 {
-                        let edge = (4.8 - dist).clamp(0.0, 1.0);
-                        r = dot_r;
-                        g = dot_g;
-                        b = dot_b;
-                        a = a.max(edge);
-                    } else {
-                        // Dark ring separating the status dot from the badge body.
-                        r = 24.0;
-                        g = 24.0;
-                        b = 32.0;
-                        a = a.max((6.2 - dist).clamp(0.0, 1.0));
-                    }
-                }
+            for (offset, channel) in bgra.into_iter().enumerate() {
+                pixels[idx + offset] = (channel * 255.0).round().clamp(0.0, 255.0) as u8;
             }
-
-            // Win32 32bpp alpha icons expect premultiplied BGRA byte order.
-            let idx = (y * size + x) * 4;
-            pixels[idx] = (b * a).round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 1] = (g * a).round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 2] = (r * a).round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
         }
     }
 
