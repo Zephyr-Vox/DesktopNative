@@ -58,7 +58,7 @@ client-platform.workspace = true
 client-runtime = { workspace = true, optional = true }
 crc32fast = "1.5.6"
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
-gpui-kit = "0.13.0"
+gpui-kit = "1.0.0"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 jiff = "1.1.1"
 rust-i18n.workspace = true
