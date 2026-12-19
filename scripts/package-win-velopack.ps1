@@ -4,7 +4,7 @@
     full/delta nupkg packages, and update feed manifest.
 
 .EXAMPLE
-    .\scripts\package-win-velopack.ps1 -Version 0.1.0
+    .\scripts\package-win-velopack.ps1 -Version 0.0.1
 #>
 [CmdletBinding()]
 param(
