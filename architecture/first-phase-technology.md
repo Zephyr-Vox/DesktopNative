@@ -1,73 +1,73 @@
 ---
-title: "首期技术架构决策"
+title: "Phase 1 Technology Architecture Decisions"
 document_id: "zephyr-client-arch-first-phase-technology"
 status: "draft"
 version: "0.1"
-language: "zh-CN"
-last_updated: "2026-12-10"
+language: "en"
+last_updated: "2026-12-19"
 ---
 
-# 首期技术架构决策
+# Phase 1 Technology Architecture Decisions
 
-本文记录 ZephyrVox DesktopNative 第一阶段（UI + Mock 调试期）已固定的技术选型与模块边界，以及按渐进式原则明确暂不固定的后续阶段技术选型。外部行为契约见 [`../spec/overview.md`](../spec/overview.md)，桌面端布局与交互规范见 [`../DESIGN.md`](../DESIGN.md)。
+This document records the technology stack and module boundaries locked for Phase 1 (UI + Mock debugging) of ZephyrVox DesktopNative, along with decisions intentionally deferred to later phases under the progressive locking principle. External behavioral contracts live in [`../spec/overview.md`](../spec/overview.md), and desktop layout and interaction standards live in [`../DESIGN.md`](../DESIGN.md).
 
-## 1. 首期范围
+## 1. Phase 1 Scope
 
-第一阶段仅构建可交互的桌面端 UI 与内存 Mock 后端，用于验证三栏工作台布局、黑盒语音风格交互流程、统一管理设置页、异常边界态以及 `gpui-kit` 在目标平台上的中文 IME 与缩放体验。
+Phase 1 delivers only an interactive desktop UI backed by an in-memory Mock backend to validate the three-column workbench layout, HeiBox-inspired voice interaction flows, unified management settings pages, edge/error states, and `gpui-kit` Chinese IME and DPI scaling behavior on target platforms.
 
-首期**不接入**真实 HTTP / WebSocket 通信、TLS 证书固定、本地凭证持久化、UDP 语音协议、真实音频采集/编解码与系统全局热键/托盘。
+Phase 1 **does not** integrate real HTTP/WebSocket networking, TLS certificate pinning, local credential persistence, the UDP voice protocol, real audio capture/codecs, or OS global hotkeys and system tray support.
 
-## 2. 第一阶段已固定选型
+## 2. Locked Technology Stack for Phase 1
 
-| 领域 | 决策 | 边界与原因 |
-|---|---|---|
-| 编程语言与标准 | Rust（stable）+ Edition `2024` | 与当前包配置一致；原生性能、64 位整数无精度损失，兼顾后续底层网络与媒体扩展 |
-| UI 框架与组件库 | `gpui-kit`（锁定 `0.13.0`） | 统一整合 `gpui` / `gpui-base` / `gpui-component` 与内置资源；直接采用原风格与语义主题，降低样式维护成本 |
-| 全局字体 | 内嵌 `MiSans`（Medium 380 / Demibold 450 / Bold 630 静态 OTF，免费商用）+ `Noto Sans` Regular 回退 | 启动时在 `gpui_kit::init` 前注册到文本系统并全局覆盖 `font_family` 与 `mono_font_family`，中英文统一由内嵌 `MiSans` 渲染，避免无系统字体崩溃或回退到宋体/日韩字形 |
-| 国际化（i18n） | `rust-i18n`（`4.2+`） | 与 `gpui-kit` / `gpui-component` 原生内置的 `rust-i18n` 机制完全一致；通过 `locales/` YAML 维护 `en`（`fallback`）与 `zh-CN` 文案并执行 `rust_i18n::extend!(gpui_component)`，运行时切换语言同步刷新应用与组件库文案 |
-| UI 状态与响应式 | GPUI 原生 `Entity<T>` + `Context::notify` | 契合单向状态树与增量事件驱动，局部重绘保持桌面端流畅度 |
-| UI 阶段异步执行 | GPUI 原生前台/后台执行器（`cx.spawn`） | 第一阶段仅驱动界面事件与 Mock 定时器，暂不引入 `tokio` |
-| 领域建模与序列化 | `serde`、`serde_json`、`thiserror` | 定义强类型领域模型、错误枚举与可选 Mock 场景夹具 |
-| 开发诊断日志 | `tracing` + `tracing-subscriber` | 仅用于首期开发态状态流转与交互排查，不构建复杂遥测管线 |
-| 开发期编译性能 | `[profile.dev.package."*"] opt-level = 2` | 避免 GPUI 泛型在纯 Debug 模式下帧率偏低，同时保持业务代码快速增量编译 |
+| Area | Decision | Boundary & Rationale |
+| --- | --- | --- |
+| Language & Edition | Rust (stable) + Edition `2024` | Matches the package configuration; delivers native performance and lossless 64-bit integers while preparing for future networking and media extensions |
+| UI Framework & Components | `gpui-kit` (locked to `1.0.0`) | Unifies the official `gpui` (`0.3.0`) / `gpui_platform` (`0.3.0`) default backend with `gpui-base`, `gpui-component`, and bundled `gpui-kit-assets` (`1.0.0`); adopts built-in styles and semantic themes directly to keep styling maintenance low |
+| Global Typography | Embedded `MiSans` (Medium 380 / Demibold 450 / Bold 630 static OTF, free for commercial use) + `Noto Sans` Regular fallback | Registered with the text system before `gpui_kit::init` and applied globally to `font_family` and `mono_font_family` so Latin and Chinese glyphs render consistently via embedded `MiSans` without crashing on fontless systems or falling back to Songti/JP/KR glyphs |
+| Internationalization (i18n) | `rust-i18n` (`4.2+`) | Matches the native `rust-i18n` mechanism used by `gpui-kit` / `gpui-component`; maintains `en` (`fallback`) and `zh-CN` dictionaries under `locales/` and calls `rust_i18n::extend!(gpui_component)` so runtime language switching updates both app and component library copy |
+| UI State & Reactivity | Native GPUI `Entity<T>` + `Context::notify` | Fits a unidirectional state tree and incremental event-driven updates for smooth local repaints |
+| Phase 1 Async Execution | Native GPUI foreground/background executors (`cx.spawn`) | Drives only UI events and Mock timers in Phase 1; avoids introducing `tokio` prematurely |
+| Domain Modeling & Serialization | `serde`, `serde_json`, `thiserror` | Defines strongly typed domain models, error enums, and optional Mock scenario fixtures |
+| Development Diagnostics | `tracing` + `tracing-subscriber` | Supports state-transition and interaction tracing during early development without building a heavy telemetry pipeline |
+| Dev-mode UI Performance | `[profile.dev.package."*"] opt-level = 2` | Avoids low frame rates from unoptimized GPUI generics in Debug builds while keeping incremental compilation of application code fast |
 
-## 3. 首期模块边界与演进路径
+## 3. Phase 1 Module Boundaries and Evolution Path
 
-首期保持单包结构，在 `src/` 内通过严格模块依赖维持后续可拆分性：
+Phase 1 uses a single-package layout while maintaining strict internal module boundaries under `src/` to allow seamless extraction later:
 
 ```text
-assets/fonts/      # 内嵌 MiSans 静态 OTF 字体、Noto Sans 回退字体与授权协议
-locales/           # i18n YAML 翻译资源（en / zh-CN，独立命名空间，不与 gpui_component 冲突）
+assets/fonts/      # Embedded MiSans static OTF fonts, Noto Sans fallback font, and license
+locales/           # i18n YAML translation catalogs (en / zh-CN, isolated namespace without colliding with gpui_component)
 src/
-├── main.rs        # 启动入口：初始化日志、加载内嵌字体、注册 i18n 与 gpui_component 扩展、装配 Mock 后端、启动窗口
-├── fonts.rs       # 内嵌 MiSans 字体加载与全局 Theme 字体应用
-├── i18n.rs        # 语言枚举与运行时切换辅助
-├── model/         # 纯领域模型、64 位 ID 类型、Store 快照/事件模型、后端抽象 trait
-├── mock/          # 实现 model 后端 trait 的内存模拟器、场景夹具与定时器事件源
-├── ui/            # gpui-kit 视图层：接入认证流、三栏工作台、统一设置页与 Debug 调试面板
-└── app/           # 应用态装配：将 model Store、语言设置与所选后端桥接到 GPUI Entity
+├── main.rs        # Entry point: initializes logging, loads embedded fonts, registers i18n and gpui_component extensions, wires the Mock backend, and launches the window
+├── fonts.rs       # Embedded MiSans loader and global Theme font registration
+├── i18n.rs        # Locale enum and runtime switching helpers
+├── model/         # Pure domain models, 64-bit ID types, Store snapshot/event models, and backend abstraction traits
+├── mock/          # In-memory simulator, scenario fixtures, and timer event source implementing model backend traits
+├── ui/            # gpui-kit view layer: onboarding/auth flows, three-column workbench, unified settings overlays, and Debug panel
+└── app/           # Application wiring: bridges the model Store, locale preferences, and selected backend to GPUI entities
 ```
 
-- **依赖单向约束**：
-  - `model` 不依赖 `gpui-kit` 或 `mock`；
-  - `ui` 仅消费 `model` 与 `app` 暴露的状态和命令接口，不直接触碰 `mock` 内部实现；
-  - UI 调试面板作为独立子视图挂接在调试控制接口上，用于快速切换身份权限（Owner / Admin / Member）、即时切换界面语言（`en` / `zh-CN`）、模拟成员说话与桌面音频推流、切换跨设备语音归属以及触发 `412` 冲突、权限热收回、拥塞告警与强制下线弹窗。
-- **Workspace 演进触发条件**：当进入第二阶段引入真实网络与本地存储，或第三阶段引入音频/媒体依赖导致单包编译或职责边界过重时，将 `model`、`mock`、`ui` 及新增后端平滑提升为独立 Cargo Workspace crate；因首期已严守 `model` 边界，拆分时无需重写 UI 层。
+- **Unidirectional Dependency Constraints**:
+  - `model` must not depend on `gpui-kit` or `mock`;
+  - `ui` consumes only state and command interfaces exposed by `model` and `app`, and never accesses `mock` internals directly;
+  - The UI Debug panel mounts as an isolated subview bound to debug controls to switch identity roles (Owner / Admin / Member), toggle UI locale (`en` / `zh-CN`), simulate peer speaking and desktop audio streams, switch cross-device voice ownership, and trigger `412` conflicts, live permission revocations, congestion warnings, and forced-logout dialogs.
+- **Workspace Extraction Trigger**: When Phase 2 introduces real networking and local persistence, or Phase 3 adds audio/media dependencies that make a single package too heavy to compile or separate cleanly, promote `model`, `mock`, `ui`, and new backends into dedicated Cargo Workspace crates. Because Phase 1 strictly preserves the `model` boundary, extraction requires no rewrite of the UI layer.
 
-## 4. 暂不固定、留待后续阶段决策的事项
+## 4. Deferred Decisions for Later Phases
 
-遵循渐进式技术固定原则，以下领域在对应阶段启动前**不预设、不锁定具体 crate 或实现库**，仅明确必须满足的能力边界：
+Under the progressive locking principle, the following areas **do not** pre-select or lock specific crates prior to entering their respective phases; only the required capability boundaries are defined:
 
-### 留待第二阶段（控制面接入与持久化）确定
-- HTTP 客户端与自定义 TLS 叶子证书 SPKI SHA-256 指纹校验实现
-- WebSocket 客户端库（需支持 `Authorization: Bearer` 升级头、RFC 6455 Ping/Pong 与自定义关闭码）
-- 后台网络异步运行时选型（如是否引入 Tokio 及与 GPUI 主线程之间的消息桥接通道）
-- 本地多服务器配置、同步游标与系统钥匙串敏感 Token 的持久化方案
-- 头像上传的原生文件选择与客户端预校验/裁切图片处理库
+### Deferred to Phase 2 (Control Plane Integration & Persistence)
+- HTTP client and custom TLS leaf-certificate SPKI SHA-256 fingerprint verification
+- WebSocket client library (must support `Authorization: Bearer` upgrade headers, RFC 6455 Ping/Pong, and custom close codes)
+- Background networking async runtime selection (for example, whether to introduce Tokio and how messages bridge to the GPUI main thread)
+- Persistence strategy for multi-server profiles, sync cursors, and sensitive tokens stored in the OS keychain
+- Native file picker and client-side validation/cropping image libraries for avatar uploads
 
-### 留待第三阶段（UDP 语音链路与音频引擎）确定
-- UDP 媒体协议传输与加解密实现（`ZVX1` 帧编解码、`HKDF-SHA256`、`AES-256-GCM`、路径验证与防重放）
-- 跨平台音频采集、播放与混音引擎
-- Opus 编解码绑定、重采样与语音处理（AEC / NS / AGC / VAD）
-- 分平台桌面音频（`desktop_audio`）回环/应用采集方案（Windows / macOS / Linux）
-- 全局快捷键（按键说话 PTT / 全局闭麦）与系统托盘集成方案
+### Deferred to Phase 3 (UDP Voice Pipeline & Audio Engine)
+- UDP media transport and cryptography implementation (`ZVX1` frame codec, `HKDF-SHA256`, `AES-256-GCM`, path validation, and replay protection)
+- Cross-platform audio capture, playback, and mixing engine
+- Opus codec bindings, resampling, and speech processing (AEC / NS / AGC / VAD)
+- Platform-specific desktop audio (`desktop_audio`) loopback and per-application capture backends (Windows / macOS / Linux)
+- Global hotkeys (push-to-talk / global mute) and system tray integration
