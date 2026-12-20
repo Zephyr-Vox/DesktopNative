@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, IconLabel, accent_tag, hover_button, hover_labeled_button, inline_notice,
+    HoverButtonKind, IconLabel, hover_button, hover_labeled_button, inline_notice,
     render_server_card_preview, secondary_tag, stacked_field, user_avatar, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
@@ -12,8 +12,8 @@ use crate::ui::tokens::{
     modal_heading,
 };
 use client_core::model::{
-    AuthMode, DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, RegistrationMode, ServerCard,
-    ServerConnectionState, ServerProfile, is_valid_server_id, normalize_fingerprint,
+    DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, RegistrationMode, ServerCard, ServerConnectionState,
+    ServerProfile, is_valid_server_id, normalize_fingerprint,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -41,6 +41,7 @@ pub struct OnboardingView {
     fp_input: Entity<InputState>,
     server_id_input: Entity<InputState>,
     card_invite_input: Entity<InputState>,
+    local_auth_tab: bool,
     register_mode: bool,
     zp_invite_expanded: bool,
     activation_code_input: Entity<InputState>,
@@ -143,19 +144,20 @@ impl OnboardingView {
                     let Some(profile) = this.store.read(cx).active_server().cloned() else {
                         return;
                     };
+                    let use_local = this.is_local_auth_active(&profile);
                     if profile.connection == ServerConnectionState::ActivationRequired {
                         if !this.store.read(cx).is_pending(&PendingOp::ActivateOwner) {
-                            if profile.auth_status.mode == AuthMode::ZephyrPassOnly {
-                                this.submit_activation_zephyrpass(window, cx);
-                            } else {
+                            if use_local {
                                 this.submit_activation(window, cx);
+                            } else {
+                                this.submit_activation_zephyrpass(window, cx);
                             }
                         }
                     } else if !this.store.read(cx).is_pending(&PendingOp::AuthSubmit) {
-                        if profile.auth_status.mode == AuthMode::ZephyrPassOnly {
-                            this.submit_zephyrpass_login(window, cx);
-                        } else {
+                        if use_local {
                             this.submit_auth(&profile, window, cx);
+                        } else {
+                            this.submit_zephyrpass_login(window, cx);
                         }
                     }
                 },
@@ -172,6 +174,7 @@ impl OnboardingView {
             fp_input,
             server_id_input,
             card_invite_input,
+            local_auth_tab: false,
             register_mode: false,
             zp_invite_expanded: false,
             activation_code_input,
@@ -256,6 +259,7 @@ impl OnboardingView {
         if self.last_invite_server_id != profile.id {
             self.last_invite_server_id = profile.id.clone();
             self.last_cleared_ready_server_id = None;
+            self.local_auth_tab = false;
             self.register_mode = false;
             self.zp_invite_expanded = profile.card.invite.is_some();
             for input in [
@@ -971,11 +975,11 @@ impl OnboardingView {
                                     .flex_1()
                                     .min_w_0()
                                     .items_center()
-                                    .gap_2p5()
+                                    .gap_3()
                                     .child(user_avatar(
                                         &session.profile.nickname,
                                         zp_avatar,
-                                        Size::Size(px(32.)),
+                                        Size::Size(px(40.)),
                                         cx,
                                     ))
                                     .child(
@@ -984,30 +988,18 @@ impl OnboardingView {
                                             .min_w_0()
                                             .gap_0p5()
                                             .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_1p5()
+                                                div()
                                                     .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_sm()
-                                                            .font_semibold()
-                                                            .child(
-                                                                session.profile.nickname.clone(),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        accent_tag(t!(
-                                                            "app.onboarding.zephyrpass_brand"
-                                                        ))
-                                                        .flex_shrink_0(),
-                                                    ),
+                                                    .line_height(px(20.))
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(session.profile.nickname.clone()),
                                             )
                                             .child(
                                                 div()
                                                     .min_w_0()
+                                                    .line_height(px(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
@@ -1142,20 +1134,37 @@ impl OnboardingView {
         .into_any_element()
     }
 
-    // Renders a horizontal labeled divider between ZephyrPass and local forms in Hybrid mode.
-    fn render_auth_divider(&self, cx: &App) -> impl IntoElement {
-        h_flex()
-            .w_full()
-            .items_center()
-            .gap_3()
-            .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t!("app.onboarding.or_local_account")),
-            )
-            .child(div().flex_1().h(px(1.)).bg(cx.theme().border))
+    // Resolves whether the local-account form is active for `profile`.
+    fn is_local_auth_active(&self, profile: &ServerProfile) -> bool {
+        let allows_zp = profile.auth_status.mode.allows_zephyrpass()
+            && profile.auth_status.zephyrpass.is_some();
+        let allows_local = profile.auth_status.mode.allows_local();
+        match (allows_zp, allows_local) {
+            (true, true) => self.local_auth_tab,
+            (false, true) => true,
+            _ => false,
+        }
+    }
+
+    // Renders the segmented ZephyrPass / Local Account switcher in Hybrid mode.
+    fn render_auth_provider_tabs(
+        &self,
+        id: &'static str,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        TabBar::new(id)
+            .segmented()
+            .selected_index(if self.local_auth_tab { 1 } else { 0 })
+            .on_click(cx.listener(move |this, idx, _, cx| {
+                if busy {
+                    return;
+                }
+                this.local_auth_tab = *idx == 1;
+                cx.notify();
+            }))
+            .child(Tab::new().label(t!("app.onboarding.zephyrpass_brand")))
+            .child(Tab::new().label(t!("app.onboarding.local_account_tab")))
     }
 
     // Renders the first-owner activation form when `activation_required == true`.
@@ -1168,7 +1177,9 @@ impl OnboardingView {
         let allows_zp = profile.auth_status.mode.allows_zephyrpass()
             && profile.auth_status.zephyrpass.is_some();
         let allows_local = profile.auth_status.mode.allows_local();
-        let zp_block = if allows_zp {
+        let is_hybrid = allows_zp && allows_local;
+        let show_local = self.is_local_auth_active(profile);
+        let zp_block = if allows_zp && !show_local {
             Some(self.render_zephyrpass_block(profile, true, cx))
         } else {
             None
@@ -1182,23 +1193,18 @@ impl OnboardingView {
                     .child(modal_heading(t!("app.onboarding.activate_title")))
                     .child(warning_tag(profile.display_name.clone())),
             )
+            .when(is_hybrid, |card| {
+                card.child(self.render_auth_provider_tabs("activate-provider-tabs", busy, cx))
+            })
             .child(stacked_field(
                 t!("app.onboarding.activation_code_label"),
                 Input::new(&self.activation_code_input).disabled(busy),
             ))
             .when_some(zp_block, |card, block| card.child(block))
-            .when(allows_zp && allows_local, |card| {
-                card.child(self.render_auth_divider(cx))
-            })
-            .when(allows_local, |card| {
+            .when(show_local, |card| {
                 let on_submit = cx.listener(|this, _, window, cx| {
                     this.submit_activation(window, cx);
                 });
-                let submit_kind = if allows_zp {
-                    HoverButtonKind::Outline
-                } else {
-                    HoverButtonKind::Primary
-                };
                 card.child(stacked_field(
                     t!("app.onboarding.username_label"),
                     Input::new(&self.username_input).disabled(busy),
@@ -1214,11 +1220,15 @@ impl OnboardingView {
                     Input::new(&self.nickname_input).disabled(busy),
                 ))
                 .child(
-                    hover_button("activate-owner-submit", submit_kind, move |btn| {
-                        btn.w_full()
-                            .label(t!("app.onboarding.activate_submit"))
-                            .on_click(on_submit)
-                    })
+                    hover_button(
+                        "activate-owner-submit",
+                        HoverButtonKind::Primary,
+                        move |btn| {
+                            btn.w_full()
+                                .label(t!("app.onboarding.activate_submit"))
+                                .on_click(on_submit)
+                        },
+                    )
                     .loading(busy),
                 )
             })
@@ -1234,12 +1244,14 @@ impl OnboardingView {
         let allows_zp = profile.auth_status.mode.allows_zephyrpass()
             && profile.auth_status.zephyrpass.is_some();
         let allows_local = profile.auth_status.mode.allows_local();
+        let is_hybrid = allows_zp && allows_local;
+        let show_local = self.is_local_auth_active(profile);
         let invite_required = profile.auth_status.registration_mode == RegistrationMode::InviteOnly;
         let registration_closed =
             profile.auth_status.registration_mode == RegistrationMode::Disabled;
         let register_active = self.register_mode && !registration_closed;
         let busy = self.store.read(cx).is_pending(&PendingOp::AuthSubmit);
-        let zp_block = if allows_zp {
+        let zp_block = if allows_zp && !show_local {
             Some(self.render_zephyrpass_block(profile, false, cx))
         } else {
             None
@@ -1276,35 +1288,32 @@ impl OnboardingView {
                     t!("app.onboarding.plaintext_warning"),
                 ))
             })
-            .when_some(zp_block, |card, block| card.child(block))
-            .when(allows_zp && allows_local, |card| {
-                card.child(self.render_auth_divider(cx))
+            .when(is_hybrid, |card| {
+                card.child(self.render_auth_provider_tabs("auth-provider-tabs", busy, cx))
             })
-            .when(allows_local, |card| {
+            .when_some(zp_block, |card, block| card.child(block))
+            .when(show_local, |card| {
                 let profile_submit = profile.clone();
                 let on_submit = cx.listener(move |this, _, window, cx| {
                     this.submit_auth(&profile_submit, window, cx);
                 });
-                let submit_kind = if allows_zp {
-                    HoverButtonKind::Outline
-                } else {
-                    HoverButtonKind::Primary
-                };
                 card.when(!registration_closed, |this| {
-                    this.child(
-                        TabBar::new("auth-mode-tabs")
-                            .segmented()
-                            .selected_index(if register_active { 1 } else { 0 })
-                            .on_click(cx.listener(move |this, idx, _, cx| {
-                                if busy {
-                                    return;
-                                }
-                                this.register_mode = *idx == 1;
-                                cx.notify();
-                            }))
-                            .child(Tab::new().label(t!("app.onboarding.login_tab")))
-                            .child(Tab::new().label(t!("app.onboarding.register_tab"))),
-                    )
+                    let tabs = TabBar::new("auth-mode-tabs")
+                        .selected_index(if register_active { 1 } else { 0 })
+                        .on_click(cx.listener(move |this, idx, _, cx| {
+                            if busy {
+                                return;
+                            }
+                            this.register_mode = *idx == 1;
+                            cx.notify();
+                        }))
+                        .child(Tab::new().label(t!("app.onboarding.login_tab")))
+                        .child(Tab::new().label(t!("app.onboarding.register_tab")));
+                    this.child(if is_hybrid {
+                        tabs.underline()
+                    } else {
+                        tabs.segmented()
+                    })
                 })
                 .child(stacked_field(
                     t!("app.onboarding.username_label"),
@@ -1329,7 +1338,7 @@ impl OnboardingView {
                     })
                 })
                 .child(
-                    hover_button("auth-submit", submit_kind, move |btn| {
+                    hover_button("auth-submit", HoverButtonKind::Primary, move |btn| {
                         btn.w_full()
                             .label(if register_active {
                                 t!("app.onboarding.register_submit")

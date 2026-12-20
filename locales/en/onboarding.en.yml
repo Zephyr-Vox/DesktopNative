@@ -73,7 +73,7 @@ app:
     zephyrpass_enter_invite: "Have an invite code?"
     zephyrpass_signed_in_toast: "Signed in to ZephyrPass as @%{username}"
     zephyrpass_signed_out_toast: "Signed out of ZephyrPass"
-    or_local_account: "Or use local account"
+    local_account_tab: "Local Account"
   auth_revoked:
     title: "Signed Out"
     logged_out: "This session was signed out."

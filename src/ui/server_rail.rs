@@ -353,8 +353,8 @@ pub fn render_server_context_menu(
                     .id("server-rail-context-menu")
                     .w(POPOVER_WIDTH)
                     .popover_style(cx)
-                    .p_3()
-                    .gap_2p5()
+                    .p_2()
+                    .gap_2()
                     .occlude()
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down_out(move |event, _, cx| {
@@ -372,6 +372,8 @@ pub fn render_server_context_menu(
                     })
                     .child(
                         h_flex()
+                            .px_2p5()
+                            .py_1()
                             .items_center()
                             .gap_2p5()
                             .child(server_icon_view(
@@ -418,7 +420,7 @@ pub fn render_server_context_menu(
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .pt_2p5()
+                            .pt_2()
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(hover_context_menu_button(
@@ -484,7 +486,7 @@ pub fn render_server_context_menu(
                     .child(
                         v_flex()
                             .gap_0p5()
-                            .pt_2p5()
+                            .pt_2()
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .child(
@@ -700,16 +702,20 @@ fn render_zephyrpass_account_popover(
             .id("rail-zephyrpass-popover")
             .w(ZEPHYRPASS_POPOVER_WIDTH)
             .popover_style(cx)
-            .p_3()
-            .gap_2p5()
+            .p_2()
+            .gap_2()
             .child(
-                IconLabel::new(IconName::CircleUser, t!("app.onboarding.zephyrpass_brand"))
-                    .small()
-                    .font_semibold()
-                    .no_truncate(),
+                div().px_2p5().pt_1().child(
+                    IconLabel::new(IconName::CircleUser, t!("app.onboarding.zephyrpass_brand"))
+                        .small()
+                        .font_semibold()
+                        .no_truncate(),
+                ),
             )
             .child(
                 h_flex()
+                    .px_2p5()
+                    .pb_1()
                     .items_center()
                     .gap_2()
                     .child(Spinner::new().small().color(cx.theme().primary))
@@ -726,7 +732,7 @@ fn render_zephyrpass_account_popover(
             .child(
                 v_flex()
                     .gap_0p5()
-                    .pt_2p5()
+                    .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(hover_context_menu_button(
@@ -754,10 +760,12 @@ fn render_zephyrpass_account_popover(
             .id("rail-zephyrpass-popover")
             .w(ZEPHYRPASS_POPOVER_WIDTH)
             .popover_style(cx)
-            .p_3()
-            .gap_2p5()
+            .p_2()
+            .gap_2()
             .child(
                 h_flex()
+                    .px_2p5()
+                    .py_1()
                     .items_center()
                     .gap_2p5()
                     .child(
@@ -803,7 +811,7 @@ fn render_zephyrpass_account_popover(
             .child(
                 v_flex()
                     .gap_0p5()
-                    .pt_2p5()
+                    .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(hover_context_menu_button(
@@ -834,8 +842,8 @@ fn render_zephyrpass_account_popover(
         .id("rail-zephyrpass-popover")
         .w(ZEPHYRPASS_POPOVER_WIDTH)
         .popover_style(cx)
-        .p_3()
-        .gap_2p5()
+        .p_2()
+        .gap_2()
         .children(sessions.into_iter().enumerate().map(|(idx, sess)| {
             let issuer = sess.issuer.clone();
             let issuer_key = issuer.trim().trim_end_matches('/').to_owned();
@@ -852,12 +860,14 @@ fn render_zephyrpass_account_popover(
             let issuer_logout = issuer;
 
             v_flex()
-                .gap_2p5()
+                .gap_2()
                 .when(idx > 0, |col| {
-                    col.pt_2p5().border_t_1().border_color(cx.theme().border)
+                    col.pt_2().border_t_1().border_color(cx.theme().border)
                 })
                 .child(
                     h_flex()
+                        .px_2p5()
+                        .py_1()
                         .items_center()
                         .gap_2p5()
                         .child(user_avatar(
@@ -900,16 +910,16 @@ fn render_zephyrpass_account_popover(
                         ),
                 )
                 .when(missing_scope, |col| {
-                    col.child(inline_notice(
+                    col.child(div().px_2p5().child(inline_notice(
                         IconName::TriangleAlert,
                         cx.theme().warning,
                         t!("app.error.zephyrpass_insufficient_scope"),
-                    ))
+                    )))
                 })
                 .child(
                     v_flex()
                         .gap_0p5()
-                        .pt_2p5()
+                        .pt_2()
                         .border_t_1()
                         .border_color(cx.theme().border)
                         .when(missing_scope, |list| {
@@ -966,7 +976,7 @@ fn render_zephyrpass_account_popover(
             col.child(
                 v_flex()
                     .gap_0p5()
-                    .pt_2p5()
+                    .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .child(hover_context_menu_button(

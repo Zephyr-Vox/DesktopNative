@@ -73,7 +73,7 @@ app:
     zephyrpass_enter_invite: "我有邀请码"
     zephyrpass_signed_in_toast: "已登录 ZephyrPass 通行证：@%{username}"
     zephyrpass_signed_out_toast: "已退出 ZephyrPass 通行证"
-    or_local_account: "或使用本地账号"
+    local_account_tab: "本地账号"
   auth_revoked:
     title: "会话已结束"
     logged_out: "当前登录已退出"
