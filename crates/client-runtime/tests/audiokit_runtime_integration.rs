@@ -1,5 +1,5 @@
 //! End-to-end audio integration tests exercising [`SdkRuntime`] wired to [`AudioKitEngine`] over
-//! [`VirtualAudioHost`] and encrypted loopback ZVX1 UDP transport (`zephyrvox-testkit`).
+//! [`VirtualAudioHost`] and encrypted loopback ZVX2 UDP transport (`zephyrvox-testkit`).
 
 use audiokit::backend::AudioEncoder as _;
 use audiokit::{AudioFormat, ChannelLayout, PacketDuration};
@@ -56,9 +56,11 @@ fn login_response_json(user_id: u64, username: &str, nickname: &str) -> serde_js
         "server_time": 1_100_000,
         "user": {
             "id": user_id.to_string(),
+            "auth_source": "local",
             "username": username,
             "nickname": nickname,
-            "avatar": null
+            "avatar": null,
+            "avatar_hash": null
         }
     })
 }
@@ -69,16 +71,18 @@ async fn complete_ws_handshake(
     snapshot: &sdk::StateSnapshot,
 ) {
     ws_handle.send_ready(control_id, 900_000);
-    let hello = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+    let sub = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
         .await
-        .expect("timed out waiting for sync.hello")
-        .expect("ws stream closed before sync.hello")
-        .expect("valid sync.hello json");
-    assert_eq!(hello["type"], "sync.hello");
-    let sync_id = hello["data"]["sync_id"].as_u64().unwrap_or(1);
+        .expect("timed out waiting for sync.subscribe")
+        .expect("ws stream closed before sync.subscribe")
+        .expect("valid sync.subscribe json");
+    assert_eq!(sub["op"], "cmd");
+    assert_eq!(sub["name"], "sync.subscribe");
+    let cmd_id = sub["id"].as_str().expect("sync.subscribe id");
 
-    ws_handle.send_sync_complete(
-        sync_id,
+    ws_handle.send_sync_ok(
+        cmd_id,
+        &snapshot.server_id,
         &snapshot.cursor,
         snapshot.stream_epoch,
         snapshot.geid,
@@ -128,12 +132,13 @@ async fn connect_and_join_voice(
     let control_id = sdk::ControlConnectionId::parse_hex("fedcba9876543210fedcba9876543210")
         .expect("control id");
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
     runtime.set_active_server(&profile.id);
 
     let snapshot = fixtures::sample_snapshot(uid, cid);
+    let server_id_sdk = snapshot.server_id.clone();
     http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
     http.enqueue_ok(200, &snapshot);
     let mut ws_handle = ws.enqueue_session();
@@ -161,29 +166,32 @@ async fn connect_and_join_voice(
             .expect("timed out waiting for voice.join")
             .expect("ws closed")
             .expect("valid json");
-        assert_eq!(cmd["type"], "voice.join");
-        let req_id = cmd["request_id"].as_str().expect("request_id").to_owned();
-        ws_handle.send_json(&json!({
-            "type": "command.ok",
-            "request_id": req_id,
-            "data": {
-                "command_type": "voice.join",
+        assert_eq!(cmd["op"], "cmd");
+        assert_eq!(cmd["name"], "voice.join");
+        let cmd_id = cmd["id"].as_str().expect("id").to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.join",
+            Some(&server_id_sdk),
+            &json!({
                 "action": "created",
                 "channel_id": cid.to_string(),
                 "voice_session_id": voice_sid.to_hex(),
+                "endpoint": { "host": "127.0.0.1", "port": udp_port },
                 "encrypted": true,
                 "key": key_b64,
-                "max_payload": 1158,
-                "expires_at": 9_999_999
-            }
-        }));
+                "max_payload": 1138,
+                "self_muted": false,
+                "self_deafened": false
+            }),
+        );
         ws_handle
     });
     let udp_task = tokio::spawn(async move {
         udp_peer
             .complete_handshake()
             .await
-            .expect("complete ZVX1 UDP handshake");
+            .expect("complete ZVX2 UDP handshake");
         udp_peer
     });
 
@@ -376,13 +384,21 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
         "expected audible decoded 20 ms remote voice, got {audible_20}"
     );
 
-    // Mid-session ptime change to 40 ms without detaching.
+    // Mid-session ptime change to 40 ms with ZVX2 explicit ptime_ms & stream_epoch bump.
     for _ in 0..6 {
         let len = enc40
             .encode_into(&remote_tone_40, &mut opus_buf)
             .expect("enc40");
         udp_peer
-            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .send_media_with_meta(
+                sdk::StreamTypeId::MIC,
+                sdk::CodecId::OPUS,
+                40,
+                2,
+                seq,
+                peer_uid,
+                &opus_buf[..len],
+            )
             .await
             .expect("send 40ms s2c");
         seq = seq.wrapping_add(1);
@@ -426,7 +442,15 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
             .encode_into(&remote_tone_40, &mut opus_buf)
             .expect("enc40");
         udp_peer
-            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .send_media_with_meta(
+                sdk::StreamTypeId::MIC,
+                sdk::CodecId::OPUS,
+                40,
+                2,
+                seq,
+                peer_uid,
+                &opus_buf[..len],
+            )
             .await
             .expect("send muted s2c");
         seq = seq.wrapping_add(1);
@@ -453,7 +477,15 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
             .encode_into(&remote_tone_40, &mut opus_buf)
             .expect("enc40");
         udp_peer
-            .send_media(sdk::StreamTypeId::MIC, seq, peer_uid, &opus_buf[..len])
+            .send_media_with_meta(
+                sdk::StreamTypeId::MIC,
+                sdk::CodecId::OPUS,
+                40,
+                2,
+                seq,
+                peer_uid,
+                &opus_buf[..len],
+            )
             .await
             .expect("send rejoined muted s2c");
         seq = seq.wrapping_add(1);
@@ -481,13 +513,15 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
             .expect("voice.leave timeout")
             .expect("ws closed")
             .expect("json");
-        assert_eq!(cmd["type"], "voice.leave");
-        let req_id = cmd["request_id"].as_str().unwrap().to_owned();
-        ws_handle.send_json(&json!({
-            "type": "command.ok",
-            "request_id": req_id,
-            "data": { "command_type": "voice.leave" }
-        }));
+        assert_eq!(cmd["op"], "cmd");
+        assert_eq!(cmd["name"], "voice.leave");
+        let cmd_id = cmd["id"].as_str().unwrap().to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.leave",
+            Some(&fixtures::sample_server_id()),
+            &json!({}),
+        );
     });
     runtime
         .leave_voice_channel(server_id)

@@ -11,7 +11,7 @@ use crate::ui::dialogs::{
 };
 use crate::ui::tokens::POPOVER_WIDTH;
 use client_core::model::{
-    ActivityPrivacy, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
+    ActivityPrivacy, AuthSource, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
     ServerSnapshot, SnowflakeId,
 };
 use gpui_kit::assets::IconName;
@@ -351,7 +351,12 @@ pub fn render_member_context_menu(
         .is_some_and(|u| u.roles.iter().any(|r| r == "owner"));
     let target_is_banned = target_detail.as_ref().is_some_and(|u| u.banned);
 
-    let can_rename_member = !is_self && snap.has_server_perm(Permission::UserUpdate);
+    let target_is_zephyrpass = target_detail
+        .as_ref()
+        .is_some_and(|u| u.auth_source == AuthSource::ZephyrPass);
+
+    let can_rename_member =
+        !is_self && !target_is_zephyrpass && snap.has_server_perm(Permission::UserUpdate);
     let can_assign_role = !is_self
         && !target_detail_unknown
         && !target_is_owner

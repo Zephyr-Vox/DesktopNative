@@ -1,6 +1,6 @@
 //! High-contrast semantic status tags, presence color/label helpers, and auth revocation copy.
 
-use client_core::model::{AuthRevokedReason, PresenceStatus};
+use client_core::model::{AuthRevokedReason, PresenceStatus, ServerCard};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, ColorName, Icon, Sizable as _, h_flex, tag::Tag};
 use gpui_kit::{
@@ -39,7 +39,23 @@ pub fn auth_revoked_message(reason: AuthRevokedReason) -> SharedString {
         AuthRevokedReason::PasswordReset => t!("app.auth_revoked.password_reset").into(),
         AuthRevokedReason::Banned => t!("app.auth_revoked.banned").into(),
         AuthRevokedReason::AccountDeleted => t!("app.auth_revoked.account_deleted").into(),
+        AuthRevokedReason::RemoteAccountUnavailable => {
+            t!("app.auth_revoked.remote_account_unavailable").into()
+        }
+        AuthRevokedReason::MethodDisabled => t!("app.auth_revoked.method_disabled").into(),
+        AuthRevokedReason::Unauthorized => t!("app.auth_revoked.unauthorized").into(),
         AuthRevokedReason::AuthRevoked => t!("app.auth_revoked.auth_revoked").into(),
+    }
+}
+
+/// Renders the transport security badge for a [`ServerCard`] (`TLS` pinned, `HTTPS` WebPKI, or `Unencrypted`).
+pub fn server_transport_badge(card: &ServerCard) -> Tag {
+    if !card.tls {
+        warning_tag(t!("app.server_menu.plaintext_badge"))
+    } else if card.is_webpki_tls() {
+        success_tag(t!("app.server_menu.tls_webpki"))
+    } else {
+        success_tag(t!("app.server_menu.tls_pinned"))
     }
 }
 

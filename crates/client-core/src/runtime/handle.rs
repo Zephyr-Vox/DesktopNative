@@ -11,6 +11,7 @@ use crate::model::{
     DebugSimulationState, DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission,
     PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics,
     ServerProfile, ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
+    ZephyrPassSessionSummary,
 };
 use crate::runtime::channel::{BoxFuture, EventReceiver, WatchReceiver};
 use crate::runtime::events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
@@ -67,6 +68,9 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Returns the persisted client-local settings loaded at runtime startup.
     fn initial_settings(&self) -> ClientSettings;
 
+    /// Returns all currently signed-in desktop ZephyrPass OAuth sessions.
+    fn initial_zephyrpass_sessions(&self) -> Vec<ZephyrPassSessionSummary>;
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -90,9 +94,25 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// active workspace.
     fn set_active_server(&self, server_id: &str);
 
+    /// Opens a validated `http://` or `https://` URL in the OS default web browser.
+    fn open_external_url(&self, url: String) -> Result<(), AppError>;
+
     // -----------------------------------------------------------------------
-    // Server Profile & Onboarding RPCs
+    // ZephyrPass OAuth 2.0 & Server Onboarding RPCs
     // -----------------------------------------------------------------------
+
+    /// Starts an interactive browser OAuth 2.0 + PKCE login flow for `issuer`.
+    fn start_zephyrpass_login(
+        &self,
+        issuer: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>>;
+
+    /// Cancels any in-flight interactive browser login waiter for `issuer`.
+    fn cancel_zephyrpass_login(&self, issuer: String);
+
+    /// Revokes and removes the local desktop ZephyrPass session for `issuer`.
+    fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>>;
 
     /// Adds a new community server profile from a parsed [`ServerCard`].
     fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>>;
@@ -116,7 +136,7 @@ pub trait ClientRuntime: Send + Sync + 'static {
         server_id: String,
     ) -> BoxFuture<'_, Result<ServerProfile, AppError>>;
 
-    /// Completes first-owner activation and signs in as the created owner.
+    /// Completes first-owner activation with local credentials and signs in as the created owner.
     fn activate_owner(
         &self,
         server_id: String,
@@ -126,7 +146,14 @@ pub trait ClientRuntime: Send + Sync + 'static {
         nickname: Option<String>,
     ) -> BoxFuture<'_, Result<(), AppError>>;
 
-    /// Signs into an existing account on `server_id`.
+    /// Completes first-owner activation using the signed-in ZephyrPass session for `server_id`'s issuer.
+    fn activate_owner_with_zephyrpass(
+        &self,
+        server_id: String,
+        code: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Signs into an existing local account on `server_id`.
     fn login(
         &self,
         server_id: String,
@@ -134,7 +161,14 @@ pub trait ClientRuntime: Send + Sync + 'static {
         password: String,
     ) -> BoxFuture<'_, Result<(), AppError>>;
 
-    /// Registers a new account and signs in on `server_id`.
+    /// Signs into `server_id` by minting a fresh ZephyrPass ticket (passing optional `invite` for first-time join).
+    fn login_with_zephyrpass(
+        &self,
+        server_id: String,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Registers a new local account and signs in on `server_id`.
     fn register(
         &self,
         server_id: String,
@@ -146,6 +180,22 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Signs out of the current session on `server_id`.
     fn logout(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Updates a server's custom display name (`If-Match` protected, requires `server.manage`).
+    fn update_server_profile(
+        &self,
+        server_id: String,
+        if_match: String,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Uploads or deletes a server's custom icon (requires `server.manage`), streaming progress via
+    /// [`RuntimeEvent::ServerIconUploadProgress`].
+    fn set_server_icon(
+        &self,
+        server_id: String,
+        icon: Option<AvatarUploadInput>,
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>>;
 
     // -----------------------------------------------------------------------
     // Self Presence, Voice & Account RPCs
@@ -186,19 +236,23 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Uploads or deletes the local user's avatar, streaming optional progress via
     /// [`RuntimeEvent::AvatarUploadProgress`].
     ///
-    /// Returns the newly assigned bare avatar object filename on upload, or `None` on deletion.
+    /// Returns the newly assigned media reference on upload, or `None` on deletion.
     fn set_self_avatar(
         &self,
         server_id: String,
         avatar: Option<AvatarUploadInput>,
     ) -> BoxFuture<'_, Result<Option<String>, AppError>>;
 
-    /// Resolves a user avatar object (`<avatar_base_path>/<filename>`) from local disk cache or
-    /// the server's SPKI-pinned HTTP transport.
-    fn fetch_avatar(
+    /// Syncs a ZephyrPass-authenticated user's profile (`nickname`, `avatar`) on `server_id`
+    /// by minting a fresh ZephyrPass ticket and calling `POST /api/v2/me/profile/sync`.
+    fn sync_self_profile(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Resolves a media object (user avatar or server icon, bare object name or external URL)
+    /// from local disk cache or the server's / WebPKI HTTP transport.
+    fn fetch_media(
         &self,
         server_id: String,
-        filename: String,
+        media_ref: String,
     ) -> BoxFuture<'_, Result<AvatarAsset, AppError>>;
 
     /// Changes the local user's password and revokes all active sessions.

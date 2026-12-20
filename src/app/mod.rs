@@ -178,7 +178,10 @@ pub struct AppStore {
     pub(super) created_invite_reveal: Option<CreatedInvite>,
     pub(super) in_flight: BTreeSet<PendingOp>,
     pub(super) in_flight_gen: u64,
+    pub(super) zephyrpass_sessions: Vec<ZephyrPassSessionSummary>,
+    pub(super) zephyrpass_invite_needed_server: Option<String>,
     pub(super) avatar_upload_progress: Option<f32>,
+    pub(super) server_icon_upload_progress: Option<f32>,
     pub(super) local_voice_validating: bool,
     pub(super) pending_join_cue_channel: Option<SnowflakeId>,
     pub(in crate::app) voice_cues: voice::VoiceCueTracker,
@@ -239,6 +242,7 @@ impl AppStore {
         let desktop_audio_supported = runtime.desktop_audio_supported();
         let running_audio_windows = runtime.initial_running_windows();
         let update_state = runtime.update_state();
+        let zephyrpass_sessions = runtime.initial_zephyrpass_sessions();
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
         let mut events_rx = channels.events;
@@ -318,7 +322,10 @@ impl AppStore {
             created_invite_reveal: None,
             in_flight: BTreeSet::new(),
             in_flight_gen: 0,
+            zephyrpass_sessions,
+            zephyrpass_invite_needed_server: None,
             avatar_upload_progress: None,
+            server_icon_upload_progress: None,
             local_voice_validating: false,
             pending_join_cue_channel: None,
             voice_cues,
@@ -346,6 +353,7 @@ impl AppStore {
                 );
             }
         }
+        store.prefetch_server_icons(cx);
         store.prefetch_snapshot_avatars(cx);
         if store
             .snapshot
@@ -391,6 +399,7 @@ impl AppStore {
                 }) {
                     self.active_overlay = ActiveOverlay::None;
                 }
+                self.prefetch_server_icons(cx);
                 self.prefetch_snapshot_avatars(cx);
                 if self
                     .snapshot
@@ -523,6 +532,7 @@ impl AppStore {
                     self.clear_ptt_active_silent();
                 }
 
+                self.prefetch_server_icons(cx);
                 self.prefetch_snapshot_avatars(cx);
                 if self
                     .snapshot
@@ -578,6 +588,20 @@ impl AppStore {
                     return;
                 }
                 self.avatar_upload_progress = progress;
+                cx.notify();
+            }
+            RuntimeEvent::ServerIconUploadProgress {
+                server_id,
+                progress,
+            } => {
+                if server_id != self.active_server_id {
+                    return;
+                }
+                self.server_icon_upload_progress = progress;
+                cx.notify();
+            }
+            RuntimeEvent::ZephyrPassSessionsChanged(sessions) => {
+                self.zephyrpass_sessions = sessions;
                 cx.notify();
             }
             RuntimeEvent::InputDevicesChanged(devices) => self.set_input_devices(devices, cx),
@@ -745,14 +769,20 @@ impl AppStore {
         self.pending_background_errors.drain(..).collect()
     }
 
-    /// Returns the cached GPUI [`ImageSource`] for an avatar filename on the active server,
+    /// Returns the cached GPUI [`ImageSource`] for a media reference on `server_id`,
     /// without issuing any side effects during `render()`.
-    pub fn avatar_source(&self, filename: Option<&str>) -> Option<ImageSource> {
-        let name = filename?;
-        self.avatars.get(&self.active_server_id, name)
+    pub fn media_source(&self, server_id: &str, media_ref: Option<&str>) -> Option<ImageSource> {
+        let name = media_ref?;
+        self.avatars.get(server_id, name)
     }
 
-    // Schedules a deduplicated background fetch for `(server_id, filename)` if not yet cached.
+    /// Returns the cached GPUI [`ImageSource`] for a media reference (avatar or icon) on the
+    /// active server, without issuing any side effects during `render()`.
+    pub fn avatar_source(&self, filename: Option<&str>) -> Option<ImageSource> {
+        self.media_source(&self.active_server_id, filename)
+    }
+
+    // Schedules a deduplicated background fetch for `(server_id, media_ref)` if not yet cached.
     pub(super) fn prefetch_avatar(
         &mut self,
         server_id: &str,
@@ -766,7 +796,7 @@ impl AppStore {
         let fname = filename.to_owned();
         let runtime = self.runtime.clone();
         cx.spawn(async move |weak, cx| {
-            let asset = runtime.fetch_avatar(sid.clone(), fname.clone()).await.ok();
+            let asset = runtime.fetch_media(sid.clone(), fname.clone()).await.ok();
             let _ = weak.update(cx, |this, cx| {
                 if this.avatars.finish_fetch(&sid, &fname, asset) {
                     cx.notify();
@@ -776,8 +806,20 @@ impl AppStore {
         .detach();
     }
 
+    // Prefetches custom server icon media references for all saved server profiles.
+    pub(super) fn prefetch_server_icons(&mut self, cx: &mut Context<Self>) {
+        let icons: Vec<(String, String)> = self
+            .servers
+            .iter()
+            .filter_map(|srv| Some((srv.id.clone(), srv.icon.clone()?)))
+            .collect();
+        for (sid, icon) in icons {
+            self.prefetch_avatar(&sid, &icon, cx);
+        }
+    }
+
     // Prefetches avatar images referenced by the active server snapshot up to a bounded budget,
-    // prioritizing self, active voice participants, online members, and remaining members.
+    // prioritizing server icon, self, active voice participants, online members, and remaining members.
     pub(super) fn prefetch_snapshot_avatars(&mut self, cx: &mut Context<Self>) {
         const MAX_SNAPSHOT_PREFETCH_AVATARS: usize = 96;
 
@@ -785,6 +827,9 @@ impl AppStore {
             return;
         };
         let sid = self.active_server_id.clone();
+        if let Some(ref icon) = snap.server_icon {
+            self.prefetch_avatar(&sid, icon, cx);
+        }
         let mut queued = 0usize;
         let mut seen = BTreeSet::<String>::new();
         let mut queue_avatar = |store: &mut Self, avatar: &str, cx: &mut Context<Self>| -> bool {
@@ -856,12 +901,20 @@ impl AppStore {
     }
 
     // Cancels pending async generations and clears transient loading states across server
-    // transitions, logouts, or hard fixture resets (preserving client-local diagnostic ops).
+    // transitions, logouts, or hard fixture resets (preserving client-local diagnostic & ZP ops).
     pub(super) fn reset_async_state(&mut self) {
         self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
-        self.in_flight
-            .retain(|op| matches!(op, PendingOp::ExportLogs | PendingOp::ClearLogs));
+        self.in_flight.retain(|op| {
+            matches!(
+                op,
+                PendingOp::ExportLogs
+                    | PendingOp::ClearLogs
+                    | PendingOp::ZephyrPassLogin(_)
+                    | PendingOp::ZephyrPassLogout(_)
+            )
+        });
         self.avatar_upload_progress = None;
+        self.server_icon_upload_progress = None;
         self.local_voice_validating = false;
         self.pending_join_cue_channel = None;
         self.initial_syncing_server = None;
@@ -1384,6 +1437,29 @@ impl AppStore {
         self.avatar_upload_progress
     }
 
+    /// Returns determinate server icon upload progress (`0.0..=100.0`) while an upload is active.
+    pub fn server_icon_upload_progress(&self) -> Option<f32> {
+        self.server_icon_upload_progress
+    }
+
+    /// Returns all currently signed-in desktop ZephyrPass sessions.
+    pub fn zephyrpass_sessions(&self) -> &[ZephyrPassSessionSummary] {
+        &self.zephyrpass_sessions
+    }
+
+    /// Looks up the signed-in desktop ZephyrPass session matching `issuer` (ignoring trailing slashes).
+    pub fn zephyrpass_session_for(&self, issuer: &str) -> Option<&ZephyrPassSessionSummary> {
+        let needle = issuer.trim().trim_end_matches('/');
+        self.zephyrpass_sessions
+            .iter()
+            .find(|s| s.issuer.trim().trim_end_matches('/') == needle)
+    }
+
+    /// Reports whether `server_id` recently requested an invite code during ZephyrPass join.
+    pub fn zephyrpass_invite_needed_for(&self, server_id: &str) -> bool {
+        self.zephyrpass_invite_needed_server.as_deref() == Some(server_id)
+    }
+
     /// Returns the simulated round-trip network latency in milliseconds (`0` when unavailable).
     pub fn simulated_latency_ms(&self) -> u64 {
         self.runtime
@@ -1585,11 +1661,27 @@ pub fn error_message(err: &AppError) -> SharedString {
         AppError::InvalidCurrentPassword => t!("app.error.invalid_current_password").into(),
         AppError::InviteInvalid => t!("app.error.invite_invalid").into(),
         AppError::InviteExpired => t!("app.error.invite_expired").into(),
+        AppError::InviteRequired => t!("app.error.invite_required").into(),
         AppError::ActivationInvalid => t!("app.error.activation_invalid").into(),
         AppError::OwnerAlreadyExists => t!("app.error.owner_already_exists").into(),
         AppError::Banned => t!("app.onboarding.banned_notice").into(),
         AppError::RegistrationDisabled => t!("app.error.registration_disabled").into(),
+        AppError::AuthMethodDisabled => t!("app.error.auth_method_disabled").into(),
+        AppError::ZephyrPassUnavailable => t!("app.error.zephyrpass_unavailable").into(),
+        AppError::ZephyrPassInvalidTicket => t!("app.error.zephyrpass_invalid_ticket").into(),
+        AppError::ZephyrPassCancelled => t!("app.error.zephyrpass_cancelled").into(),
+        AppError::ZephyrPassInsufficientScope => {
+            t!("app.error.zephyrpass_insufficient_scope").into()
+        }
+        AppError::ZephyrPassAuthFailed(detail) => {
+            if detail.trim().is_empty() {
+                t!("app.error.zephyrpass_auth_failed").into()
+            } else {
+                format!("{}: {detail}", t!("app.error.zephyrpass_auth_failed")).into()
+            }
+        }
         AppError::AvatarTooLarge => t!("app.error.avatar_too_large").into(),
+        AppError::ServerIconTooLarge => t!("app.error.server_icon_too_large").into(),
         AppError::PayloadTooLarge => t!("app.error.payload_too_large").into(),
         AppError::RateLimited => t!("app.error.rate_limited").into(),
         AppError::ServerUnavailable => t!("app.error.server_unavailable").into(),

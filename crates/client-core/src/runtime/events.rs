@@ -3,7 +3,7 @@
 use crate::model::{
     AppError, AppUpdateState, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry,
     LocalAudioSettings, LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId,
-    SoundCue, VoiceStats,
+    SoundCue, VoiceStats, ZephyrPassSessionSummary,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -78,8 +78,17 @@ pub enum RuntimeEvent {
         /// Whether UDP handshake / path verification is still in progress.
         validating: bool,
     },
+    /// Active desktop ZephyrPass OAuth sessions changed (sign-in, profile refresh, or sign-out).
+    ZephyrPassSessionsChanged(Vec<ZephyrPassSessionSummary>),
     /// Live upload progress for the local user's avatar upload (`0.0..=100.0`, `None` when idle).
     AvatarUploadProgress {
+        /// Local server profile identifier.
+        server_id: String,
+        /// Percentage upload progress (`0.0..=100.0`), or `None` once finished/cleared.
+        progress: Option<f32>,
+    },
+    /// Live upload progress for a server custom icon upload (`0.0..=100.0`, `None` when idle).
+    ServerIconUploadProgress {
         /// Local server profile identifier.
         server_id: String,
         /// Percentage upload progress (`0.0..=100.0`), or `None` once finished/cleared.

@@ -1,8 +1,8 @@
-//! Disk-backed, singleflight-deduplicated avatar cache fetched over SPKI-pinned SDK transports.
+//! Disk-backed, singleflight-deduplicated media cache for user avatars and server icons.
 
 use crate::convert::http_error_to_app_error;
 use crate::persistence::write_bytes_atomic;
-use client_core::model::{AppError, AvatarAsset, is_valid_avatar_filename};
+use client_core::model::{AppError, AvatarAsset, is_valid_media_ref};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -12,10 +12,10 @@ use zephyrvox_sdk as sdk;
 type CacheKey = (String, String);
 type InFlightResult = Option<Result<AvatarAsset, AppError>>;
 
-/// Immutable on-disk avatar cache with in-flight request coalescing.
+/// Immutable on-disk media cache with in-flight request coalescing.
 ///
-/// CommunityServer generates a fresh unique Snowflake filename on every avatar upload, so cached
-/// `(server_id, filename)` objects are immutable and never need TTL revalidation.
+/// Handles both server-relative media object names (`/api/v2/media/:file`) and external
+/// `https://...` media URLs (such as ZephyrPass CDN avatars) via `ApiClient::fetch_media`.
 pub(crate) struct AvatarCache {
     root_dir: Option<PathBuf>,
     in_flight: StdMutex<HashMap<CacheKey, watch::Receiver<InFlightResult>>>,
@@ -30,20 +30,21 @@ impl AvatarCache {
         })
     }
 
-    /// Resolves `(server_id, filename)` from disk cache or downloads it via `client`'s SPKI-pinned
-    /// HTTP transport, deduplicating concurrent callers for the same avatar.
+    /// Resolves `(server_id, media_ref)` from disk cache or downloads it via `client.api().fetch_media`,
+    /// deduplicating concurrent callers for the same media reference.
     pub async fn fetch(
         self: &Arc<Self>,
         server_id: &str,
-        filename: &str,
-        avatar_base_path: &str,
+        media_ref: &str,
+        media_base_url: &str,
         client: &sdk::Client,
     ) -> Result<AvatarAsset, AppError> {
-        if !is_valid_avatar_filename(filename) {
+        let trimmed = media_ref.trim();
+        if !is_valid_media_ref(trimmed) {
             return Err(AppError::InvalidInput);
         }
 
-        let cache_path = self.cache_path(server_id, filename);
+        let cache_path = self.cache_path(server_id, trimmed);
 
         // Fast path: check immutable disk cache on Tokio's blocking pool.
         if let Some(path) = cache_path.clone() {
@@ -55,8 +56,8 @@ impl AvatarCache {
             }
         }
 
-        // Singleflight coalescing: wait on an active download for the same `(server_id, filename)`.
-        let key = (server_id.to_owned(), filename.to_owned());
+        // Singleflight coalescing: wait on an active download for the same `(server_id, media_ref)`.
+        let key = (server_id.to_owned(), trimmed.to_owned());
         let (tx_owner, mut rx_waiter) = {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing_rx) = map.get(&key) {
@@ -74,7 +75,7 @@ impl AvatarCache {
                     return result;
                 }
                 if rx.changed().await.is_err() {
-                    return Err(AppError::Internal("avatar fetch task cancelled".into()));
+                    return Err(AppError::Internal("media fetch task cancelled".into()));
                 }
             }
         }
@@ -87,8 +88,7 @@ impl AvatarCache {
 
         let fetched = client
             .api()
-            .users()
-            .fetch_avatar(avatar_base_path, filename)
+            .fetch_media(media_base_url, trimmed)
             .await
             .map_err(|err| http_error_to_app_error(&err));
 
@@ -109,7 +109,7 @@ impl AvatarCache {
                             tracing::warn!(
                                 target: "client_runtime::avatar_cache",
                                 %err,
-                                "failed to write avatar cache file; serving bytes from memory"
+                                "failed to write media cache file; serving bytes from memory"
                             );
                             Ok(AvatarAsset::Bytes {
                                 content_type: payload.content_type,
@@ -120,7 +120,7 @@ impl AvatarCache {
                             tracing::warn!(
                                 target: "client_runtime::avatar_cache",
                                 %err,
-                                "blocking avatar cache write task failed; serving bytes from memory"
+                                "blocking media cache write task failed; serving bytes from memory"
                             );
                             Ok(AvatarAsset::Bytes {
                                 content_type: payload.content_type,
@@ -142,7 +142,7 @@ impl AvatarCache {
         result
     }
 
-    /// Removes all cached avatar files belonging to `server_id` (best-effort on server removal).
+    /// Removes all cached media files belonging to `server_id` (best-effort on server removal).
     pub fn remove_server(&self, server_id: &str) {
         let Some(dir) = self.server_dir(server_id) else {
             return;
@@ -156,7 +156,8 @@ impl AvatarCache {
         Some(root.join(safe_id))
     }
 
-    fn cache_path(&self, server_id: &str, filename: &str) -> Option<PathBuf> {
+    fn cache_path(&self, server_id: &str, media_ref: &str) -> Option<PathBuf> {
+        let filename = cache_filename_for_media_ref(media_ref);
         Some(self.server_dir(server_id)?.join(filename))
     }
 }
@@ -176,12 +177,10 @@ impl Drop for InFlightGuard {
     }
 }
 
-// Checks whether `path` exists as a regular non-empty file.
 fn is_non_empty_file(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
-// Sanitizes a local server profile ID into a safe single directory component.
 fn sanitize_server_dir_name(server_id: &str) -> String {
     let cleaned: String = server_id
         .chars()
@@ -194,6 +193,42 @@ fn sanitize_server_dir_name(server_id: &str) -> String {
     }
 }
 
+/// Maps any valid media reference (bare filename or external `http(s)://` URL) to a deterministic
+/// single-component filename safe across Windows, macOS, and Linux filesystems.
+fn cache_filename_for_media_ref(media_ref: &str) -> String {
+    if !media_ref.starts_with("http://") && !media_ref.starts_with("https://") {
+        return media_ref.to_owned();
+    }
+    let digest = fnv1a_128_hex(media_ref.as_bytes());
+    let ext = extract_safe_url_extension(media_ref).unwrap_or("img");
+    format!("ext-{digest}.{ext}")
+}
+
+fn extract_safe_url_extension(url: &str) -> Option<&str> {
+    let path_only = url.split(['?', '#']).next()?;
+    let last_segment = path_only.rsplit('/').next()?;
+    let (_, ext) = last_segment.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpg"),
+        "webp" => Some("webp"),
+        "gif" => Some("gif"),
+        "bmp" => Some("bmp"),
+        _ => None,
+    }
+}
+
+fn fnv1a_128_hex(bytes: &[u8]) -> String {
+    const OFFSET_BASIS: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET_BASIS;
+    for &b in bytes {
+        hash ^= u128::from(b);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{hash:032x}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +238,19 @@ mod tests {
         assert_eq!(sanitize_server_dir_name("srv-abc123"), "srv-abc123");
         assert_eq!(sanitize_server_dir_name("../etc/passwd"), "etcpasswd");
         assert_eq!(sanitize_server_dir_name("///"), "default");
+    }
+
+    #[test]
+    fn cache_filename_preserves_bare_objects_and_hashes_external_urls() {
+        assert_eq!(
+            cache_filename_for_media_ref("731928371.jpg"),
+            "731928371.jpg"
+        );
+        let ext_a = cache_filename_for_media_ref("https://cdn.zephyrvox.top/avatars/123.webp?v=1");
+        let ext_b = cache_filename_for_media_ref("https://cdn.zephyrvox.top/avatars/123.webp?v=2");
+        assert!(ext_a.starts_with("ext-"));
+        assert!(ext_a.ends_with(".webp"));
+        assert!(!ext_a.contains('/') && !ext_a.contains(':'));
+        assert_ne!(ext_a, ext_b);
     }
 }

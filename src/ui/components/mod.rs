@@ -17,7 +17,7 @@ pub mod skeletons;
 
 pub use avatar::{
     AvatarWithStatus, SpeakingCardSurface, SpeakingCardVisual, SpeakingRing, avatar_with_status,
-    server_monogram, speaking_card_surface, user_avatar,
+    server_icon_view, server_monogram, speaking_card_surface, user_avatar,
 };
 pub use avatar_cropper::{
     AVATAR_CROP_MAX_ZOOM, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_OUTPUT_SIZE, AVATAR_CROP_VIEWPORT_SIZE,
@@ -27,7 +27,7 @@ pub use avatar_cropper::{
 };
 pub use badges::{
     VoiceMemberMuteIcons, accent_tag, auth_revoked_message, compact_role_tag, danger_tag,
-    presence_color, presence_label, secondary_tag, status_dot, success_tag,
+    presence_color, presence_label, secondary_tag, server_transport_badge, status_dot, success_tag,
     voice_member_mute_icons, warning_tag,
 };
 pub use buttons::{
@@ -48,7 +48,7 @@ pub use labels::{
     ai_noise_suppression_label, ai_noise_suppression_short_label, audio_device_label,
     close_hide_action_label, desktop_quick_source_label, desktop_source_icon, desktop_source_label,
     format_activity_text, format_relative_expiry, localized_activity_name, localized_activity_type,
-    localized_feature_name, localized_permission_label, noise_suppression_label,
-    noise_suppression_short_label,
+    localized_auth_mode, localized_feature_name, localized_permission_label,
+    localized_server_card_error, noise_suppression_label, noise_suppression_short_label,
 };
 pub use skeletons::{render_list_skeleton, render_resource_error, render_workspace_skeleton};

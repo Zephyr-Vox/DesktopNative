@@ -183,7 +183,7 @@ pub fn parse_desktop_capture_target(
     Err(format!("unsupported desktop capture source: {source_id}"))
 }
 
-/// Builds an AudioKit [`SourceKey`] from a participant Snowflake ID and ZVX1 stream type.
+/// Builds an AudioKit [`SourceKey`] from a participant Snowflake ID and ZVX2 stream type.
 pub fn source_key_for(user_id: SnowflakeId, stream_type: StreamTypeId) -> Option<SourceKey> {
     let raw = u64::try_from(user_id.raw()).ok()?;
     let source = SourceId::new(raw).ok()?;
@@ -200,7 +200,7 @@ pub fn user_id_from_voice_source_key(key: SourceKey) -> Option<SnowflakeId> {
     Some(SnowflakeId::new(raw))
 }
 
-/// Maps an inbound ZVX1 [`StreamTypeId`] to its AudioKit [`StreamKind`].
+/// Maps an inbound ZVX2 [`StreamTypeId`] to its AudioKit [`StreamKind`].
 pub const fn stream_kind_for(stream_type: StreamTypeId) -> Option<StreamKind> {
     match stream_type.get() {
         1 => Some(StreamKind::Voice),
@@ -209,7 +209,7 @@ pub const fn stream_kind_for(stream_type: StreamTypeId) -> Option<StreamKind> {
     }
 }
 
-/// Maps an outbound AudioKit [`StreamKind`] to its ZVX1 [`StreamTypeId`].
+/// Maps an outbound AudioKit [`StreamKind`] to its ZVX2 [`StreamTypeId`].
 pub const fn stream_type_for(kind: StreamKind) -> Option<StreamTypeId> {
     match kind {
         StreamKind::Voice => Some(StreamTypeId::MIC),
@@ -218,63 +218,19 @@ pub const fn stream_type_for(kind: StreamKind) -> Option<StreamTypeId> {
     }
 }
 
-/// Extracts the encoded Opus [`PacketDuration`] from an RFC 6716 packet TOC header.
-///
-/// Inspects the TOC configuration number (`bits 7..3`) and frame-count code (`bits 1..0`),
-/// reading byte 1 for code-3 multi-frame packets. Returns `None` for empty packets, invalid
-/// code-3 counts, or durations outside AudioKit's supported `10 / 20 / 40 / 60 ms` set.
-pub fn inspect_opus_packet_duration(payload: &[u8]) -> Option<PacketDuration> {
-    let toc = *payload.first()?;
-    let config = toc >> 3;
-    let frame_half_ms: u32 = match config {
-        // SILK-only (NB/MB/WB): 10, 20, 40, 60 ms.
-        0..=11 => match config % 4 {
-            0 => 20,
-            1 => 40,
-            2 => 80,
-            _ => 120,
-        },
-        // Hybrid (SWB/FB): 10, 20 ms.
-        12..=15 => match (config - 12) % 2 {
-            0 => 20,
-            _ => 40,
-        },
-        // CELT-only (NB/WB/SWB/FB): 2.5, 5, 10, 20 ms.
-        _ => match config % 4 {
-            0 => 5,
-            1 => 10,
-            2 => 20,
-            _ => 40,
-        },
-    };
-
-    let frame_count: u32 = match toc & 0x03 {
-        0 => 1,
-        1 | 2 => 2,
-        _ => {
-            let count = u32::from(*payload.get(1)? & 0x3F);
-            if count == 0 || count > 48 {
-                return None;
-            }
-            count
-        }
-    };
-
-    match frame_half_ms.checked_mul(frame_count)? {
-        20 => Some(PacketDuration::Ms10),
-        40 => Some(PacketDuration::Ms20),
-        80 => Some(PacketDuration::Ms40),
-        120 => Some(PacketDuration::Ms60),
-        _ => None,
+/// Converts an AudioKit [`PacketDuration`] into the explicit ZVX2 `ptime_ms` header field.
+pub const fn ptime_ms_for(duration: PacketDuration) -> u8 {
+    match duration {
+        PacketDuration::Ms10 => 10,
+        PacketDuration::Ms20 => 20,
+        PacketDuration::Ms40 => 40,
+        PacketDuration::Ms60 => 60,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use audiokit::backend::AudioEncoder as _;
-    use audiokit::{AudioFormat, ChannelLayout};
-    use audiokit_codec_opus::{OpusConfig, OpusEncoder, OpusProfile};
     use client_core::model::{LocalAiNoiseSuppressionMode, LocalVoiceMuteState};
 
     #[test]
@@ -458,45 +414,11 @@ mod tests {
     }
 
     #[test]
-    fn opus_toc_inspector_matches_real_opus_encoder_for_all_ptimes() {
-        let opus_cfg = OpusConfig::default();
-        for (profile, layout) in [
-            (OpusProfile::Voice, ChannelLayout::Mono),
-            (OpusProfile::Desktop, ChannelLayout::Stereo),
-        ] {
-            let format = AudioFormat::new(48_000, layout).expect("valid format");
-            for duration in [
-                PacketDuration::Ms10,
-                PacketDuration::Ms20,
-                PacketDuration::Ms40,
-                PacketDuration::Ms60,
-            ] {
-                let mut encoder = OpusEncoder::new(format, duration, profile, opus_cfg, 1200)
-                    .expect("opus encoder");
-                let samples = duration
-                    .frames(format)
-                    .expect("frames")
-                    .interleaved_samples(format)
-                    .expect("samples");
-                let pcm: Vec<f32> = (0..samples)
-                    .map(|idx| ((idx as f32) * 0.05).sin() * 0.25)
-                    .collect();
-                let mut out = vec![0_u8; 1200];
-                let len = encoder
-                    .encode_into(&pcm, &mut out)
-                    .expect("encode opus packet");
-                assert_eq!(
-                    inspect_opus_packet_duration(&out[..len]),
-                    Some(duration),
-                    "TOC duration mismatch for {profile:?} {duration:?}"
-                );
-            }
-        }
-
-        // Malformed or unsupported packets return None cleanly.
-        assert_eq!(inspect_opus_packet_duration(&[]), None);
-        assert_eq!(inspect_opus_packet_duration(&[0x03]), None);
-        assert_eq!(inspect_opus_packet_duration(&[0x03, 0x00]), None);
+    fn ptime_ms_for_maps_all_supported_durations() {
+        assert_eq!(ptime_ms_for(PacketDuration::Ms10), 10);
+        assert_eq!(ptime_ms_for(PacketDuration::Ms20), 20);
+        assert_eq!(ptime_ms_for(PacketDuration::Ms40), 40);
+        assert_eq!(ptime_ms_for(PacketDuration::Ms60), 60);
     }
 
     #[test]

@@ -395,7 +395,6 @@ const fn to_image_format(format: AvatarImageFormat) -> ImageFormat {
         AvatarImageFormat::Webp => ImageFormat::WebP,
         AvatarImageFormat::Gif => ImageFormat::Gif,
         AvatarImageFormat::Bmp => ImageFormat::Bmp,
-        AvatarImageFormat::Tiff => ImageFormat::Tiff,
     }
 }
 

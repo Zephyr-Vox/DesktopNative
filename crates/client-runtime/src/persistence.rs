@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 use zephyrvox_sdk::transport::http::generate_idempotency_key;
 
 /// Current on-disk JSON schema version for `servers.json`.
-const REGISTRY_VERSION: u32 = 1;
+pub(crate) const REGISTRY_VERSION: u32 = 2;
 
 /// Current on-disk JSON schema version for `settings.json`.
 const SETTINGS_VERSION: u32 = 1;
@@ -20,10 +20,19 @@ const SETTINGS_VERSION: u32 = 1;
 pub struct PersistedServerEntry {
     /// Stable local profile identifier (`srv-<hex>`).
     pub id: String,
-    /// Last known server display name (updated from `/api/v1/metadata` and snapshots).
+    /// Last known authoritative Protocol v2 tenant `server_id`, if discovered.
+    #[serde(default)]
+    pub canonical_server_id: Option<String>,
+    /// Last known server display name (updated from `/api/v2/metadata` and snapshots).
     #[serde(default)]
     pub display_name: Option<String>,
-    /// Connection card including pinned SPKI fingerprint when using TLS.
+    /// Last known server icon media reference.
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Last known server icon SHA-256 hex digest.
+    #[serde(default)]
+    pub icon_hash: Option<String>,
+    /// Connection card including optional pinned SPKI fingerprint when using TLS.
     pub card: ServerCard,
     /// Per-server auto-detected activity visibility preference.
     #[serde(default)]
@@ -133,12 +142,29 @@ fn load_json_file<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
 /// if the file does not exist yet or cannot be parsed.
 pub fn load_registry(path: &Path) -> PersistedRegistry {
     match load_json_file::<PersistedRegistry>(path, "servers.json") {
-        Some(mut reg) => {
-            reg.version = REGISTRY_VERSION;
+        Some(mut reg) if reg.version == REGISTRY_VERSION => {
             if reg.device_id.trim().is_empty() {
                 reg.device_id = generate_device_id();
             }
             reg
+        }
+        Some(reg) => {
+            tracing::info!(
+                target: "client_runtime::persistence",
+                path = %path.display(),
+                found_version = reg.version,
+                expected_version = REGISTRY_VERSION,
+                "servers.json schema version changed; starting with fresh v2 server list"
+            );
+            PersistedRegistry {
+                version: REGISTRY_VERSION,
+                device_id: if reg.device_id.trim().is_empty() {
+                    generate_device_id()
+                } else {
+                    reg.device_id
+                },
+                servers: Vec::new(),
+            }
         }
         None => PersistedRegistry {
             version: REGISTRY_VERSION,
@@ -322,8 +348,11 @@ mod tests {
         let mut updated = initial.clone();
         updated.servers.push(PersistedServerEntry {
             id: generate_server_id(),
+            canonical_server_id: Some("default".into()),
             display_name: Some("Lab Server".into()),
-            card: ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card"),
+            icon: Some("icon_1.webp".into()),
+            icon_hash: None,
+            card: ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card"),
             activity_privacy: ActivityPrivacy::Private,
         });
         save_registry(&path, &updated).expect("save registry");

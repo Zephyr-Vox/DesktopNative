@@ -2,9 +2,9 @@
 
 use crate::audio_engine::cues::LazyCueBank;
 use crate::audio_engine::mapping::{
-    DEFAULT_MAX_PAYLOAD_BYTES, inspect_opus_packet_duration, map_device_id, map_settings,
-    parse_desktop_capture_target, percent_to_gain, source_key_for, stream_kind_for,
-    stream_type_for, user_id_from_voice_source_key,
+    DEFAULT_MAX_PAYLOAD_BYTES, map_device_id, map_settings, parse_desktop_capture_target,
+    percent_to_gain, ptime_ms_for, source_key_for, stream_kind_for, stream_type_for,
+    user_id_from_voice_source_key,
 };
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
-use zephyrvox_sdk::{OutboundMedia, StreamTypeId, VoiceSession};
+use zephyrvox_sdk::{CodecId, OutboundMedia, StreamTypeId, VoiceSession};
 
 // Minimum dB delta required before forwarding a new local/remote voice level sample to UI telemetry.
 const INPUT_METER_DELTA_DB: f32 = 0.4;
@@ -41,9 +41,34 @@ fn decode_opt_dbfs(bits: u32) -> Option<f32> {
     v.is_finite().then_some(v)
 }
 
+// Per-stream outbound ZVX2 epoch tracker bumping whenever encoded packet duration changes.
+#[derive(Default)]
+struct OutboundStreamEpochs {
+    by_stream: HashMap<u8, (u8, u16)>,
+}
+
+impl OutboundStreamEpochs {
+    fn next_epoch(&mut self, stream_type: StreamTypeId, ptime_ms: u8) -> u16 {
+        let entry = self
+            .by_stream
+            .entry(stream_type.get())
+            .or_insert((ptime_ms, 1));
+        if entry.0 != ptime_ms {
+            entry.0 = ptime_ms;
+            entry.1 = entry.1.wrapping_add(1).max(1);
+        }
+        entry.1
+    }
+
+    fn reset(&mut self) {
+        self.by_stream.clear();
+    }
+}
+
 // Shared nonblocking state accessed from AudioKit's worker thread callbacks.
 struct BridgeShared {
     active_session: RwLock<Option<VoiceSession>>,
+    outbound_epochs: StdMutex<OutboundStreamEpochs>,
     callback: RwLock<Option<Arc<dyn AudioRuntimeCallback>>>,
     last_local_speaking: AtomicBool,
     last_local_input_dbfs_bits: AtomicU32,
@@ -54,6 +79,7 @@ impl BridgeShared {
     fn new() -> Self {
         Self {
             active_session: RwLock::new(None),
+            outbound_epochs: StdMutex::new(OutboundStreamEpochs::default()),
             callback: RwLock::new(None),
             last_local_speaking: AtomicBool::new(false),
             last_local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
@@ -118,9 +144,20 @@ impl EngineEventSink for AudioKitSink {
         if !session.is_current() {
             return;
         }
+        let ptime_ms = ptime_ms_for(packet.duration);
+        let stream_epoch = self
+            .shared
+            .outbound_epochs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .next_epoch(stream_type, ptime_ms);
         let frame = OutboundMedia {
             stream_type,
-            media_seq: packet.sequence,
+            codec_id: CodecId::OPUS,
+            ptime_ms,
+            media_flags: 0,
+            stream_epoch,
+            channel_seq: packet.sequence,
             payload: Bytes::from(packet.payload),
         };
         if let Err(err) = session.try_send_media(frame) {
@@ -543,6 +580,11 @@ impl AudioEngine for AudioKitEngine {
                 }
 
                 // Publish the new session for outbound Opus framing and sync payload MTU.
+                self.shared
+                    .outbound_epochs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .reset();
                 *self
                     .shared
                     .active_session
@@ -554,7 +596,7 @@ impl AudioEngine for AudioKitEngine {
                     self.push_settings(&st);
                 }
 
-                // Spawn inbound UDP media pump translating ZVX1 frames into AudioKit packets.
+                // Spawn inbound UDP media pump translating ZVX2 frames into AudioKit packets.
                 st.session_gen = st.session_gen.wrapping_add(1).max(1);
                 let base_epoch = st.session_gen.saturating_mul(1 << 16);
                 if let Some(tokio) = st.tokio.as_ref() {
@@ -774,13 +816,14 @@ impl AudioEngine for AudioKitEngine {
     }
 }
 
-// Per-source observed Opus packet duration and monotonic epoch for dynamic ptime switches.
+// Per-source observed ZVX2 stream epoch and packet duration mapped to AudioKit's StreamEpoch.
 struct SourceEpochState {
+    wire_epoch: u16,
     duration: PacketDuration,
     epoch: u64,
 }
 
-// Streams inbound authenticated UDP voice frames from `session` into `audiokit-engine`.
+// Streams inbound authenticated ZVX2 UDP media frames from `session` into `audiokit-engine`.
 async fn run_inbound_media_bridge(
     session: VoiceSession,
     engine_slot: Arc<StdMutex<Option<KitEngine>>>,
@@ -796,6 +839,15 @@ async fn run_inbound_media_bridge(
                 if !session.is_current() {
                     break;
                 }
+                if media.codec_id != CodecId::OPUS {
+                    tracing::trace!(
+                        target: "client_runtime::audio",
+                        speaker = media.speaker_id.get(),
+                        codec = media.codec_id.get(),
+                        "skipping inbound media with unsupported codec_id"
+                    );
+                    continue;
+                }
                 let Some(kind) = stream_kind_for(media.stream_type) else {
                     continue;
                 };
@@ -805,22 +857,23 @@ async fn run_inbound_media_bridge(
                 ) else {
                     continue;
                 };
-                let Some(duration) = inspect_opus_packet_duration(&media.payload) else {
+                let Ok(duration) = PacketDuration::try_from(u16::from(media.ptime_ms)) else {
                     tracing::trace!(
                         target: "client_runtime::audio",
                         speaker = media.speaker_id.get(),
                         stream = media.stream_type.get(),
-                        bytes = media.payload.len(),
-                        "skipping inbound voice packet with unrecognized Opus TOC duration"
+                        ptime_ms = media.ptime_ms,
+                        "skipping inbound voice packet with unsupported ZVX2 ptime_ms"
                     );
                     continue;
                 };
 
-                // Bump `StreamEpoch` whenever a remote peer switches Opus ptime mid-session so
-                // AudioKit cleanly re-registers the track decoder without dropping packets.
+                // Bump AudioKit `StreamEpoch` whenever a peer's ZVX2 `stream_epoch` or `ptime_ms`
+                // changes so the decoder resets cleanly without dropping packets.
                 let epoch = match source_states.get_mut(&source) {
                     Some(entry) => {
-                        if entry.duration != duration {
+                        if entry.wire_epoch != media.stream_epoch || entry.duration != duration {
+                            entry.wire_epoch = media.stream_epoch;
                             entry.duration = duration;
                             entry.epoch = entry.epoch.saturating_add(1);
                         }
@@ -831,6 +884,7 @@ async fn run_inbound_media_bridge(
                         source_states.insert(
                             source,
                             SourceEpochState {
+                                wire_epoch: media.stream_epoch,
                                 duration,
                                 epoch: initial_epoch,
                             },
@@ -847,7 +901,7 @@ async fn run_inbound_media_bridge(
                     source,
                     epoch: StreamEpoch(epoch),
                     kind,
-                    sequence: media.media_seq,
+                    sequence: media.channel_seq,
                     duration,
                     arrival_ns: 0,
                     payload: media.payload.to_vec(),

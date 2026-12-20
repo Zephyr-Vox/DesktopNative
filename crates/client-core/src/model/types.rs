@@ -4,45 +4,129 @@ use crate::model::{ServerCard, SnowflakeId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Registration policy advertised by `GET /api/v1/metadata`.
+/// Server deployment topology advertised by `GET /api/v2/metadata`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Topology {
+    /// Single-tenant CommunityServer installation.
+    #[default]
+    Community,
+    /// Multi-tenant Enterprise deployment hosting multiple logical servers.
+    Enterprise,
+}
+
+/// Authentication method policy advertised by `GET /api/v2/metadata`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AuthMode {
+    /// Only local username/password authentication is enabled.
+    LocalOnly,
+    /// Both ZephyrPass federated login and local username/password login are enabled.
+    #[default]
+    Hybrid,
+    /// Only ZephyrPass federated login is enabled; local credentials are disabled.
+    ZephyrPassOnly,
+}
+
+impl AuthMode {
+    /// Returns `true` when local username/password sign-in is enabled.
+    pub const fn allows_local(self) -> bool {
+        matches!(self, Self::LocalOnly | Self::Hybrid)
+    }
+
+    /// Returns `true` when ZephyrPass federated sign-in is enabled.
+    pub const fn allows_zephyrpass(self) -> bool {
+        matches!(self, Self::Hybrid | Self::ZephyrPassOnly)
+    }
+}
+
+/// Account identity provenance on a server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AuthSource {
+    /// Server-local username/password account.
+    #[default]
+    Local,
+    /// Federated ZephyrPass account synced from an external issuer.
+    ZephyrPass,
+}
+
+/// ZephyrPass federation metadata advertised by `GET /api/v2/metadata`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZephyrPassMetadata {
+    /// Canonical ZephyrPass issuer URL (e.g. `"https://pass.zephyrvox.top"`).
+    pub issuer: String,
+    /// Expected ticket audience (`installation_id` or official service ID).
+    pub audience: String,
+    /// Whether the server requires `server_fp` binding in minted tickets.
+    pub require_server_fp: bool,
+    /// Whether this server is a verified client registered with the ZephyrPass issuer.
+    pub verified_client: bool,
+}
+
+/// Authenticated user profile fetched from ZephyrPass (`GET /api/v1/me`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZephyrPassProfile {
+    /// ZephyrPass user ID (`sub`).
+    pub user_id: String,
+    /// Unique username.
+    pub username: String,
+    /// Display nickname.
+    pub nickname: String,
+    /// Optional absolute public avatar URL.
+    pub avatar_url: Option<String>,
+    /// Optional email address when `email` scope was granted.
+    pub email: Option<String>,
+}
+
+/// Summary of an active desktop ZephyrPass OAuth session for one issuer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZephyrPassSessionSummary {
+    /// Canonical normalized issuer URL.
+    pub issuer: String,
+    /// Cached ZephyrPass user profile.
+    pub profile: ZephyrPassProfile,
+    /// Granted OAuth scopes.
+    pub scopes: Vec<String>,
+    /// Whether the active session holds the `services` scope required for ticket minting.
+    pub has_services_scope: bool,
+}
+
+/// Registration policy advertised by `GET /api/v2/metadata`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RegistrationMode {
     /// Any user can register without an invite code.
     Open,
     /// A valid 8-character invite code is required to register.
-    Invite,
+    InviteOnly,
     /// New account registration is disabled on this server.
-    Closed,
+    Disabled,
 }
 
 /// Public installation bootstrap status returned before authentication.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthStatus {
+    /// Enabled authentication method policy.
+    pub mode: AuthMode,
     /// Active registration mode on the server.
     pub registration_mode: RegistrationMode,
     /// Whether the server still requires one-shot first-owner activation.
     pub activation_required: bool,
+    /// ZephyrPass federation parameters when `mode` permits ZephyrPass.
+    pub zephyrpass: Option<ZephyrPassMetadata>,
 }
 
-/// Advertised UDP voice endpoint returned by `GET /api/v0/metadata`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VoiceEndpoint {
-    /// Validated advertised hostname or IP.
-    pub host: String,
-    /// UDP port for voice media and heartbeats.
-    pub port: u16,
-}
-
-/// Public server capability metadata returned by `GET /api/v1/metadata`.
+/// Public server capability metadata returned by `GET /api/v2/metadata`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerMetadata {
-    /// Unified HTTP/WS/UDP protocol version (expected to be `1`).
+    /// Unified HTTP/WS/UDP protocol version (expected to be `2`).
     pub protocol_version: u32,
-    /// Public URL base path serving user avatar objects (e.g. `"/api/v1/avatars"`).
-    pub avatar_base_path: String,
-    /// UDP voice endpoint address.
-    pub voice_endpoint: VoiceEndpoint,
-    /// Enabled feature names (e.g. `voice`, `temporary_channels`).
+    /// Gateway software build version (`gateway.version`).
+    pub gateway_version: String,
+    /// Deployment topology (`community` or `enterprise`).
+    pub topology: Topology,
+    /// Default server ID advertised by single-tenant CommunityServer gateways.
+    pub default_server_id: Option<String>,
+    /// Public URL base path or external CDN origin serving media objects (e.g. `"/api/v2/media"`).
+    pub media_base_url: String,
+    /// Enabled feature names (e.g. `voice`, `temporary_channels`, `zephyrpass`).
     pub features: Vec<String>,
 }
 
@@ -67,7 +151,7 @@ pub enum ServerConnectionState {
         /// Presented 64-char hex SPKI fingerprint from the server.
         received: String,
     },
-    /// Server protocol version is incompatible with client version 1.
+    /// Server protocol version is incompatible with client Protocol v2.
     ProtocolMismatch {
         /// Version reported by the server.
         server_version: u32,
@@ -95,6 +179,12 @@ pub enum AuthRevokedReason {
     Banned,
     /// Account deleted by an administrator.
     AccountDeleted,
+    /// Federated ZephyrPass account is disabled or unavailable upstream.
+    RemoteAccountUnavailable,
+    /// Authentication method used by this session was disabled by server policy.
+    MethodDisabled,
+    /// Access token or session is no longer valid.
+    Unauthorized,
     /// Generic credential revocation.
     AuthRevoked,
 }
@@ -104,13 +194,19 @@ pub enum AuthRevokedReason {
 pub struct ServerProfile {
     /// Stable local identifier for this server entry.
     pub id: String,
+    /// Authoritative Protocol v2 tenant `server_id` when known.
+    pub canonical_server_id: Option<String>,
     /// Short display name for the server rail and header.
     pub display_name: String,
-    /// ServerCard connection parameters and pinned fingerprint.
+    /// Optional server icon media reference (bare object name or absolute URL).
+    pub icon: Option<String>,
+    /// Optional SHA-256 hex digest of the server icon image.
+    pub icon_hash: Option<String>,
+    /// ServerCard connection parameters and optional pinned fingerprint.
     pub card: ServerCard,
     /// Current connection/onboarding phase.
     pub connection: ServerConnectionState,
-    /// Public bootstrap and registration status.
+    /// Public bootstrap, auth mode, and registration status.
     pub auth_status: AuthStatus,
     /// Public discovery metadata.
     pub metadata: ServerMetadata,
@@ -198,15 +294,20 @@ pub struct UserPresence {
 pub struct UserSummary {
     /// User Snowflake ID.
     pub id: SnowflakeId,
+    /// Unique account username.
+    pub username: String,
     /// Display nickname.
     pub nickname: String,
-    /// Optional avatar object filename (`<id>.jpg`).
+    /// Optional avatar media reference (bare object name or absolute URL).
     pub avatar: Option<String>,
+    /// Optional SHA-256 hex digest of the avatar image.
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
     /// Privacy-projected server presence.
     pub presence: UserPresence,
 }
 
-/// Full user management record returned by `GET /api/v0/users`.
+/// Full user management record returned by `GET /api/v2/servers/:server_id/users`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserDetail {
     /// User Snowflake ID.
@@ -215,8 +316,14 @@ pub struct UserDetail {
     pub username: String,
     /// Display nickname (`<= 32` chars).
     pub nickname: String,
-    /// Optional avatar filename.
+    /// Optional avatar media reference.
     pub avatar: Option<String>,
+    /// Optional SHA-256 hex digest of the avatar image.
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
+    /// Account identity provenance (`local` vs `zephyrpass`).
+    #[serde(default)]
+    pub auth_source: AuthSource,
     /// Server-scope role keys assigned to this user.
     pub roles: Vec<String>,
     /// Whether the account is banned.
@@ -785,8 +892,12 @@ pub struct SelfState {
     pub username: String,
     /// Current display nickname.
     pub nickname: String,
-    /// Optional avatar filename.
+    /// Optional avatar media reference.
     pub avatar: Option<String>,
+    /// Optional SHA-256 hex digest of the avatar image.
+    pub avatar_hash: Option<String>,
+    /// Account identity provenance (`local` vs `zephyrpass`).
+    pub auth_source: AuthSource,
     /// Server-scope role keys held by the current user.
     pub server_role_keys: Vec<String>,
     /// Effective server-scope permissions held by the current user.
@@ -804,9 +915,19 @@ pub struct SelfState {
 /// Full client-side synchronized state snapshot for one community server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerSnapshot {
+    /// Authoritative Protocol v2 server identifier (`server.id`).
+    pub server_id: String,
     /// Server display name.
     pub server_name: String,
-    /// Server build version (`VERSION`).
+    /// Optional server icon media reference.
+    pub server_icon: Option<String>,
+    /// Optional SHA-256 hex digest of the server icon image.
+    pub server_icon_hash: Option<String>,
+    /// Server profile optimistic concurrency version (`server.version`).
+    pub server_entity_version: u64,
+    /// Strong ETag for `PATCH /api/v2/servers/:server_id` (`If-Match`).
+    pub server_etag: String,
+    /// Gateway software build version (`gateway.version`).
     pub server_version: String,
     /// Current control WS connection ID on this desktop client.
     pub local_control_connection_id: String,
@@ -1914,6 +2035,9 @@ pub enum AppError {
     /// Current password supplied for password rotation is incorrect (`auth.invalid_password`).
     #[error("current password is incorrect")]
     InvalidCurrentPassword,
+    /// Registration invite code is required for new users on this server (`auth.invite_required`).
+    #[error("invite code is required")]
+    InviteRequired,
     /// Registration invite code is invalid or exhausted (`auth.invite_invalid`).
     #[error("invite code is invalid or exhausted")]
     InviteInvalid,
@@ -1929,12 +2053,33 @@ pub enum AppError {
     /// Account is banned on this server.
     #[error("user banned")]
     Banned,
-    /// Server registration is currently disabled (`RegistrationMode::Closed`).
+    /// Server registration is currently disabled (`RegistrationMode::Disabled`).
     #[error("registration is disabled on this server")]
     RegistrationDisabled,
+    /// Requested authentication method is disabled by server policy (`auth.method_disabled`).
+    #[error("authentication method is disabled on this server")]
+    AuthMethodDisabled,
+    /// Target server could not reach ZephyrPass to verify tickets (`auth.zephyrpass_unavailable`).
+    #[error("ZephyrPass service is temporarily unavailable")]
+    ZephyrPassUnavailable,
+    /// Presented ZephyrPass ticket was rejected by the server (`auth.zephyrpass_invalid_ticket`).
+    #[error("ZephyrPass ticket is invalid or expired")]
+    ZephyrPassInvalidTicket,
+    /// Browser OAuth login flow was cancelled or denied by the user.
+    #[error("ZephyrPass authorization was cancelled")]
+    ZephyrPassCancelled,
+    /// ZephyrPass session lacks the `services` scope needed for ticket minting; re-consent required.
+    #[error("ZephyrPass session requires re-authorization for service access")]
+    ZephyrPassInsufficientScope,
+    /// General ZephyrPass OAuth or API error detail.
+    #[error("ZephyrPass error: {0}")]
+    ZephyrPassAuthFailed(String),
     /// Uploaded avatar exceeds server size limits.
     #[error("avatar image exceeds maximum size")]
     AvatarTooLarge,
+    /// Uploaded server icon exceeds server size limits (`server.icon_too_large`).
+    #[error("server icon image exceeds maximum size")]
+    ServerIconTooLarge,
     /// Generic HTTP request payload exceeded the server's maximum allowed size (`413`).
     #[error("request payload exceeds maximum size")]
     PayloadTooLarge,

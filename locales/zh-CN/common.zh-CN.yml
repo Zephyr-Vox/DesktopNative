@@ -71,6 +71,7 @@ app:
     remove_server: "移除服务器"
     logout: "退出登录"
     tls_pinned: "TLS"
+    tls_webpki: "HTTPS"
     plaintext_badge: "未加密"
   confirm:
     delete_group_title: "删除分组"

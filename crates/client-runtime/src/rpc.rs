@@ -1,14 +1,13 @@
-//! Full [`ClientRuntime`] RPC implementation backed by `zephyrvox-sdk`.
+//! Full [`ClientRuntime`] Protocol v2 RPC implementation backed by `zephyrvox-sdk`.
 
 use crate::SdkRuntime;
 use crate::convert::{
-    admin_metrics_to_server_metrics, core_channel_mode_to_sdk, core_mute_kind_to_sdk,
-    core_permission_to_sdk, core_principal_to_sdk, core_scope_to_sdk, core_snowflake_to_sdk,
-    core_visibility_to_sdk, http_error_to_app_error, parse_etag, parse_role_key,
-    sdk_access_entry_to_core, sdk_channel_to_core, sdk_created_invite_to_core,
-    sdk_error_to_app_error, sdk_group_to_core, sdk_invite_to_core, sdk_mute_to_core,
-    sdk_permission_config_to_core, sdk_role_binding_to_core, sdk_role_to_core,
-    sdk_user_detail_to_core,
+    core_channel_mode_to_sdk, core_mute_kind_to_sdk, core_permission_to_sdk, core_principal_to_sdk,
+    core_scope_to_sdk, core_snowflake_to_sdk, core_visibility_to_sdk, http_error_to_app_error,
+    parse_etag, parse_role_key, sdk_access_entry_to_core, sdk_channel_to_core,
+    sdk_created_invite_to_core, sdk_error_to_app_error, sdk_group_to_core, sdk_invite_to_core,
+    sdk_mute_to_core, sdk_permission_config_to_core, sdk_role_binding_to_core, sdk_role_to_core,
+    sdk_server_metrics_to_core, sdk_user_detail_to_core,
 };
 use crate::persistence::generate_server_id;
 use crate::server_actor::{
@@ -22,16 +21,17 @@ use client_core::model::{
     Invite, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding,
     ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot,
     SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
+    ZephyrPassSessionSummary,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{Notify, oneshot, watch};
 use zephyrvox_sdk as sdk;
 
-/// Default pagination page size used when collecting full administrative lists.
+/// Default keyset page size used when collecting full administrative lists.
 const PAGE_LIMIT: u64 = 100;
 
 /// Maximum pages collected in a single list RPC to bound memory against pathological responses.
@@ -40,52 +40,45 @@ const MAX_PAGES: usize = 100;
 /// Maximum time auth RPCs wait for initial WS live sync before returning and letting the skeleton finish.
 const AUTH_LIVE_WAIT_TIMEOUT: Duration = Duration::from_secs(12);
 
-/// Returns current Unix timestamp in milliseconds.
-pub(crate) fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
+/// Converts positive minutes into milliseconds (`None` when `None` or `Some(0)`).
+fn minutes_to_duration_ms(minutes: Option<u64>) -> Option<i64> {
+    minutes
+        .filter(|&m| m > 0)
+        .map(|m| i64::try_from(m).unwrap_or(i64::MAX).saturating_mul(60_000))
 }
 
-/// Converts a positive minute duration into a server-clock-calibrated Unix-millisecond timestamp.
-fn expires_after_minutes(minutes: Option<u64>, server_clock_offset_ms: i64) -> Option<i64> {
-    minutes.filter(|&m| m > 0).map(|m| {
-        now_unix_ms()
-            .saturating_add(server_clock_offset_ms)
-            .saturating_add(i64::try_from(m).unwrap_or(i64::MAX).saturating_mul(60_000))
-    })
+/// Converts positive hours into milliseconds (`None` when `None` or `Some(0)`).
+fn hours_to_duration_ms(hours: Option<u32>) -> Option<i64> {
+    hours
+        .filter(|&h| h > 0)
+        .map(|h| i64::from(h).saturating_mul(3_600_000))
 }
 
-/// Converts a positive hour duration into a server-clock-calibrated Unix-millisecond timestamp.
-fn expires_after_hours(hours: Option<u32>, server_clock_offset_ms: i64) -> Option<i64> {
-    hours.filter(|&h| h > 0).map(|h| {
-        now_unix_ms()
-            .saturating_add(server_clock_offset_ms)
-            .saturating_add(i64::from(h).saturating_mul(3_600_000))
-    })
-}
-
-/// Collects all pages from a paginated Protocol v1 HTTP endpoint into one contiguous `Vec`.
+/// Collects all pages from a keyset-paginated Protocol v2 HTTP endpoint into one contiguous `Vec`.
 async fn collect_all_pages<T, F, Fut>(mut fetch: F) -> Result<Vec<T>, AppError>
 where
     F: FnMut(sdk::PageQuery) -> Fut,
     Fut: Future<Output = Result<sdk::ApiResponse<sdk::Page<T>>, sdk::HttpError>>,
 {
     let mut all = Vec::new();
-    let mut offset: u64 = 0;
+    let mut query = sdk::PageQuery::first(PAGE_LIMIT);
 
     for _ in 0..MAX_PAGES {
-        let resp = fetch(sdk::PageQuery::new(PAGE_LIMIT, offset))
+        let resp = fetch(query)
             .await
             .map_err(|err| http_error_to_app_error(&err))?;
         let page = resp.data;
         let received = page.items.len();
         all.extend(page.items);
-        if received == 0 || (all.len() as u64) >= page.total {
+        if received == 0 {
             break;
         }
-        offset = offset.saturating_add(received as u64);
+        match page.next_cursor {
+            Some(cursor) => {
+                query = sdk::PageQuery::next(PAGE_LIMIT, cursor);
+            }
+            None => break,
+        }
     }
 
     Ok(all)
@@ -122,16 +115,61 @@ fn client_for(
     Ok((slot, client))
 }
 
+/// Resolves the authoritative Protocol v2 tenant [`sdk::ServerId`] for `slot`.
+fn resolve_server_id(slot: &ServerSlot, client: &sdk::Client) -> Result<sdk::ServerId, AppError> {
+    if let Some(sid) = client.server_id() {
+        return Ok(sid);
+    }
+    let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+    let raw = st
+        .profile
+        .canonical_server_id
+        .as_deref()
+        .or(st.profile.metadata.default_server_id.as_deref())
+        .or(st.profile.card.server_id.as_deref())
+        .ok_or(AppError::NotConnected)?;
+    sdk::ServerId::new(raw).map_err(|_| AppError::InvalidInput)
+}
+
+/// Mints a short-lived ZephyrPass cross-service ticket targeting `slot`'s configured audience and
+/// optional pinned SPKI fingerprint (`require_server_fp`).
+async fn mint_server_ticket(
+    shared: &RuntimeShared,
+    slot: &ServerSlot,
+) -> Result<sdk::SecretString, AppError> {
+    let (zp_meta, card_fp) = {
+        let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.profile.auth_status.mode.allows_zephyrpass() {
+            return Err(AppError::AuthMethodDisabled);
+        }
+        let zp = st
+            .profile
+            .auth_status
+            .zephyrpass
+            .clone()
+            .ok_or(AppError::AuthMethodDisabled)?;
+        (zp, st.profile.card.fingerprint.clone())
+    };
+
+    let server_fp = if zp_meta.require_server_fp {
+        let raw_fp = card_fp.ok_or(AppError::InvalidInput)?;
+        Some(sdk::Fingerprint::parse(&raw_fp).map_err(|_| AppError::InvalidInput)?)
+    } else {
+        None
+    };
+
+    shared
+        .zephyrpass
+        .mint_ticket(&zp_meta.issuer, None, &zp_meta.audience, server_fp)
+        .await
+}
+
 /// Connects WS after authentication and waits up to [`AUTH_LIVE_WAIT_TIMEOUT`] for `Live`.
 async fn connect_after_auth(
     shared: &Arc<RuntimeShared>,
     slot: &Arc<ServerSlot>,
     client: &sdk::Client,
 ) -> Result<(), AppError> {
-    if let Ok(Some(tokens)) = client.api().current_token_pair().await {
-        let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.observe_server_time(tokens.server_time());
-    }
     shared.set_initial_syncing(slot, true);
     {
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -161,7 +199,6 @@ async fn connect_after_auth(
         return Err(app_err);
     }
 
-    // Wait briefly so the first snapshot arrives before the login modal dismisses.
     match tokio::time::timeout(AUTH_LIVE_WAIT_TIMEOUT, client.wait_until_live()).await {
         Ok(Ok(())) => {
             shared.set_initial_syncing(slot, false);
@@ -182,54 +219,8 @@ async fn connect_after_auth(
             shared.emit_servers_changed();
             Err(app_err)
         }
-        Err(_) => {
-            // Timed out waiting for initial live; keep background sync running with skeleton UI.
-            Ok(())
-        }
+        Err(_) => Ok(()),
     }
-}
-
-/// Resolves the current parent group `Etag` for `channel_id` when `grant_parent == true`.
-async fn resolve_parent_group_etag(
-    client: &sdk::Client,
-    channel_id: sdk::Snowflake,
-) -> Result<Option<sdk::Etag>, AppError> {
-    if let Some(snap) = client.snapshot()
-        && let Some(ch) = snap.channels.get(&channel_id)
-    {
-        let Some(group_id) = ch.group_id else {
-            return Ok(None);
-        };
-        if let Some(group) = snap.groups.get(&group_id) {
-            return Ok(Some(group.etag.clone()));
-        }
-        let fetched = client
-            .api()
-            .groups()
-            .get(group_id)
-            .await
-            .map_err(|err| http_error_to_app_error(&err))?;
-        return Ok(Some(fetched.data.etag));
-    }
-
-    let ch = client
-        .api()
-        .channels()
-        .get(channel_id)
-        .await
-        .map_err(|err| http_error_to_app_error(&err))?
-        .data;
-    let Some(group_id) = ch.group_id else {
-        return Ok(None);
-    };
-    let group = client
-        .api()
-        .groups()
-        .get(group_id)
-        .await
-        .map_err(|err| http_error_to_app_error(&err))?
-        .data;
-    Ok(Some(group.etag))
 }
 
 impl ClientRuntime for SdkRuntime {
@@ -301,6 +292,10 @@ impl ClientRuntime for SdkRuntime {
 
     fn initial_settings(&self) -> ClientSettings {
         self.shared.settings.snapshot()
+    }
+
+    fn initial_zephyrpass_sessions(&self) -> Vec<ZephyrPassSessionSummary> {
+        self.shared.zephyrpass.summaries()
     }
 
     // -----------------------------------------------------------------------
@@ -395,9 +390,38 @@ impl ClientRuntime for SdkRuntime {
         }
     }
 
+    fn open_external_url(&self, url: String) -> Result<(), AppError> {
+        client_platform::open_url(&url).map_err(|err| AppError::Internal(err.to_string()))
+    }
+
     // -----------------------------------------------------------------------
-    // Server Profile & Onboarding RPCs
+    // ZephyrPass OAuth 2.0 & Server Onboarding RPCs
     // -----------------------------------------------------------------------
+
+    fn start_zephyrpass_login(
+        &self,
+        issuer: String,
+        client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            shared
+                .zephyrpass
+                .start_login(&issuer, client_id.as_deref())
+                .await
+        })
+    }
+
+    fn cancel_zephyrpass_login(&self, issuer: String) {
+        self.shared.zephyrpass.cancel_login(&issuer);
+    }
+
+    fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            shared.zephyrpass.logout(&issuer).await
+        })
+    }
 
     fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>> {
         let shared = Arc::clone(&self.shared);
@@ -406,6 +430,9 @@ impl ClientRuntime for SdkRuntime {
             let (client, events) = shared.build_sdk_client(&server_id, &card)?;
             let profile = RuntimeShared::placeholder_profile(
                 server_id.clone(),
+                card.server_id.clone(),
+                None,
+                None,
                 None,
                 card,
                 ServerConnectionState::Unauthenticated,
@@ -431,13 +458,10 @@ impl ClientRuntime for SdkRuntime {
                     desired_voice_self_state: None,
                     last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
-                    server_clock_offset_ms: 0,
                 }),
                 presence_notify: Notify::new(),
             });
 
-            // Probe before registering so unreachable URLs surface immediately while TLS pin
-            // mismatch and protocol mismatch still save a profile for their dedicated UI cards.
             match shared.probe_slot(&slot).await {
                 ProbeOutcome::Ok(_)
                 | ProbeOutcome::ProtocolMismatch
@@ -480,7 +504,11 @@ impl ClientRuntime for SdkRuntime {
             let (endpoint_changed, pin_changed) = {
                 let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 let old = &st.profile.card;
-                let ep = old.tls != card.tls || old.host != card.host || old.port != card.port;
+                let ep = old.tls != card.tls
+                    || old.host != card.host
+                    || old.port != card.port
+                    || old.base_path != card.base_path
+                    || old.server_id != card.server_id;
                 let pin = old.fingerprint != card.fingerprint;
                 (ep, pin)
             };
@@ -496,8 +524,6 @@ impl ClientRuntime for SdkRuntime {
                 return Ok(profile);
             }
 
-            // Probe the candidate card BEFORE modifying the live slot, stored credentials, or disk
-            // so unreachable edits leave the existing working connection completely intact.
             let probed = shared.probe_candidate_card(&server_id, card).await?;
             let should_resume_auth = shared
                 .replace_slot_with_probed(&slot, probed, endpoint_changed)
@@ -645,16 +671,36 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let mut req = sdk::ActivateRequest::new(code, username, password);
+            let mut req =
+                sdk::ActivateLocalRequest::new(code, username, password, shared.device_id.clone());
             if let Some(nick) = nickname.filter(|n| !n.trim().is_empty()) {
                 req = req.with_nickname(nick);
             }
             client
-                .activate_and_login(req)
+                .activate_local(req)
                 .await
                 .map_err(|err| sdk_error_to_app_error(&err))?;
 
-            // Refresh public metadata so `activation_required` clears immediately.
+            let _ = shared.probe_slot(&slot).await;
+            connect_after_auth(&shared, &slot, &client).await
+        })
+    }
+
+    fn activate_owner_with_zephyrpass(
+        &self,
+        server_id: String,
+        code: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let ticket = mint_server_ticket(&shared, &slot).await?;
+            let req = sdk::ActivateZephyrPassRequest::new(code, ticket, shared.device_id.clone());
+            client
+                .activate_zephyrpass(req)
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+
             let _ = shared.probe_slot(&slot).await;
             connect_after_auth(&shared, &slot, &client).await
         })
@@ -677,6 +723,26 @@ impl ClientRuntime for SdkRuntime {
         })
     }
 
+    fn login_with_zephyrpass(
+        &self,
+        server_id: String,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let ticket = mint_server_ticket(&shared, &slot).await?;
+            let clean_invite = invite
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            client
+                .login_with_ticket(ticket, clean_invite)
+                .await
+                .map_err(|err| sdk_error_to_app_error(&err))?;
+            connect_after_auth(&shared, &slot, &client).await
+        })
+    }
+
     fn register(
         &self,
         server_id: String,
@@ -688,7 +754,8 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let mut req = sdk::RegisterRequest::new(username, password);
+            let mut req =
+                sdk::RegisterLocalRequest::new(username, password, shared.device_id.clone());
             if let Some(nick) = nickname.filter(|n| !n.trim().is_empty()) {
                 req = req.with_nickname(nick);
             }
@@ -696,7 +763,7 @@ impl ClientRuntime for SdkRuntime {
                 req = req.with_invite(inv);
             }
             client
-                .register_and_login(req)
+                .register_local(req)
                 .await
                 .map_err(|err| sdk_error_to_app_error(&err))?;
             connect_after_auth(&shared, &slot, &client).await
@@ -727,7 +794,6 @@ impl ClientRuntime for SdkRuntime {
                 st.last_synced_projection = None;
                 st.desired_voice_self_state = None;
                 st.last_synced_voice_self_state = None;
-                st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(&slot, false);
@@ -739,6 +805,133 @@ impl ClientRuntime for SdkRuntime {
             shared.emit_servers_changed();
             shared.emit_telemetry_if_active(&slot);
             Ok(())
+        })
+    }
+
+    fn update_server_profile(
+        &self,
+        server_id: String,
+        if_match: String,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
+            let etag = parse_etag(&if_match)?;
+            let resp = client
+                .api()
+                .server(&sid)
+                .update(&etag, sdk::UpdateServerRequest { name })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.profile.display_name = resp.data.name;
+            }
+            shared.persist_registry();
+            shared.emit_servers_changed();
+            Ok(())
+        })
+    }
+
+    fn set_server_icon(
+        &self,
+        server_id: String,
+        icon: Option<AvatarUploadInput>,
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
+            let Some(upload) = icon else {
+                client
+                    .api()
+                    .server(&sid)
+                    .delete_icon()
+                    .await
+                    .map_err(|err| http_error_to_app_error(&err))?;
+                {
+                    let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.profile.icon = None;
+                    st.profile.icon_hash = None;
+                }
+                shared.persist_registry();
+                shared.emit_servers_changed();
+                return Ok(None);
+            };
+
+            let total_bytes = upload.data.len() as u64;
+            let (progress_tx, mut progress_rx) = watch::channel(sdk::UploadProgress {
+                sent_bytes: 0,
+                total_bytes,
+            });
+
+            shared
+                .event_tx
+                .send(RuntimeEvent::ServerIconUploadProgress {
+                    server_id: server_id.clone(),
+                    progress: Some(0.0),
+                });
+
+            let event_tx = shared.event_tx.clone();
+            let sid_for_prog = server_id.clone();
+            let forwarder = shared.tokio.spawn(async move {
+                while progress_rx.changed().await.is_ok() {
+                    let pct = progress_rx.borrow_and_update().fraction() * 100.0;
+                    event_tx.send(RuntimeEvent::ServerIconUploadProgress {
+                        server_id: sid_for_prog.clone(),
+                        progress: Some(pct),
+                    });
+                }
+            });
+
+            let res = client
+                .api()
+                .server(&sid)
+                .upload_icon(
+                    &upload.filename,
+                    &upload.content_type,
+                    Bytes::from(upload.data),
+                    Some(progress_tx),
+                )
+                .await
+                .map_err(|err| http_error_to_app_error(&err));
+
+            let _ = forwarder.await;
+            shared
+                .event_tx
+                .send(RuntimeEvent::ServerIconUploadProgress {
+                    server_id: server_id.clone(),
+                    progress: None,
+                });
+
+            let updated = res?.data;
+            let next_icon = updated.icon.clone();
+            {
+                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.profile.icon = updated.icon;
+                st.profile.icon_hash = updated.icon_hash;
+            }
+            shared.persist_registry();
+            shared.emit_servers_changed();
+
+            if let Some(ref media_ref) = next_icon {
+                let media_base_url = slot
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .profile
+                    .metadata
+                    .media_base_url
+                    .clone();
+                let _ = shared
+                    .avatar_cache
+                    .fetch(&server_id, media_ref, &media_base_url, &client)
+                    .await;
+            }
+
+            Ok(next_icon)
         })
     }
 
@@ -767,8 +960,6 @@ impl ClientRuntime for SdkRuntime {
                 st.status_ack_waiters.push(tx);
                 rx
             };
-            // Route through the single per-server reconciler so manual status updates
-            // serialize strictly with background OS FSM pushes.
             slot.presence_notify.notify_one();
             rx.await.unwrap_or(Err(AppError::NotConnected))
         })
@@ -787,8 +978,6 @@ impl ClientRuntime for SdkRuntime {
                 st.activity_privacy = privacy;
             }
             shared.persist_registry();
-            // Urgent Bypass: wake the sequential per-server reconciler immediately without waiting
-            // for any global FSM cooldown.
             slot.presence_notify.notify_one();
             Ok(())
         })
@@ -804,7 +993,6 @@ impl ClientRuntime for SdkRuntime {
             let (slot, client) = client_for(&shared, &server_id)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
 
-            // Leave any active voice call on a different server before claiming the local AudioEngine.
             if let Some(prev_server_id) = shared.voice_owner_server_id()
                 && prev_server_id != server_id
                 && let Ok(prev_slot) = shared.slot(&prev_server_id)
@@ -889,8 +1077,8 @@ impl ClientRuntime for SdkRuntime {
             let (_, client) = client_for(&shared, &server_id)?;
             client
                 .api()
-                .users()
-                .update_me(sdk::UpdateProfileRequest { nickname })
+                .me()
+                .update(sdk::UpdateProfileRequest { nickname })
                 .await
                 .map(|_| ())
                 .map_err(|err| http_error_to_app_error(&err))
@@ -908,7 +1096,7 @@ impl ClientRuntime for SdkRuntime {
             let Some(upload) = avatar else {
                 client
                     .api()
-                    .users()
+                    .me()
                     .delete_avatar()
                     .await
                     .map_err(|err| http_error_to_app_error(&err))?;
@@ -940,7 +1128,7 @@ impl ClientRuntime for SdkRuntime {
 
             let res = client
                 .api()
-                .users()
+                .me()
                 .upload_avatar(
                     &upload.filename,
                     &upload.content_type,
@@ -948,30 +1136,27 @@ impl ClientRuntime for SdkRuntime {
                     Some(progress_tx),
                 )
                 .await
-                .map(|resp| Some(resp.data.avatar))
+                .map(|resp| resp.data.avatar)
                 .map_err(|err| http_error_to_app_error(&err));
 
-            // `progress_tx` has been dropped by `upload_avatar`, so awaiting the forwarder
-            // guarantees no late `Some(pct)` frame can overtake the final `None` reset.
             let _ = forwarder.await;
             shared.event_tx.send(RuntimeEvent::AvatarUploadProgress {
                 server_id: server_id.clone(),
                 progress: None,
             });
 
-            // Warm the local disk cache with the server's newly transcoded avatar image.
-            if let Ok(Some(ref filename)) = res {
-                let avatar_base_path = slot
+            if let Ok(Some(ref media_ref)) = res {
+                let media_base_url = slot
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .profile
                     .metadata
-                    .avatar_base_path
+                    .media_base_url
                     .clone();
                 let _ = shared
                     .avatar_cache
-                    .fetch(&server_id, filename, &avatar_base_path, &client)
+                    .fetch(&server_id, media_ref, &media_base_url, &client)
                     .await;
             }
 
@@ -979,25 +1164,38 @@ impl ClientRuntime for SdkRuntime {
         })
     }
 
-    fn fetch_avatar(
+    fn sync_self_profile(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let ticket = mint_server_ticket(&shared, &slot).await?;
+            client
+                .sync_profile(&ticket)
+                .await
+                .map(|_| ())
+                .map_err(|err| sdk_error_to_app_error(&err))
+        })
+    }
+
+    fn fetch_media(
         &self,
         server_id: String,
-        filename: String,
+        media_ref: String,
     ) -> BoxFuture<'_, Result<AvatarAsset, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let avatar_base_path = slot
+            let media_base_url = slot
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .profile
                 .metadata
-                .avatar_base_path
+                .media_base_url
                 .clone();
             shared
                 .avatar_cache
-                .fetch(&server_id, &filename, &avatar_base_path, &client)
+                .fetch(&server_id, &media_ref, &media_base_url, &client)
                 .await
         })
     }
@@ -1049,9 +1247,11 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .groups()
                 .create(sdk::CreateGroupRequest {
                     name: input.name,
@@ -1071,11 +1271,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<ChannelGroup, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let gid = core_snowflake_to_sdk(input.group_id)?;
             let etag = parse_etag(&input.if_match)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .groups()
                 .update(
                     gid,
@@ -1100,11 +1302,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let gid = core_snowflake_to_sdk(group_id)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .groups()
                 .delete(gid, &etag)
                 .await
@@ -1120,11 +1324,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let gid = core_snowflake_to_sdk(group_id)?;
             let entries = collect_all_pages(|page| {
                 let api = client.api().clone();
-                async move { api.groups().list_access(gid, page).await }
+                let sid = sid.clone();
+                async move { api.server(&sid).groups().list_access(gid, page).await }
             })
             .await?;
             Ok(entries.into_iter().map(sdk_access_entry_to_core).collect())
@@ -1140,12 +1346,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let gid = core_snowflake_to_sdk(group_id)?;
             let etag = parse_etag(&if_match)?;
             let principal = core_principal_to_sdk(principal)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .groups()
                 .add_access(gid, &etag, principal)
                 .await
@@ -1163,12 +1371,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let gid = core_snowflake_to_sdk(group_id)?;
             let aid = core_snowflake_to_sdk(access_id)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .groups()
                 .delete_access(gid, aid, &etag)
                 .await
@@ -1184,10 +1394,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Channel, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let group_id = input.group_id.map(core_snowflake_to_sdk).transpose()?;
             let resp = client
                 .api()
+                .server(&sid)
                 .channels()
                 .create(sdk::CreateChannelRequest {
                     group_id,
@@ -1195,7 +1407,7 @@ impl ClientRuntime for SdkRuntime {
                     mode: core_channel_mode_to_sdk(input.mode),
                     temporary: input.temporary,
                     visibility: core_visibility_to_sdk(input.visibility),
-                    capacity: i64::from(input.capacity),
+                    capacity: Some(i64::from(input.capacity)),
                     position: i64::from(input.position),
                     pinned: input.pinned,
                 })
@@ -1212,12 +1424,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Channel, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let cid = core_snowflake_to_sdk(input.channel_id)?;
             let etag = parse_etag(&input.if_match)?;
             let group_id = input.group_id.map(core_snowflake_to_sdk).transpose()?;
             let resp = client
                 .api()
+                .server(&sid)
                 .channels()
                 .update(
                     cid,
@@ -1245,11 +1459,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .channels()
                 .delete(cid, &etag)
                 .await
@@ -1265,11 +1481,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Vec<AccessEntry>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
             let entries = collect_all_pages(|page| {
                 let api = client.api().clone();
-                async move { api.channels().list_access(cid, page).await }
+                let sid = sid.clone();
+                async move { api.server(&sid).channels().list_access(cid, page).await }
             })
             .await?;
             Ok(entries.into_iter().map(sdk_access_entry_to_core).collect())
@@ -1286,28 +1504,19 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<AccessEntry, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
             let etag = parse_etag(&if_match)?;
             let principal = core_principal_to_sdk(principal)?;
-            let grant = if grant_parent {
-                match resolve_parent_group_etag(&client, cid).await? {
-                    Some(parent_etag) => sdk::ChannelAccessGrant::WithParent {
-                        principal,
-                        parent_etag,
-                    },
-                    None => sdk::ChannelAccessGrant::ChannelOnly(principal),
-                }
-            } else {
-                sdk::ChannelAccessGrant::ChannelOnly(principal)
-            };
             let resp = client
                 .api()
+                .server(&sid)
                 .channels()
-                .add_access(cid, &etag, grant)
+                .add_access(cid, &etag, principal, grant_parent)
                 .await
                 .map_err(|err| http_error_to_app_error(&err))?;
-            Ok(sdk_access_entry_to_core(resp.data.entry))
+            Ok(sdk_access_entry_to_core(resp.data))
         })
     }
 
@@ -1320,12 +1529,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let cid = core_snowflake_to_sdk(channel_id)?;
             let aid = core_snowflake_to_sdk(access_id)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .channels()
                 .delete_access(cid, aid, &etag)
                 .await
@@ -1341,10 +1552,12 @@ impl ClientRuntime for SdkRuntime {
     fn list_users(&self, server_id: String) -> BoxFuture<'_, Result<Vec<UserDetail>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let users = collect_all_pages(|page| {
                 let api = client.api().clone();
-                async move { api.users().list(page).await }
+                let sid = sid.clone();
+                async move { api.server(&sid).users().list(page).await }
             })
             .await?;
             Ok(users.into_iter().map(sdk_user_detail_to_core).collect())
@@ -1359,10 +1572,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .users()
                 .update(
                     uid,
@@ -1384,10 +1599,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .users()
                 .reset_password(uid, sdk::ResetPasswordRequest::new(new_password))
                 .await
@@ -1404,11 +1621,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let ch_id = core_snowflake_to_sdk(channel_id)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .channels()
                 .kick_member(ch_id, uid)
                 .await
@@ -1424,10 +1643,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .users()
                 .ban(uid)
                 .await
@@ -1443,10 +1664,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .users()
                 .unban(uid)
                 .await
@@ -1462,10 +1685,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             client
                 .api()
+                .server(&sid)
                 .users()
                 .delete(uid)
                 .await
@@ -1477,10 +1702,12 @@ impl ClientRuntime for SdkRuntime {
     fn list_invites(&self, server_id: String) -> BoxFuture<'_, Result<Vec<Invite>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let invites = collect_all_pages(|page| {
                 let api = client.api().clone();
-                async move { api.admin().list_invites(page).await }
+                let sid = sid.clone();
+                async move { api.server(&sid).invites().list(page).await }
             })
             .await?;
             Ok(invites.into_iter().map(sdk_invite_to_core).collect())
@@ -1495,25 +1722,22 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let clock_offset_ms = slot
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .server_clock_offset_ms;
-            let role = if input.role_key.trim().is_empty() {
+            let sid = resolve_server_id(&slot, &client)?;
+            let role_key = if input.role_key.trim().is_empty() {
                 None
             } else {
                 Some(parse_role_key(&input.role_key)?)
             };
-            let uses = (input.uses > 0).then(|| i64::from(input.uses));
-            let expires_at = expires_after_hours(input.expires_in_hours, clock_offset_ms);
+            let max_uses = (input.uses > 0).then(|| i64::from(input.uses));
+            let duration_ms = hours_to_duration_ms(input.expires_in_hours);
             let resp = client
                 .api()
-                .admin()
-                .create_invite(sdk::CreateInviteRequest {
-                    role,
-                    uses,
-                    expires_at,
+                .server(&sid)
+                .invites()
+                .create(sdk::CreateInviteRequest {
+                    role_key,
+                    max_uses,
+                    duration_ms,
                 })
                 .await
                 .map_err(|err| http_error_to_app_error(&err))?;
@@ -1528,12 +1752,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let iid = core_snowflake_to_sdk(invite_id)?;
             client
                 .api()
-                .admin()
-                .delete_invite(iid)
+                .server(&sid)
+                .invites()
+                .delete(iid)
                 .await
                 .map(|_| ())
                 .map_err(|err| http_error_to_app_error(&err))
@@ -1553,10 +1779,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Role, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let role_key = parse_role_key(&key)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .create_role(sdk::CreateRoleRequest {
                     key: role_key,
@@ -1579,11 +1807,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Role, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let role_key = parse_role_key(&key)?;
             let etag = parse_etag(&if_match)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .update_role(
                     &role_key,
@@ -1607,11 +1837,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let role_key = parse_role_key(&key)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .rbac()
                 .delete_role(&role_key, &etag)
                 .await
@@ -1626,11 +1858,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Vec<RoleBinding>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let bindings = collect_all_pages(|page| {
                 let api = client.api().clone();
+                let sid = sid.clone();
                 async move {
-                    api.rbac()
+                    api.server(&sid)
+                        .rbac()
                         .list_bindings(sdk::ListBindingsQuery {
                             user_id: None,
                             scope: None,
@@ -1653,12 +1888,14 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<RoleBinding, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(user_id)?;
             let role_key = parse_role_key(&role_key)?;
             let scope = core_scope_to_sdk(scope)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .create_binding(sdk::CreateBindingRequest {
                     user_id: uid,
@@ -1678,10 +1915,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let bid = core_snowflake_to_sdk(binding_id)?;
             client
                 .api()
+                .server(&sid)
                 .rbac()
                 .delete_binding(bid)
                 .await
@@ -1697,10 +1936,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let scope = core_scope_to_sdk(scope)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .get_config(scope)
                 .await
@@ -1718,7 +1959,8 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let scope = core_scope_to_sdk(scope)?;
             let etag = parse_etag(&if_match)?;
             let mut mapped: BTreeMap<sdk::RoleKey, Vec<sdk::Permission>> = BTreeMap::new();
@@ -1729,6 +1971,7 @@ impl ClientRuntime for SdkRuntime {
             }
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .update_config(scope, &etag, mapped)
                 .await
@@ -1745,11 +1988,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<PermissionConfigView, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let scope = core_scope_to_sdk(scope)?;
             let etag = parse_etag(&if_match)?;
             let resp = client
                 .api()
+                .server(&sid)
                 .rbac()
                 .reset_config(scope, &etag)
                 .await
@@ -1765,10 +2010,12 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let uid = core_snowflake_to_sdk(target_user_id)?;
             client
                 .api()
+                .server(&sid)
                 .rbac()
                 .transfer_owner(uid)
                 .await
@@ -1789,14 +2036,17 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<Vec<Mute>, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let scope = core_scope_to_sdk(scope)?;
             let kind = kind_filter.map(core_mute_kind_to_sdk);
             let mutes = collect_all_pages(|page| {
                 let api = client.api().clone();
+                let sid = sid.clone();
                 let kind = kind.clone();
                 async move {
-                    api.moderation()
+                    api.server(&sid)
+                        .moderation()
                         .list(sdk::ListMutesQuery {
                             scope,
                             user_id: None,
@@ -1819,22 +2069,19 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let clock_offset_ms = slot
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .server_clock_offset_ms;
+            let sid = resolve_server_id(&slot, &client)?;
             let scope = core_scope_to_sdk(input.scope)?;
             let user_id = core_snowflake_to_sdk(input.user_id)?;
             let reason = (!input.reason.trim().is_empty()).then_some(input.reason);
             let resp = client
                 .api()
+                .server(&sid)
                 .moderation()
                 .create(sdk::CreateMuteRequest {
                     scope,
                     user_id,
                     kind: core_mute_kind_to_sdk(input.kind),
-                    expires_at: expires_after_minutes(input.duration_minutes, clock_offset_ms),
+                    duration_ms: minutes_to_duration_ms(input.duration_minutes),
                     reason,
                 })
                 .await
@@ -1854,22 +2101,21 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let clock_offset_ms = slot
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .server_clock_offset_ms;
+            let sid = resolve_server_id(&slot, &client)?;
             let mid = core_snowflake_to_sdk(mute_id)?;
             let etag = parse_etag(&if_match)?;
+            let duration_ms = minutes_to_duration_ms(duration_minutes);
             let resp = client
                 .api()
+                .server(&sid)
                 .moderation()
                 .update(
                     mid,
                     &etag,
                     sdk::UpdateMuteRequest {
                         reason: Some(reason),
-                        expires_at: Some(expires_after_minutes(duration_minutes, clock_offset_ms)),
+                        duration_ms,
+                        clear_expiry: duration_ms.is_none(),
                     },
                 )
                 .await
@@ -1886,11 +2132,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (_, client) = client_for(&shared, &server_id)?;
+            let (slot, client) = client_for(&shared, &server_id)?;
+            let sid = resolve_server_id(&slot, &client)?;
             let mid = core_snowflake_to_sdk(mute_id)?;
             let etag = parse_etag(&if_match)?;
             client
                 .api()
+                .server(&sid)
                 .moderation()
                 .delete(mid, &etag)
                 .await
@@ -1905,11 +2153,10 @@ impl ClientRuntime for SdkRuntime {
             let (_, client) = client_for(&shared, &server_id)?;
             let resp = client
                 .api()
-                .admin()
-                .metrics()
+                .admin_metrics()
                 .await
                 .map_err(|err| http_error_to_app_error(&err))?;
-            Ok(admin_metrics_to_server_metrics(&resp.data))
+            Ok(sdk_server_metrics_to_core(&resp.data))
         })
     }
 
@@ -1934,23 +2181,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn expiry_helpers_apply_server_clock_offset_and_skip_zero() {
-        assert_eq!(expires_after_minutes(None, 5_000), None);
-        assert_eq!(expires_after_minutes(Some(0), 5_000), None);
-        assert_eq!(expires_after_hours(None, -5_000), None);
-        assert_eq!(expires_after_hours(Some(0), -5_000), None);
+    fn duration_helpers_convert_relative_minutes_and_hours_and_skip_zero() {
+        assert_eq!(minutes_to_duration_ms(None), None);
+        assert_eq!(minutes_to_duration_ms(Some(0)), None);
+        assert_eq!(minutes_to_duration_ms(Some(10)), Some(600_000));
 
-        let before = now_unix_ms();
-        let positive_skew = 120_000;
-        let mute_exp = expires_after_minutes(Some(10), positive_skew).expect("mute expiry");
-        let after = now_unix_ms();
-        assert!(mute_exp >= before + positive_skew + 600_000);
-        assert!(mute_exp <= after + positive_skew + 600_000);
-
-        let negative_skew = -300_000;
-        let inv_exp = expires_after_hours(Some(2), negative_skew).expect("invite expiry");
-        let after2 = now_unix_ms();
-        assert!(inv_exp >= before + negative_skew + 7_200_000);
-        assert!(inv_exp <= after2 + negative_skew + 7_200_000);
+        assert_eq!(hours_to_duration_ms(None), None);
+        assert_eq!(hours_to_duration_ms(Some(0)), None);
+        assert_eq!(hours_to_duration_ms(Some(2)), Some(7_200_000));
     }
 }

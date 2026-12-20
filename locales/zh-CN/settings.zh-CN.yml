@@ -7,6 +7,12 @@ app:
     uploading_avatar: "正在上传头像…"
     avatar_updated: "头像已更新"
     avatar_removed: "头像已移除"
+    zephyrpass_profile_group: "ZephyrPass 通行证资料"
+    sync_profile: "同步资料"
+    profile_synced: "已从 ZephyrPass 同步最新资料"
+    manage_on_zephyrpass: "前往通行证管理"
+    zephyrpass_sessions_group: "已登录的 ZephyrPass 通行证"
+    sign_out_zephyrpass: "退出通行证"
   avatar_cropper:
     title: "裁切头像"
     confirm: "应用并上传"

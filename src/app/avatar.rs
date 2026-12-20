@@ -1,7 +1,7 @@
 //! Non-blocking UI-layer avatar image cache mapping `(server_id, filename)` to GPUI [`ImageSource`]
 //! with bounded LRU eviction to keep runtime memory predictable across large or multi-server workspaces.
 
-use client_core::model::{AvatarAsset, AvatarImageFormat, is_valid_avatar_filename};
+use client_core::model::{AvatarAsset, AvatarImageFormat, is_valid_media_ref};
 use gpui_kit::{Image, ImageFormat, ImageSource};
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ impl AvatarStore {
     /// Marks `(server_id, filename)` as loading and returns `true` when a runtime fetch should
     /// be dispatched; returns `false` if already ready, in flight, or within failure cooldown.
     pub fn begin_fetch(&mut self, server_id: &str, filename: &str) -> bool {
-        if server_id.is_empty() || !is_valid_avatar_filename(filename) {
+        if server_id.is_empty() || !is_valid_media_ref(filename) {
             return false;
         }
         let key = (server_id.to_owned(), filename.to_owned());
@@ -164,7 +164,6 @@ fn asset_to_image_source(asset: AvatarAsset) -> Option<ImageSource> {
                 AvatarImageFormat::Webp => ImageFormat::Webp,
                 AvatarImageFormat::Gif => ImageFormat::Gif,
                 AvatarImageFormat::Bmp => ImageFormat::Bmp,
-                AvatarImageFormat::Tiff => ImageFormat::Tiff,
             };
             Some(ImageSource::from(Arc::new(Image::from_bytes(
                 gpui_format,

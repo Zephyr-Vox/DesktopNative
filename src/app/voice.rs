@@ -732,8 +732,13 @@ mod tests {
             control_connection_id: "ctrl-local".to_owned(),
         });
         ServerSnapshot {
+            server_id: "default".to_owned(),
             server_name: "Test".to_owned(),
-            server_version: "1".to_owned(),
+            server_icon: None,
+            server_icon_hash: None,
+            server_entity_version: 1,
+            server_etag: "\"server:default:1\"".to_owned(),
+            server_version: "0.0.1".to_owned(),
             local_control_connection_id: "ctrl-local".to_owned(),
             local_device_id: "dev-local".to_owned(),
             self_state: SelfState {
@@ -741,6 +746,8 @@ mod tests {
                 username: "self".to_owned(),
                 nickname: "Self".to_owned(),
                 avatar: None,
+                avatar_hash: None,
+                auth_source: client_core::model::AuthSource::Local,
                 presence: UserPresence::default(),
                 server_role_keys: Vec::new(),
                 server_permissions: BTreeSet::new(),

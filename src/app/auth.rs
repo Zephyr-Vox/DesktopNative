@@ -13,6 +13,321 @@ use gpui_kit::{Context, PathPromptOptions, Window};
 use rust_i18n::t;
 
 impl AppStore {
+    /// Opens a validated `http://` or `https://` URL in the OS default browser.
+    pub fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = self.runtime.open_external_url(url.to_owned()) {
+            self.handle_error(err, window, cx);
+        }
+    }
+
+    /// Launches an interactive browser OAuth 2.0 + PKCE login flow for `issuer`.
+    pub fn start_zephyrpass_login(
+        &mut self,
+        issuer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = issuer.trim().trim_end_matches('/').to_owned();
+        if normalized.is_empty() {
+            self.handle_error(AppError::InvalidInput, window, cx);
+            return;
+        }
+        let op = PendingOp::ZephyrPassLogin(normalized.clone());
+        if !self.in_flight.insert(op.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.start_zephyrpass_login(normalized, None).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&op);
+                match result {
+                    Ok(session) => {
+                        window.push_notification(
+                            Notification::success(
+                                t!(
+                                    "app.onboarding.zephyrpass_signed_in_toast",
+                                    username = session.profile.username
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(AppError::ZephyrPassCancelled) => {}
+                    Err(err) => this.handle_error(err, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Cancels an in-flight interactive browser login flow for `issuer`.
+    pub fn cancel_zephyrpass_login(&mut self, issuer: &str, cx: &mut Context<Self>) {
+        let normalized = issuer.trim().trim_end_matches('/').to_owned();
+        self.runtime.cancel_zephyrpass_login(normalized.clone());
+        self.in_flight
+            .remove(&PendingOp::ZephyrPassLogin(normalized));
+        cx.notify();
+    }
+
+    /// Revokes and removes the local desktop ZephyrPass session for `issuer`.
+    pub fn logout_zephyrpass(
+        &mut self,
+        issuer: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let normalized = issuer.trim().trim_end_matches('/').to_owned();
+        let op = PendingOp::ZephyrPassLogout(normalized.clone());
+        if !self.in_flight.insert(op.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.logout_zephyrpass(normalized).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&op);
+                match result {
+                    Ok(()) => {
+                        window.push_notification(
+                            Notification::success(t!("app.onboarding.zephyrpass_signed_out_toast")),
+                            cx,
+                        );
+                    }
+                    Err(err) => this.handle_error(err, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Activates the first owner on an uninitialized server using the signed-in ZephyrPass session.
+    pub fn activate_owner_with_zephyrpass(
+        &mut self,
+        code: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server_id = self.active_server_id.clone();
+        let code = code.to_string();
+        let runtime = self.runtime.clone();
+        self.run_rpc_op(
+            PendingOp::ActivateOwner,
+            window,
+            cx,
+            async move {
+                runtime
+                    .activate_owner_with_zephyrpass(server_id, code)
+                    .await
+            },
+            |this, _unit, _window, _cx| {
+                this.admin_cache.clear();
+            },
+        );
+    }
+
+    /// Signs into the active server using the signed-in ZephyrPass session (with optional invite).
+    pub fn login_with_zephyrpass(
+        &mut self,
+        invite: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = PendingOp::AuthSubmit;
+        if !self.in_flight.insert(op.clone()) {
+            return;
+        }
+        let generation = self.in_flight_gen;
+        cx.notify();
+
+        let server_id = self.active_server_id.clone();
+        let server_id_done = server_id.clone();
+        let invite = invite.map(str::to_string);
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.login_with_zephyrpass(server_id, invite).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                let active = this.in_flight.remove(&op);
+                if !active || this.in_flight_gen != generation {
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        this.zephyrpass_invite_needed_server = None;
+                        this.admin_cache.clear();
+                        this.selected_channel_id = this
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snap| snap.local_voice_channel_id());
+                    }
+                    Err(AppError::InviteRequired) => {
+                        this.zephyrpass_invite_needed_server = Some(server_id_done);
+                        this.handle_error(AppError::InviteRequired, window, cx);
+                    }
+                    Err(err) => this.handle_error(err, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Syncs the signed-in ZephyrPass user's profile (`nickname`, `avatar`) on the active server.
+    pub fn sync_self_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let server_id = self.active_server_id.clone();
+        let runtime = self.runtime.clone();
+        self.run_rpc_op(
+            PendingOp::SyncSelfProfile,
+            window,
+            cx,
+            async move { runtime.sync_self_profile(server_id).await },
+            |this, _unit, window, cx| {
+                this.prefetch_snapshot_avatars(cx);
+                this.refresh_loaded_users(cx);
+                window.push_notification(
+                    Notification::success(t!("app.account_settings.profile_synced")),
+                    cx,
+                );
+            },
+        );
+    }
+
+    /// Updates the active server's custom display name (`If-Match` protected, `server.manage`).
+    pub fn update_server_profile(
+        &mut self,
+        if_match: String,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let server_id = self.active_server_id.clone();
+        let name = name.to_string();
+        let runtime = self.runtime.clone();
+        self.run_rpc_op(
+            PendingOp::UpdateServerProfile,
+            window,
+            cx,
+            async move {
+                runtime
+                    .update_server_profile(server_id, if_match, name)
+                    .await
+            },
+            |_this, _unit, window, cx| {
+                window.push_notification(
+                    Notification::success(t!("app.server_settings.overview.server_name_updated")),
+                    cx,
+                );
+            },
+        );
+    }
+
+    /// Opens the OS file picker and launches the image cropper dialog to upload a custom server icon.
+    pub fn pick_and_upload_server_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending(&PendingOp::UploadServerIcon)
+            || self.is_pending(&PendingOp::DeleteServerIcon)
+        {
+            return;
+        }
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("app.server_settings.overview.upload_icon").into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.handle_error(AppError::Internal(err.to_string()), window, cx);
+                    });
+                    return;
+                }
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let load_result = cx
+                .background_executor()
+                .spawn(async move { load_crop_image_from_path(&path) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| match load_result {
+                Ok(loaded) => {
+                    let store = cx.entity();
+                    open_avatar_cropper_dialog(
+                        loaded,
+                        AvatarCropperOptions::default(),
+                        move |cropped, window, cx| {
+                            store.update(cx, |s, cx| {
+                                s.set_server_icon(Some(cropped), window, cx);
+                            });
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                Err(err) => this.handle_error(err, window, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Uploads or removes the active server's custom icon (`server.manage`).
+    pub fn set_server_icon(
+        &mut self,
+        icon: Option<AvatarUploadInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_pending(&PendingOp::UploadServerIcon)
+            || self.is_pending(&PendingOp::DeleteServerIcon)
+        {
+            return;
+        }
+        let op = if icon.is_some() {
+            PendingOp::UploadServerIcon
+        } else {
+            PendingOp::DeleteServerIcon
+        };
+        let server_id = self.active_server_id.clone();
+        let server_id_done = server_id.clone();
+        let runtime = self.runtime.clone();
+        self.run_rpc_op(
+            op,
+            window,
+            cx,
+            async move { runtime.set_server_icon(server_id, icon).await },
+            move |this, uploaded_icon, window, cx| {
+                this.server_icon_upload_progress = None;
+                if let Some(media_ref) = uploaded_icon {
+                    this.prefetch_avatar(&server_id_done, &media_ref, cx);
+                    window.push_notification(
+                        Notification::success(t!(
+                            "app.server_settings.overview.server_icon_updated"
+                        )),
+                        cx,
+                    );
+                } else {
+                    window.push_notification(
+                        Notification::success(t!(
+                            "app.server_settings.overview.server_icon_removed"
+                        )),
+                        cx,
+                    );
+                }
+            },
+        );
+    }
+
     /// Adds a new community server from a parsed [`ServerCard`] and focuses it.
     pub fn add_server(&mut self, card: ServerCard, window: &mut Window, cx: &mut Context<Self>) {
         let runtime = self.runtime.clone();

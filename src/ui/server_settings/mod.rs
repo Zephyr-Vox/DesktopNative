@@ -9,8 +9,9 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, hover_button, hover_labeled_button, localized_feature_name,
-    render_resource_error, secondary_tag, success_tag, warning_tag,
+    HoverButtonKind, hover_button, hover_labeled_button, localized_auth_mode,
+    localized_feature_name, render_resource_error, secondary_tag, server_icon_view,
+    server_transport_badge, success_tag, warning_tag,
 };
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
@@ -18,7 +19,7 @@ use crate::ui::server_settings::mutes::MutesTabState;
 use crate::ui::server_settings::rbac::RbacTabState;
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, compact_card,
-    header_bar, meta_text, modal_heading, section_heading, tabular_numerals,
+    header_bar, meta_text, modal_heading, section_heading, setting_item_row, tabular_numerals,
 };
 use client_core::model::{Permission, ServerProfile, ServerSnapshot};
 use gpui_kit::assets::IconName;
@@ -27,6 +28,7 @@ use gpui_kit::component::{
     alert::Alert,
     group_box::GroupBoxVariant,
     h_flex,
+    input::{Input, InputEvent, InputState},
     progress::Progress,
     setting::{
         SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage, SettingSection,
@@ -45,6 +47,8 @@ use rust_i18n::t;
 pub struct ServerSettingsView {
     pub(crate) store: Entity<AppStore>,
     settings_state: Entity<SettingsState>,
+    server_name_input: Entity<InputState>,
+    synced_server_name_key: String,
     pub(crate) channels: ChannelsTabState,
     pub(crate) members: MembersInvitesState,
     pub(crate) rbac: RbacTabState,
@@ -71,9 +75,40 @@ impl ServerSettingsView {
             cx.notify();
         });
 
+        let server_name_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("app.server_settings.overview.server_name_placeholder").to_string())
+        });
+        let name_sub = cx.subscribe_in(
+            &server_name_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && !this
+                        .store
+                        .read(cx)
+                        .is_pending(&PendingOp::UpdateServerProfile)
+                {
+                    let etag = this
+                        .store
+                        .read(cx)
+                        .snapshot()
+                        .map(|s| s.server_etag.clone())
+                        .unwrap_or_default();
+                    let name = this.server_name_input.read(cx).value();
+                    let store = this.store.clone();
+                    with_store(&store, cx, |s, cx| {
+                        s.update_server_profile(etag, &name, window, cx);
+                    });
+                }
+            },
+        );
+
         Self {
             store,
             settings_state,
+            server_name_input,
+            synced_server_name_key: String::new(),
             channels: ChannelsTabState::new(window, cx),
             members: MembersInvitesState::new(window, cx),
             rbac: RbacTabState::new(window, cx),
@@ -81,7 +116,7 @@ impl ServerSettingsView {
             last_synced_tab: None,
             last_visible_tabs: Vec::new(),
             last_locale: locale,
-            _subscriptions: vec![settings_sub, store_sub],
+            _subscriptions: vec![settings_sub, store_sub, name_sub],
         }
     }
 
@@ -92,8 +127,32 @@ impl ServerSettingsView {
             return;
         }
         self.last_locale = locale;
+        self.server_name_input.update(cx, |input, cx| {
+            input.set_placeholder(
+                t!("app.server_settings.overview.server_name_placeholder").to_string(),
+                window,
+                cx,
+            );
+        });
         self.channels.sync_placeholders(window, cx);
         self.members.sync_placeholders(window, cx);
+    }
+
+    // Keeps the editable server name input synced whenever the active server or snapshot name changes.
+    fn sync_server_name_input(
+        &mut self,
+        server_id: &str,
+        server_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("{server_id}:{server_name}");
+        if self.synced_server_name_key != key {
+            self.synced_server_name_key = key;
+            let value = server_name.to_owned();
+            self.server_name_input
+                .update(cx, |input, cx| input.set_value(value, window, cx));
+        }
     }
 
     // Synchronizes externally requested server settings tabs and dynamic RBAC tab visibility.
@@ -126,23 +185,29 @@ impl ServerSettingsView {
         });
     }
 
-    // Builds the Overview `SettingPage` (metadata, security fingerprint, ServerCard copy).
+    // Builds the Overview `SettingPage` (server icon/name, auth policy, security, ServerCard copy).
     fn build_overview_page(&self, profile: &ServerProfile, snap: &ServerSnapshot) -> SettingPage {
+        let store = self.store.clone();
+        let name_input = self.server_name_input.clone();
+        let can_manage = snap.has_server_perm(Permission::ServerManage);
+        let card = profile.card.clone();
         let card_url = profile.card.without_invite().to_canonical_url();
-        let endpoint = format!(
-            "{}:{}",
-            profile.metadata.voice_endpoint.host, profile.metadata.voice_endpoint.port
-        );
         let server_name = snap.server_name.clone();
+        let server_etag = snap.server_etag.clone();
         let server_version = snap.server_version.clone();
         let protocol_version = format!("v{}", profile.metadata.protocol_version);
         let features = profile.metadata.features.clone();
+        let auth_mode = profile.auth_status.mode;
+        let zp_issuer = profile
+            .auth_status
+            .zephyrpass
+            .as_ref()
+            .map(|z| z.issuer.clone());
         let is_tls = profile.card.tls;
         let full_fingerprint = profile.card.fingerprint.clone();
         let display_fingerprint = full_fingerprint
             .as_deref()
-            .map(format_middle_ellipsized_fingerprint)
-            .unwrap_or_else(|| t!("app.server_menu.tls_pinned").to_string());
+            .map(format_middle_ellipsized_fingerprint);
 
         let mut info_group =
             SettingGroup::new().title(t!("app.server_settings.group_server_info").to_string());
@@ -162,16 +227,194 @@ impl ServerSettingsView {
 
         info_group = info_group
             .item(
+                SettingItem::render({
+                    let store = store.clone();
+                    move |options, _, cx| {
+                        let store_ref = store.read(cx);
+                        let Some(snap) = store_ref.snapshot().cloned() else {
+                            return div().into_any_element();
+                        };
+                        let has_icon = snap.server_icon.is_some();
+                        let icon_image =
+                            store_ref.avatar_source(snap.server_icon.as_deref());
+                        let uploading = store_ref.is_pending(&PendingOp::UploadServerIcon);
+                        let deleting = store_ref.is_pending(&PendingOp::DeleteServerIcon);
+                        let upload_progress = store_ref.server_icon_upload_progress();
+                        let size = options.size();
+
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(setting_item_row(
+                                t!("app.server_settings.overview.server_icon"),
+                                can_manage
+                                    .then(|| t!("app.personal_settings.avatar_constraints").into()),
+                                true,
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(server_icon_view(
+                                        &snap.server_name,
+                                        icon_image,
+                                        px(40.),
+                                        cx.theme().secondary,
+                                        cx.theme().secondary_foreground,
+                                    ))
+                                    .when(can_manage, |row| {
+                                        let store_up = store.clone();
+                                        let store_del = store.clone();
+                                        row.child(
+                                            hover_button(
+                                                "overview-upload-icon",
+                                                HoverButtonKind::Primary,
+                                                move |btn| {
+                                                    btn.with_size(size)
+                                                        .label(t!(
+                                                            "app.server_settings.overview.upload_icon"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            with_store(&store_up, cx, |s, cx| {
+                                                                s.pick_and_upload_server_icon(
+                                                                    window, cx,
+                                                                );
+                                                            });
+                                                        })
+                                                },
+                                            )
+                                            .loading(uploading)
+                                            .disabled(deleting),
+                                        )
+                                        .when(has_icon, |row| {
+                                            row.child(
+                                                hover_button(
+                                                    "overview-delete-icon",
+                                                    HoverButtonKind::DangerOutline,
+                                                    move |btn| {
+                                                        btn.with_size(size)
+                                                            .label(t!(
+                                                                "app.server_settings.overview.delete_icon"
+                                                            ))
+                                                            .on_click(move |_, window, cx| {
+                                                                with_store(
+                                                                    &store_del,
+                                                                    cx,
+                                                                    |s, cx| {
+                                                                        s.set_server_icon(
+                                                                            None, window, cx,
+                                                                        );
+                                                                    },
+                                                                );
+                                                            })
+                                                    },
+                                                )
+                                                .loading(deleting)
+                                                .disabled(uploading),
+                                            )
+                                        })
+                                    }),
+                                cx,
+                            ))
+                            .when_some(upload_progress, |col, pct| {
+                                col.child(
+                                    v_flex()
+                                        .w_full()
+                                        .gap_1p5()
+                                        .pt_2()
+                                        .border_t_1()
+                                        .border_color(cx.theme().border)
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .items_center()
+                                                .text_xs()
+                                                .child(
+                                                    div()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(t!(
+                                                            "app.server_settings.overview.uploading_icon"
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_features(tabular_numerals())
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(format!("{:.0}%", pct)),
+                                                ),
+                                        )
+                                        .child(
+                                            Progress::new("server-icon-upload-progress")
+                                                .small()
+                                                .value(pct),
+                                        ),
+                                )
+                            })
+                            .into_any_element()
+                    }
+                })
+                .id("overview-server-icon")
+                .keywords([
+                    t!("app.server_settings.overview.server_icon").to_string(),
+                    "icon".to_string(),
+                ]),
+            )
+            .item(
                 SettingItem::new(
                     t!("app.server_settings.overview.server_name").to_string(),
-                    SettingField::render(move |_, _, _| {
-                        div()
-                            .max_w_64()
-                            .line_height(px(20.))
-                            .truncate()
-                            .text_sm()
-                            .font_semibold()
-                            .child(server_name.clone())
+                    SettingField::render({
+                        let store = store.clone();
+                        let name_input = name_input.clone();
+                        move |options, _, cx| {
+                            if !can_manage {
+                                return div()
+                                    .max_w_64()
+                                    .line_height(px(20.))
+                                    .truncate()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child(server_name.clone())
+                                    .into_any_element();
+                            }
+                            let size = options.size();
+                            let saving = store
+                                .read(cx)
+                                .is_pending(&PendingOp::UpdateServerProfile);
+                            let etag = server_etag.clone();
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Input::new(&name_input)
+                                        .with_size(size)
+                                        .w_64()
+                                        .disabled(saving),
+                                )
+                                .child(
+                                    hover_button(
+                                        "overview-save-server-name",
+                                        HoverButtonKind::Primary,
+                                        {
+                                            let store = store.clone();
+                                            let name_input = name_input.clone();
+                                            move |btn| {
+                                                btn.with_size(size)
+                                                    .label(t!("app.common.save"))
+                                                    .on_click(move |_, window, cx| {
+                                                        let name = name_input.read(cx).value();
+                                                        let if_match = etag.clone();
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.update_server_profile(
+                                                                if_match, &name, window, cx,
+                                                            );
+                                                        });
+                                                    })
+                                            }
+                                        },
+                                    )
+                                    .loading(saving),
+                                )
+                                .into_any_element()
+                        }
                     }),
                 )
                 .id("overview-server-name"),
@@ -202,18 +445,23 @@ impl ServerSettingsView {
             )
             .item(
                 SettingItem::new(
-                    t!("app.server_settings.overview.voice_endpoint").to_string(),
+                    t!("app.server_settings.overview.auth_mode").to_string(),
                     SettingField::render(move |_, _, _| {
-                        div()
-                            .max_w_64()
-                            .line_height(px(20.))
-                            .truncate()
-                            .text_sm()
-                            .font_semibold()
-                            .child(endpoint.clone())
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(secondary_tag(localized_auth_mode(auth_mode)))
+                            .when_some(zp_issuer.clone(), |row, issuer| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .child(issuer),
+                                )
+                            })
                     }),
                 )
-                .id("overview-voice-endpoint"),
+                .id("overview-auth-mode"),
             )
             .item(
                 SettingItem::new(
@@ -237,14 +485,16 @@ impl ServerSettingsView {
                             h_flex()
                                 .items_center()
                                 .gap_2()
-                                .child(success_tag(t!("app.server_menu.tls_pinned")))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .font_features(tabular_numerals())
-                                        .child(display_fingerprint.clone()),
-                                )
+                                .child(server_transport_badge(&card))
+                                .when_some(display_fingerprint.clone(), |row, fp_short| {
+                                    row.child(
+                                        div()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .font_features(tabular_numerals())
+                                            .child(fp_short),
+                                    )
+                                })
                                 .when_some(full_fp, |row, fp| {
                                     row.child(hover_button(
                                         "overview-copy-fp",
@@ -261,7 +511,7 @@ impl ServerSettingsView {
                                 })
                                 .into_any_element()
                         } else {
-                            warning_tag(t!("app.server_menu.plaintext_badge")).into_any_element()
+                            server_transport_badge(&card).into_any_element()
                         }
                     }),
                 )
@@ -800,6 +1050,7 @@ impl Render for ServerSettingsView {
         let Some(snap) = self.store.read(cx).snapshot().cloned() else {
             return div().into_any_element();
         };
+        self.sync_server_name_input(&profile.id, &snap.server_name, window, cx);
         let requested_tab = match self.store.read(cx).active_overlay() {
             ActiveOverlay::ServerSettings(tab) => tab,
             _ => ServerSettingsTab::Overview,

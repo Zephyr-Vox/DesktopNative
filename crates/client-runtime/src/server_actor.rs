@@ -8,13 +8,16 @@ use crate::convert::{
     sdk_state_to_snapshot, sdk_voice_stats_to_core, state_event_invalidations,
 };
 use crate::credentials::PlatformCredentialStore;
-use crate::persistence::{PersistedRegistry, PersistedServerEntry, SettingsStore, save_registry};
+use crate::persistence::{
+    PersistedRegistry, PersistedServerEntry, REGISTRY_VERSION, SettingsStore, save_registry,
+};
 use crate::presence_sync::spawn_server_presence_sync;
 use crate::updater::UpdaterController;
+use crate::zephyrpass::ZephyrPassManager;
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthStatus, DEFAULT_AVATAR_BASE_PATH, DesktopAudioSourceEntry,
-    PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState, ServerMetadata,
-    ServerProfile, ServerSnapshot, SnowflakeId, UserPresence, VoiceEndpoint, VoiceStats,
+    ActivityPrivacy, AppError, AuthMode, AuthStatus, DEFAULT_MEDIA_BASE_URL,
+    DesktopAudioSourceEntry, PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState,
+    ServerMetadata, ServerProfile, ServerSnapshot, SnowflakeId, Topology, UserPresence, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
 use client_platform::{AudioDeviceInventory, PlatformBundle};
@@ -44,8 +47,10 @@ pub struct RuntimeShared {
     pub registry_path: Option<PathBuf>,
     /// Coalesced persistence store for client-local preferences (`settings.json`).
     pub(crate) settings: Arc<SettingsStore>,
-    /// Disk-backed, singleflight-deduplicated cache for downloaded avatar images.
+    /// Disk-backed, singleflight-deduplicated cache for downloaded avatars and server icons.
     pub(crate) avatar_cache: Arc<AvatarCache>,
+    /// Desktop ZephyrPass OAuth 2.0 session manager and ticket exchange controller.
+    pub(crate) zephyrpass: Arc<ZephyrPassManager>,
     /// Background Velopack update checker and staged installer controller.
     pub(crate) updater: Arc<UpdaterController>,
     /// Optional injected HTTP transport override (used by `zephyrvox-testkit` tests).
@@ -144,18 +149,9 @@ pub struct ServerSlotState {
     /// Whether the initial snapshot has been inspected for orphaned detached voice authority
     /// left behind by a previous crashed process on this same `device_id`.
     pub cold_start_orphan_checked: bool,
-    /// Estimated `server_unix_ms - local_unix_ms` clock skew calibrated from server timestamps.
-    pub server_clock_offset_ms: i64,
 }
 
 impl ServerSlotState {
-    /// Records a fresh server Unix-millisecond timestamp to calibrate client clock skew.
-    pub fn observe_server_time(&mut self, server_time_ms: i64) {
-        if server_time_ms > 0 {
-            self.server_clock_offset_ms = server_time_ms.saturating_sub(crate::rpc::now_unix_ms());
-        }
-    }
-
     /// Resolves the desired [`PresenceStatus`] to project for this server.
     pub fn effective_status(&self) -> PresenceStatus {
         self.desired_status
@@ -232,29 +228,39 @@ impl RuntimeShared {
     /// Builds a default placeholder [`ServerProfile`] before metadata has been fetched.
     pub fn placeholder_profile(
         id: String,
+        canonical_server_id: Option<String>,
         display_name: Option<String>,
+        icon: Option<String>,
+        icon_hash: Option<String>,
         card: ServerCard,
         initial_connection: ServerConnectionState,
     ) -> ServerProfile {
         let fallback_name = display_name
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| format!("{}:{}", card.host, card.port));
+        let default_server_id = canonical_server_id
+            .clone()
+            .or_else(|| card.server_id.clone());
         ServerProfile {
             id,
+            canonical_server_id: default_server_id.clone(),
             display_name: fallback_name,
-            card: card.clone(),
+            icon,
+            icon_hash,
+            card,
             connection: initial_connection,
             auth_status: AuthStatus {
+                mode: AuthMode::Hybrid,
                 registration_mode: RegistrationMode::Open,
                 activation_required: false,
+                zephyrpass: None,
             },
             metadata: ServerMetadata {
                 protocol_version: u32::from(sdk::PROTOCOL_VERSION),
-                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.to_owned(),
-                voice_endpoint: VoiceEndpoint {
-                    host: card.host,
-                    port: card.port,
-                },
+                gateway_version: String::new(),
+                topology: Topology::Community,
+                default_server_id,
+                media_base_url: DEFAULT_MEDIA_BASE_URL.to_owned(),
                 features: Vec::new(),
             },
         }
@@ -346,14 +352,17 @@ impl RuntimeShared {
                 let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 PersistedServerEntry {
                     id: st.profile.id.clone(),
+                    canonical_server_id: st.profile.canonical_server_id.clone(),
                     display_name: Some(st.profile.display_name.clone()),
+                    icon: st.profile.icon.clone(),
+                    icon_hash: st.profile.icon_hash.clone(),
                     card: st.profile.card.clone(),
                     activity_privacy: st.activity_privacy,
                 }
             })
             .collect();
         let persisted = PersistedRegistry {
-            version: 1,
+            version: REGISTRY_VERSION,
             device_id: self.device_id.clone(),
             servers,
         };
@@ -514,6 +523,7 @@ impl RuntimeShared {
             return;
         }
         self.updater.shutdown();
+        self.zephyrpass.cancel_all_logins();
         self.settings.flush();
 
         if let Some(cmd_tx) = self
@@ -601,12 +611,12 @@ impl RuntimeShared {
         self.settings.flush();
     }
 
-    /// Re-projects `client.snapshot()` into `slot.state.snapshot`, updates `profile.display_name`
-    /// if changed, and emits `SnapshotUpdated` (plus `ServersChanged` if server name changed).
+    /// Re-projects `client.snapshot()` into `slot.state.snapshot`, updates server profile metadata
+    /// (`display_name`, `icon`, `icon_hash`, `canonical_server_id`) if changed, and emits updates.
     pub fn refresh_slot_snapshot(&self, slot: &ServerSlot, detect_revoked: bool) {
         let mut revoked_channels = Vec::new();
         let mut departed_voice_peers = Vec::new();
-        let mut name_changed = false;
+        let mut profile_changed = false;
         let projected_opt = {
             let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
             let prev_voice_peers = st
@@ -622,6 +632,7 @@ impl RuntimeShared {
                 let control_id = st.client.control_connection_id();
                 let snap = sdk_state_to_snapshot(
                     &client_state,
+                    &st.profile.metadata.gateway_version,
                     control_id,
                     &self.device_id,
                     voice_session.as_ref(),
@@ -649,11 +660,24 @@ impl RuntimeShared {
                     }
                 }
                 st.known_channel_ids = next_channel_ids;
+                if !snap.server_id.trim().is_empty()
+                    && st.profile.canonical_server_id.as_deref() != Some(snap.server_id.as_str())
+                {
+                    st.profile.canonical_server_id = Some(snap.server_id.clone());
+                    profile_changed = true;
+                }
                 if !snap.server_name.trim().is_empty()
                     && st.profile.display_name != snap.server_name
                 {
                     st.profile.display_name = snap.server_name.clone();
-                    name_changed = true;
+                    profile_changed = true;
+                }
+                if st.profile.icon != snap.server_icon
+                    || st.profile.icon_hash != snap.server_icon_hash
+                {
+                    st.profile.icon = snap.server_icon.clone();
+                    st.profile.icon_hash = snap.server_icon_hash.clone();
+                    profile_changed = true;
                 }
             } else {
                 departed_voice_peers.extend(prev_voice_peers);
@@ -692,7 +716,7 @@ impl RuntimeShared {
             server_id: slot.id.clone(),
             snapshot: projected_opt,
         });
-        if name_changed {
+        if profile_changed {
             self.persist_registry();
             self.emit_servers_changed();
         }
@@ -812,7 +836,7 @@ impl RuntimeShared {
         }
     }
 
-    /// Probes `GET /api/v1/metadata` on `slot`, enforces [`sdk::PROTOCOL_VERSION`], captures any
+    /// Probes `GET /api/v2/metadata` on `slot`, enforces [`sdk::PROTOCOL_VERSION`], captures any
     /// TLS SPKI pin mismatch, and updates `slot.state.profile`.
     pub async fn probe_slot(&self, slot: &Arc<ServerSlot>) -> ProbeOutcome {
         let (client, my_gen) = {
@@ -826,12 +850,7 @@ impl RuntimeShared {
                     let server_version = u32::from(meta.protocol_version);
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.client_gen == my_gen {
-                        let (auth_status, server_meta) = sdk_metadata_to_core(&meta);
-                        if !meta.server.name.trim().is_empty() {
-                            st.profile.display_name = meta.server.name.clone();
-                        }
-                        st.profile.auth_status = auth_status;
-                        st.profile.metadata = server_meta;
+                        apply_metadata_to_profile(&mut st.profile, &meta);
                         st.profile.connection =
                             ServerConnectionState::ProtocolMismatch { server_version };
                         st.presented_fingerprint = None;
@@ -839,21 +858,13 @@ impl RuntimeShared {
                     return ProbeOutcome::ProtocolMismatch;
                 }
 
-                let (auth_status, server_meta) = sdk_metadata_to_core(&meta);
-                let mut name_updated = false;
+                let mut profile_updated = false;
                 {
                     let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                     if st.client_gen == my_gen {
-                        if !meta.server.name.trim().is_empty()
-                            && st.profile.display_name != meta.server.name
-                        {
-                            st.profile.display_name = meta.server.name.clone();
-                            name_updated = true;
-                        }
-                        st.profile.auth_status = auth_status.clone();
-                        st.profile.metadata = server_meta;
+                        profile_updated = apply_metadata_to_profile(&mut st.profile, &meta);
                         st.presented_fingerprint = None;
-                        if auth_status.activation_required {
+                        if st.profile.auth_status.activation_required {
                             st.profile.connection = ServerConnectionState::ActivationRequired;
                         } else if matches!(
                             st.profile.connection,
@@ -866,7 +877,7 @@ impl RuntimeShared {
                         }
                     }
                 }
-                if name_updated {
+                if profile_updated {
                     self.persist_registry();
                 }
                 ProbeOutcome::Ok(meta)
@@ -1064,31 +1075,20 @@ impl RuntimeShared {
             st.desired_voice_self_state = None;
             st.last_synced_voice_self_state = None;
             st.cold_start_orphan_checked = false;
-            st.server_clock_offset_ms = 0;
 
             let resume = match &outcome {
                 CandidateProbeOutcome::Ok(meta) => {
-                    let (auth_status, server_meta) = sdk_metadata_to_core(meta);
-                    if !meta.server.name.trim().is_empty() {
-                        st.profile.display_name = meta.server.name.clone();
-                    }
-                    st.profile.auth_status = auth_status.clone();
-                    st.profile.metadata = server_meta;
+                    apply_metadata_to_profile(&mut st.profile, meta);
                     st.presented_fingerprint = None;
-                    st.profile.connection = if auth_status.activation_required {
+                    st.profile.connection = if st.profile.auth_status.activation_required {
                         ServerConnectionState::ActivationRequired
                     } else {
                         ServerConnectionState::Unauthenticated
                     };
-                    !clear_tokens && !auth_status.activation_required
+                    !clear_tokens && !st.profile.auth_status.activation_required
                 }
                 CandidateProbeOutcome::ProtocolMismatch(meta) => {
-                    let (auth_status, server_meta) = sdk_metadata_to_core(meta);
-                    if !meta.server.name.trim().is_empty() {
-                        st.profile.display_name = meta.server.name.clone();
-                    }
-                    st.profile.auth_status = auth_status;
-                    st.profile.metadata = server_meta;
+                    apply_metadata_to_profile(&mut st.profile, meta);
                     st.presented_fingerprint = None;
                     st.profile.connection = ServerConnectionState::ProtocolMismatch {
                         server_version: u32::from(meta.protocol_version),
@@ -1124,6 +1124,35 @@ impl RuntimeShared {
         self.emit_telemetry_if_active(slot);
         should_resume_auth
     }
+}
+
+fn apply_metadata_to_profile(profile: &mut ServerProfile, meta: &sdk::Metadata) -> bool {
+    let (auth_status, server_meta) = sdk_metadata_to_core(meta);
+    let mut persisted_fields_changed = false;
+
+    if let Some(default_server) = &meta.default_server {
+        let sid = default_server.id.as_str();
+        if profile.canonical_server_id.as_deref() != Some(sid) {
+            profile.canonical_server_id = Some(sid.to_owned());
+            persisted_fields_changed = true;
+        }
+        if !default_server.name.trim().is_empty() && profile.display_name != default_server.name {
+            profile.display_name = default_server.name.clone();
+            persisted_fields_changed = true;
+        }
+        if profile.icon != default_server.icon || profile.icon_hash != default_server.icon_hash {
+            profile.icon = default_server.icon.clone();
+            profile.icon_hash = default_server.icon_hash.clone();
+            persisted_fields_changed = true;
+        }
+    } else if !meta.gateway.name.trim().is_empty() && profile.display_name != meta.gateway.name {
+        profile.display_name = meta.gateway.name.clone();
+        persisted_fields_changed = true;
+    }
+
+    profile.auth_status = auth_status;
+    profile.metadata = server_meta;
+    persisted_fields_changed
 }
 
 fn is_current_gen(slot: &ServerSlot, expected_gen: u64) -> bool {
@@ -1300,12 +1329,6 @@ fn handle_client_event(
             maybe_clear_orphaned_voice(shared, slot, my_gen);
         }
         sdk::ClientEvent::State(state_ev) => {
-            {
-                let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                if st.client_gen == my_gen {
-                    st.observe_server_time(state_ev.server_time);
-                }
-            }
             shared.refresh_slot_snapshot(slot, false);
             let targets = state_event_invalidations(&state_ev.kind);
             if !targets.is_empty() {
@@ -1384,7 +1407,6 @@ fn handle_client_event(
             }
             {
                 let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.observe_server_time(stats.server_time);
                 let rtt_ms = st.client.voice_session().and_then(|s| s.metrics().rtt_ms);
                 st.last_voice_stats = sdk_voice_stats_to_core(&stats, rtt_ms);
             }
@@ -1444,7 +1466,6 @@ fn handle_client_event(
                 st.desired_status = None;
                 st.desired_voice_self_state = None;
                 st.last_synced_voice_self_state = None;
-                st.server_clock_offset_ms = 0;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(slot, false);
@@ -1499,7 +1520,6 @@ fn handle_client_event(
                     sdk::CloseReason::AuthRevoked(reason) => {
                         clear_snapshot = true;
                         st.desired_status = None;
-                        st.server_clock_offset_ms = 0;
                         Some(ServerConnectionState::Revoked(sdk_auth_revoked_reason(
                             reason,
                         )))
@@ -1507,7 +1527,6 @@ fn handle_client_event(
                     sdk::CloseReason::AuthExpired(_) => {
                         clear_snapshot = true;
                         st.desired_status = None;
-                        st.server_clock_offset_ms = 0;
                         Some(ServerConnectionState::Unauthenticated)
                     }
                     sdk::CloseReason::ClientDisconnected | sdk::CloseReason::Shutdown => None,
@@ -1515,12 +1534,6 @@ fn handle_client_event(
                         clear_snapshot = true;
                         Some(ServerConnectionState::Offline {
                             reason: reason.clone(),
-                        })
-                    }
-                    sdk::CloseReason::Replaced => {
-                        clear_snapshot = true;
-                        Some(ServerConnectionState::Offline {
-                            reason: "connection_replaced".to_owned(),
                         })
                     }
                     sdk::CloseReason::TlsInvalidCertificate => {
@@ -1533,12 +1546,6 @@ fn handle_client_event(
                         clear_snapshot = true;
                         Some(ServerConnectionState::Offline {
                             reason: detail.clone(),
-                        })
-                    }
-                    sdk::CloseReason::SessionLimitExceeded => {
-                        clear_snapshot = true;
-                        Some(ServerConnectionState::Offline {
-                            reason: "session_limit_exceeded".to_owned(),
                         })
                     }
                     sdk::CloseReason::ReconnectExhausted => {

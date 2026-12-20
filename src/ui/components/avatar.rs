@@ -654,6 +654,58 @@ pub fn server_monogram(name: &str) -> String {
     }
 }
 
+/// Renders a rounded-square server icon displaying `image` when set, falling back to a centered
+/// two-letter monogram when loading, missing, or failing decode.
+pub fn server_icon_view(
+    name: &str,
+    image: Option<ImageSource>,
+    size: gpui_kit::Pixels,
+    bg: Hsla,
+    fg: Hsla,
+) -> impl IntoElement {
+    let monogram: SharedString = server_monogram(name).into();
+    let font_size = (size * 0.34).max(px(10.));
+    let fallback = |label: SharedString, bg: Hsla, fg: Hsla, font_size: gpui_kit::Pixels| {
+        div()
+            .size_full()
+            .rounded_lg()
+            .bg(bg)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(font_size)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(fg)
+            .child(label)
+            .into_any_element()
+    };
+
+    let container = div()
+        .size(size)
+        .flex_shrink_0()
+        .rounded_lg()
+        .overflow_hidden()
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center();
+
+    if let Some(source) = image {
+        let loading_label = monogram.clone();
+        let err_label = monogram;
+        container.child(
+            img(source)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .rounded_lg()
+                .with_loading(move || fallback(loading_label.clone(), bg, fg, font_size))
+                .with_fallback(move || fallback(err_label.clone(), bg, fg, font_size)),
+        )
+    } else {
+        container.child(fallback(monogram, bg, fg, font_size))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

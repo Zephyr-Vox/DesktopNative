@@ -167,6 +167,7 @@ impl Drop for MockScheduler {
 struct MockRuntimeInner {
     backend: Mutex<MockBackend>,
     settings: Mutex<ClientSettings>,
+    zephyrpass_sessions: Mutex<BTreeMap<String, ZephyrPassSessionSummary>>,
     avatars: Mutex<BTreeMap<(String, String), AvatarAsset>>,
     avatar_seq: AtomicU64,
     active_server_id: Mutex<String>,
@@ -176,6 +177,10 @@ struct MockRuntimeInner {
     events_tx: EventSender<RuntimeEvent>,
     telemetry_tx: WatchSender<VoiceTelemetry>,
     scheduler: MockScheduler,
+}
+
+fn normalize_issuer_key(issuer: &str) -> String {
+    issuer.trim().trim_end_matches('/').to_owned()
 }
 
 impl MockRuntimeInner {
@@ -205,6 +210,52 @@ impl MockRuntimeInner {
             local_input_dbfs: None,
             stats: Some(snap.voice_stats),
         }
+    }
+
+    // Publishes the current list of mock ZephyrPass sessions.
+    fn emit_zephyrpass_sessions(&self) {
+        let sessions = self
+            .zephyrpass_sessions
+            .lock()
+            .expect("mock zephyrpass mutex poisoned")
+            .values()
+            .cloned()
+            .collect();
+        self.events_tx
+            .send(RuntimeEvent::ZephyrPassSessionsChanged(sessions));
+    }
+
+    // Resolves the signed-in mock ZephyrPass profile for `server_id`'s configured issuer.
+    fn zephyrpass_profile_for_server(
+        &self,
+        server_id: &str,
+    ) -> Result<ZephyrPassProfile, AppError> {
+        let issuer = {
+            let backend = self.backend.lock().expect("mock backend mutex poisoned");
+            let profile = backend
+                .list_servers()
+                .into_iter()
+                .find(|s| s.id == server_id)
+                .ok_or(AppError::NotFound)?;
+            if !profile.auth_status.mode.allows_zephyrpass() {
+                return Err(AppError::AuthMethodDisabled);
+            }
+            profile
+                .auth_status
+                .zephyrpass
+                .ok_or(AppError::AuthMethodDisabled)?
+                .issuer
+        };
+        let key = normalize_issuer_key(&issuer);
+        let sessions = self
+            .zephyrpass_sessions
+            .lock()
+            .expect("mock zephyrpass mutex poisoned");
+        let session = sessions.get(&key).ok_or(AppError::SessionExpired)?;
+        if !session.has_services_scope {
+            return Err(AppError::ZephyrPassInsufficientScope);
+        }
+        Ok(session.profile.clone())
     }
 
     // Publishes fresh server list, snapshot, telemetry, and debug state for `server_id`.
@@ -314,6 +365,7 @@ impl MockRuntime {
         let inner = Arc::new(MockRuntimeInner {
             backend: Mutex::new(backend),
             settings: Mutex::new(ClientSettings::default()),
+            zephyrpass_sessions: Mutex::new(BTreeMap::new()),
             avatars: Mutex::new(BTreeMap::new()),
             avatar_seq: AtomicU64::new(1),
             active_server_id: Mutex::new(initial_server_id),
@@ -386,6 +438,16 @@ impl ClientRuntime for MockRuntime {
             .clone()
     }
 
+    fn initial_zephyrpass_sessions(&self) -> Vec<ZephyrPassSessionSummary> {
+        self.inner
+            .zephyrpass_sessions
+            .lock()
+            .expect("mock zephyrpass mutex poisoned")
+            .values()
+            .cloned()
+            .collect()
+    }
+
     fn send_audio_command(&self, _command: LocalAudioCommand) {
         // Headless mock runtime intentionally ignores hardware audio commands and sound cues.
     }
@@ -403,6 +465,70 @@ impl ClientRuntime for MockRuntime {
 
     fn shutdown(&self) -> BoxFuture<'_, ()> {
         Box::pin(async {})
+    }
+
+    fn open_external_url(&self, url: String) -> Result<(), AppError> {
+        if url.bytes().any(|b| b.is_ascii_control()) {
+            return Err(AppError::InvalidInput);
+        }
+        let trimmed = url.trim();
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            Ok(())
+        } else {
+            Err(AppError::InvalidInput)
+        }
+    }
+
+    fn start_zephyrpass_login(
+        &self,
+        issuer: String,
+        _client_id: Option<String>,
+    ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let key = normalize_issuer_key(&issuer);
+            if key.is_empty() {
+                return Err(AppError::InvalidInput);
+            }
+            let session = ZephyrPassSessionSummary {
+                issuer: key.clone(),
+                profile: ZephyrPassProfile {
+                    user_id: "zp-mock-carol".to_owned(),
+                    username: "carol".to_owned(),
+                    nickname: "Carol (ZephyrPass)".to_owned(),
+                    avatar_url: None,
+                    email: Some("carol@zephyrvox.top".to_owned()),
+                },
+                scopes: vec![
+                    "openid".to_owned(),
+                    "profile".to_owned(),
+                    "services".to_owned(),
+                    "offline_access".to_owned(),
+                ],
+                has_services_scope: true,
+            };
+            inner
+                .zephyrpass_sessions
+                .lock()
+                .expect("mock zephyrpass mutex poisoned")
+                .insert(key, session.clone());
+            inner.emit_zephyrpass_sessions();
+            Ok(session)
+        })
+    }
+
+    fn cancel_zephyrpass_login(&self, _issuer: String) {}
+
+    fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let key = normalize_issuer_key(&issuer);
+            inner
+                .zephyrpass_sessions
+                .lock()
+                .expect("mock zephyrpass mutex poisoned")
+                .remove(&key);
+            inner.emit_zephyrpass_sessions();
+            Ok(())
+        })
     }
 
     fn set_active_server(&self, server_id: &str) {
@@ -606,6 +732,23 @@ impl ClientRuntime for MockRuntime {
         })
     }
 
+    fn activate_owner_with_zephyrpass(
+        &self,
+        server_id: String,
+        code: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner.zephyrpass_profile_for_server(&server_id)?;
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .activate_owner_with_zephyrpass(&server_id, &code, &profile)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
     fn login(
         &self,
         server_id: String,
@@ -618,6 +761,23 @@ impl ClientRuntime for MockRuntime {
                 .lock()
                 .expect("mock backend mutex poisoned")
                 .login(&server_id, &username, &password)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn login_with_zephyrpass(
+        &self,
+        server_id: String,
+        invite: Option<String>,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner.zephyrpass_profile_for_server(&server_id)?;
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .login_with_zephyrpass(&server_id, &profile, invite.as_deref())?;
             inner.emit_full_state(&server_id);
             Ok(())
         })
@@ -665,6 +825,123 @@ impl ClientRuntime for MockRuntime {
             inner.emit_full_state(&server_id);
             Ok(())
         })
+    }
+
+    fn update_server_profile(
+        &self,
+        server_id: String,
+        if_match: String,
+        name: String,
+    ) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .update_server_profile(&server_id, &if_match, &name)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn set_server_icon(
+        &self,
+        server_id: String,
+        icon: Option<AvatarUploadInput>,
+    ) -> BoxFuture<'_, Result<Option<String>, AppError>> {
+        let Some(upload) = icon else {
+            return self.inner.run_rpc(move |inner| {
+                inner
+                    .backend
+                    .lock()
+                    .expect("mock backend mutex poisoned")
+                    .set_server_icon(&server_id, None)?;
+                inner.emit_full_state(&server_id);
+                Ok(None)
+            });
+        };
+        let ext = AvatarImageFormat::from_mime(&upload.content_type)
+            .map(AvatarImageFormat::extension)
+            .unwrap_or("png");
+        let seq = self.inner.avatar_seq.fetch_add(1, AtomicOrdering::Relaxed);
+        let stored_filename = format!("mock-server-icon-{seq}.{ext}");
+        let asset = AvatarAsset::Bytes {
+            content_type: upload.content_type,
+            data: Arc::from(upload.data),
+        };
+        let delay_ms = self
+            .inner
+            .simulated_latency_ms
+            .load(AtomicOrdering::Relaxed);
+        let inner = self.inner.clone();
+
+        if delay_ms == 0 {
+            let res = inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .set_server_icon(&server_id, Some(stored_filename.clone()));
+            if res.is_ok() {
+                inner
+                    .avatars
+                    .lock()
+                    .expect("mock avatars mutex poisoned")
+                    .insert((server_id.clone(), stored_filename.clone()), asset);
+                inner.emit_full_state(&server_id);
+            }
+            return Box::pin(async move { res.map(|()| Some(stored_filename)) });
+        }
+
+        let step_ms = (delay_ms / 4).max(120);
+        inner
+            .events_tx
+            .send(RuntimeEvent::ServerIconUploadProgress {
+                server_id: server_id.clone(),
+                progress: Some(15.0),
+            });
+        for (idx, pct) in [45.0_f32, 78.0_f32, 95.0_f32].into_iter().enumerate() {
+            let inner_step = inner.clone();
+            let sid = server_id.clone();
+            inner.scheduler.schedule(
+                Duration::from_millis(step_ms * (idx as u64 + 1)),
+                move || {
+                    inner_step
+                        .events_tx
+                        .send(RuntimeEvent::ServerIconUploadProgress {
+                            server_id: sid,
+                            progress: Some(pct),
+                        });
+                },
+            );
+        }
+
+        let (tx, rx) = oneshot();
+        let inner_done = inner.clone();
+        inner
+            .scheduler
+            .schedule(Duration::from_millis(step_ms * 4), move || {
+                let res = inner_done
+                    .backend
+                    .lock()
+                    .expect("mock backend mutex poisoned")
+                    .set_server_icon(&server_id, Some(stored_filename.clone()));
+                inner_done
+                    .events_tx
+                    .send(RuntimeEvent::ServerIconUploadProgress {
+                        server_id: server_id.clone(),
+                        progress: None,
+                    });
+                if res.is_ok() {
+                    inner_done
+                        .avatars
+                        .lock()
+                        .expect("mock avatars mutex poisoned")
+                        .insert((server_id.clone(), stored_filename.clone()), asset);
+                    inner_done.emit_full_state(&server_id);
+                }
+                tx.send(res.map(|()| Some(stored_filename)));
+            });
+        Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
     }
 
     fn set_presence_status(
@@ -918,21 +1195,34 @@ impl ClientRuntime for MockRuntime {
         Box::pin(async move { rx.await.unwrap_or(Err(AppError::Conflict)) })
     }
 
-    fn fetch_avatar(
+    fn sync_self_profile(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let profile = inner.zephyrpass_profile_for_server(&server_id)?;
+            inner
+                .backend
+                .lock()
+                .expect("mock backend mutex poisoned")
+                .sync_self_profile(&server_id, &profile)?;
+            inner.emit_full_state(&server_id);
+            Ok(())
+        })
+    }
+
+    fn fetch_media(
         &self,
         server_id: String,
-        filename: String,
+        media_ref: String,
     ) -> BoxFuture<'_, Result<AvatarAsset, AppError>> {
         let inner = self.inner.clone();
         Box::pin(async move {
-            if !is_valid_avatar_filename(&filename) {
+            if !is_valid_media_ref(&media_ref) {
                 return Err(AppError::InvalidInput);
             }
             inner
                 .avatars
                 .lock()
                 .expect("mock avatars mutex poisoned")
-                .get(&(server_id, filename))
+                .get(&(server_id, media_ref))
                 .cloned()
                 .ok_or(AppError::NotFound)
         })

@@ -1,5 +1,5 @@
 //! End-to-end integration tests verifying [`SdkRuntime`] against `zephyrvox-testkit`
-//! (in-process HTTP, WebSocket, and loopback encrypted ZVX1 UDP voice peers).
+//! (in-process HTTP, WebSocket, and loopback encrypted ZVX2 UDP voice peers).
 
 use client_core::model::{
     ActivityPrivacy, AppError, AudioDeviceEntry, AudioDeviceKind, AuthRevokedReason, AvatarAsset,
@@ -62,9 +62,11 @@ fn login_response_json(user_id: u64, username: &str, nickname: &str) -> serde_js
         "server_time": 1_100_000,
         "user": {
             "id": user_id.to_string(),
+            "auth_source": "local",
             "username": username,
             "nickname": nickname,
-            "avatar": null
+            "avatar": null,
+            "avatar_hash": null
         }
     })
 }
@@ -75,17 +77,18 @@ async fn complete_ws_handshake(
     snapshot: &sdk::StateSnapshot,
 ) {
     ws_handle.send_ready(control_id, 900_000);
-    // Cold-start SDK fetches `GET /api/v1/state/snapshot` first and sends `sync.hello` with that cursor.
-    let hello = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+    let sub = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
         .await
-        .expect("timed out waiting for sync.hello")
-        .expect("ws stream closed before sync.hello")
-        .expect("valid sync.hello json");
-    assert_eq!(hello["type"], "sync.hello");
-    let sync_id = hello["data"]["sync_id"].as_u64().unwrap_or(1);
+        .expect("timed out waiting for sync.subscribe")
+        .expect("ws stream closed before sync.subscribe")
+        .expect("valid sync.subscribe json");
+    assert_eq!(sub["op"], "cmd");
+    assert_eq!(sub["name"], "sync.subscribe");
+    let cmd_id = sub["id"].as_str().expect("sync.subscribe id");
 
-    ws_handle.send_sync_complete(
-        sync_id,
+    ws_handle.send_sync_ok(
+        cmd_id,
+        &snapshot.server_id,
         &snapshot.cursor,
         snapshot.stream_epoch,
         snapshot.geid,
@@ -98,25 +101,27 @@ async fn add_server_detects_protocol_mismatch_and_activation_mode() {
     let (dir, runtime, _channels, http, _ws) = spawn_test_runtime("probe");
 
     // 1. Incompatible protocol version -> saved profile with `ProtocolMismatch`.
-    let mut bad_meta = fixtures::sample_metadata(9000);
-    bad_meta.protocol_version = 2;
+    let mut bad_meta = fixtures::sample_metadata();
+    bad_meta.protocol_version = 99;
     http.enqueue_ok(200, &bad_meta);
 
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let mismatch_profile = runtime
         .add_server(card.clone())
         .await
         .expect("add mismatch");
     assert_eq!(
         mismatch_profile.connection,
-        ServerConnectionState::ProtocolMismatch { server_version: 2 }
+        ServerConnectionState::ProtocolMismatch { server_version: 99 }
     );
 
-    // 2. Uninitialized server with closed registration -> `ActivationRequired` + `RegistrationMode::Closed`.
-    let mut act_meta = fixtures::sample_metadata(9001);
-    act_meta.server.name = "Fresh Guild".to_owned();
+    // 2. Uninitialized server with disabled registration -> `ActivationRequired` + `RegistrationMode::Disabled`.
+    let mut act_meta = fixtures::sample_metadata();
+    if let Some(srv) = act_meta.default_server.as_mut() {
+        srv.name = "Fresh Guild".to_owned();
+    }
     act_meta.auth.activation_required = true;
-    act_meta.auth.registration_mode = sdk::RegistrationMode::Closed;
+    act_meta.auth.registration_mode = sdk::RegistrationMode::Disabled;
     http.enqueue_ok(200, &act_meta);
 
     let fresh_profile = runtime.add_server(card).await.expect("add fresh");
@@ -127,7 +132,7 @@ async fn add_server_detects_protocol_mismatch_and_activation_mode() {
     );
     assert_eq!(
         fresh_profile.auth_status.registration_mode,
-        RegistrationMode::Closed
+        RegistrationMode::Disabled
     );
 
     drop(runtime);
@@ -149,7 +154,7 @@ async fn tls_pin_mismatch_accept_updates_card_and_persists() {
     }));
 
     let card = ServerCard::parse(&format!(
-        "zephyrvoxs://127.0.0.1:8745?v=1&fp={expected_hex}"
+        "zephyrvoxs://127.0.0.1:8745?v=2&fp={expected_hex}"
     ))
     .expect("parse tls card");
     let profile = runtime
@@ -165,8 +170,10 @@ async fn tls_pin_mismatch_accept_updates_card_and_persists() {
     );
 
     // Accepting the presented fingerprint updates the card, re-probes, and persists to servers.json.
-    let mut ok_meta = fixtures::sample_metadata(9000);
-    ok_meta.server.name = "Pinned Guild".to_owned();
+    let mut ok_meta = fixtures::sample_metadata();
+    if let Some(srv) = ok_meta.default_server.as_mut() {
+        srv.name = "Pinned Guild".to_owned();
+    }
     http.enqueue_ok(200, &ok_meta);
 
     let accepted = runtime
@@ -193,8 +200,8 @@ async fn login_snapshot_sync_paginated_list_412_and_logout() {
     let control_id =
         sdk::ControlConnectionId::parse_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").expect("ctrl id");
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
     runtime.set_active_server(&profile.id);
 
@@ -223,13 +230,15 @@ async fn login_snapshot_sync_paginated_list_412_and_logout() {
     assert_eq!(cached_snap.self_state.nickname, "Alice");
     assert!(!cached_snap.local_device_id.is_empty());
 
-    // Paginated `list_users` across 2 pages (`total = 3`).
+    // Keyset-paginated `list_users` across 2 pages (`next_cursor` -> `null`).
     let make_user = |id: u64, name: &str| {
         json!({
             "id": id.to_string(),
+            "auth_source": "local",
             "username": name,
             "nickname": name,
             "avatar": null,
+            "avatar_hash": null,
             "roles": ["member"],
             "banned": false,
             "last_login_at": null,
@@ -240,18 +249,14 @@ async fn login_snapshot_sync_paginated_list_412_and_logout() {
         200,
         &json!({
             "items": [make_user(1001, "alice"), make_user(1002, "bob")],
-            "total": 3,
-            "limit": 100,
-            "offset": 0
+            "next_cursor": "cursor_page_2"
         }),
     );
     http.enqueue_ok(
         200,
         &json!({
             "items": [make_user(1003, "carol")],
-            "total": 3,
-            "limit": 100,
-            "offset": 2
+            "next_cursor": null
         }),
     );
     let users = runtime
@@ -324,12 +329,13 @@ async fn voice_join_udp_handshake_speaker_telemetry_and_leave() {
         .expect("bind mock udp peer");
     let udp_port = udp_peer.local_addr().port();
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
     runtime.set_active_server(&profile.id);
 
     let snapshot = fixtures::sample_snapshot(uid, cid);
+    let server_id_sdk = snapshot.server_id.clone();
     http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
     http.enqueue_ok(200, &snapshot);
     let mut ws_handle = ws.enqueue_session();
@@ -352,25 +358,25 @@ async fn voice_join_udp_handshake_speaker_telemetry_and_leave() {
             .expect("timed out waiting for voice.join")
             .expect("ws closed")
             .expect("valid json");
-        assert_eq!(cmd["type"], "voice.join");
-        let req_id = cmd["request_id"]
-            .as_str()
-            .expect("request_id string")
-            .to_owned();
-        ws_handle.send_json(&json!({
-            "type": "command.ok",
-            "request_id": req_id,
-            "data": {
-                "command_type": "voice.join",
+        assert_eq!(cmd["op"], "cmd");
+        assert_eq!(cmd["name"], "voice.join");
+        let cmd_id = cmd["id"].as_str().expect("id string").to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.join",
+            Some(&server_id_sdk),
+            &json!({
                 "action": "created",
                 "channel_id": cid.to_string(),
                 "voice_session_id": voice_sid.to_hex(),
+                "endpoint": { "host": "127.0.0.1", "port": udp_port },
                 "encrypted": true,
                 "key": key_b64,
-                "max_payload": 1158,
-                "expires_at": 9_999_999
-            }
-        }));
+                "max_payload": 1138,
+                "self_muted": false,
+                "self_deafened": false
+            }),
+        );
         ws_handle
     });
 
@@ -378,7 +384,7 @@ async fn voice_join_udp_handshake_speaker_telemetry_and_leave() {
         udp_peer
             .complete_handshake()
             .await
-            .expect("complete ZVX1 UDP path handshake");
+            .expect("complete ZVX2 UDP path handshake");
         udp_peer
             .send_media(sdk::StreamTypeId::MIC, 1, speaker_uid, b"fake-opus-frame")
             .await
@@ -417,16 +423,15 @@ async fn voice_join_udp_handshake_speaker_telemetry_and_leave() {
             .expect("timed out waiting for voice.leave")
             .expect("ws closed")
             .expect("valid json");
-        assert_eq!(cmd["type"], "voice.leave");
-        let req_id = cmd["request_id"]
-            .as_str()
-            .expect("request_id string")
-            .to_owned();
-        ws_handle.send_json(&json!({
-            "type": "command.ok",
-            "request_id": req_id,
-            "data": { "command_type": "voice.leave" }
-        }));
+        assert_eq!(cmd["op"], "cmd");
+        assert_eq!(cmd["name"], "voice.leave");
+        let cmd_id = cmd["id"].as_str().expect("id string").to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.leave",
+            Some(&fixtures::sample_server_id()),
+            &json!({}),
+        );
     });
     runtime
         .leave_voice_channel(profile.id.clone())
@@ -446,8 +451,8 @@ async fn auth_revoked_transitions_server_profile_and_clears_snapshot() {
     let control_id =
         sdk::ControlConnectionId::parse_hex("dddddddddddddddddddddddddddddddd").expect("ctrl id");
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
     runtime.set_active_server(&profile.id);
 
@@ -510,8 +515,8 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
         .expect("bind mock udp peer");
     let udp_port = udp_peer.local_addr().port();
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
     runtime.set_active_server(&profile.id);
 
@@ -530,7 +535,7 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
         .expect("login");
     let ws_handle = ws_task.await.expect("ws ready");
 
-    // 1. Outbound channel voice kick triggers POST /api/v1/channels/{id}/members/{user_id}/kick.
+    // 1. Outbound channel voice kick triggers POST /api/v2/servers/{server_id}/channels/{id}/members/{user_id}/kick.
     http.enqueue_ok(204, &json!({}));
     runtime
         .kick_channel_member(
@@ -553,7 +558,7 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
             .expect("complete udp handshake");
         udp_peer
     });
-    let join_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_1);
+    let join_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_1, udp_port);
     runtime
         .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
         .await
@@ -570,21 +575,19 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
             control_connection_id: control_id,
         },
     };
-    ws_handle.send_json(&json!({
-        "type": "state.event",
-        "data": {
-            "geid": "2",
-            "cursor": "cursor_2",
-            "scope": { "type": "server" },
-            "event_type": "voice.authority.updated",
-            "server_time": 2000,
-            "payload": {
-                "authority": authority_joined,
-                "previous_voice_session_id": null,
-                "reason": "joined"
-            }
-        }
-    }));
+    ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
+        geid: sdk::Geid::new(2),
+        cursor: Some(sdk::Cursor::new("cursor_2").expect("cursor")),
+        scope: sdk::Scope::Server,
+        causation_id: None,
+        ts: 2000,
+        kind: sdk::StateEventKind::VoiceAuthorityUpdated {
+            authority: Some(authority_joined),
+            previous_voice_session_id: None,
+            reason: sdk::VoiceAuthorityReason::Joined,
+        },
+    });
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(ev) = channels.events.recv().await {
@@ -606,35 +609,31 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
 
     // 3. Server kicks local user from the voice channel: clears voice authority & stage while
     // keeping WS control session `Ready` (never transitioning to Revoked/Unauthenticated).
-    ws_handle.send_json(&json!({
-        "type": "state.event",
-        "data": {
-            "geid": "3",
-            "cursor": "cursor_3",
-            "scope": { "type": "channel", "id": "2001" },
-            "event_type": "channel.member.left",
-            "server_time": 2001,
-            "payload": {
-                "user_id": "1001",
-                "channel_id": "2001"
-            }
-        }
-    }));
-    ws_handle.send_json(&json!({
-        "type": "state.event",
-        "data": {
-            "geid": "4",
-            "cursor": "cursor_4",
-            "scope": { "type": "server" },
-            "event_type": "voice.authority.updated",
-            "server_time": 2002,
-            "payload": {
-                "authority": null,
-                "previous_voice_session_id": voice_sid_1.to_hex(),
-                "reason": "kicked"
-            }
-        }
-    }));
+    ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
+        geid: sdk::Geid::new(3),
+        cursor: Some(sdk::Cursor::new("cursor_3").expect("cursor")),
+        scope: sdk::Scope::Channel { id: cid },
+        causation_id: None,
+        ts: 2001,
+        kind: sdk::StateEventKind::ChannelMemberLeft {
+            user_id: uid,
+            channel_id: cid,
+        },
+    });
+    ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
+        geid: sdk::Geid::new(4),
+        cursor: Some(sdk::Cursor::new("cursor_4").expect("cursor")),
+        scope: sdk::Scope::Server,
+        causation_id: None,
+        ts: 2002,
+        kind: sdk::StateEventKind::VoiceAuthorityUpdated {
+            authority: None,
+            previous_voice_session_id: Some(voice_sid_1),
+            reason: sdk::VoiceAuthorityReason::Kicked,
+        },
+    });
 
     tokio::time::timeout(Duration::from_secs(5), async {
         while let Some(ev) = channels.events.recv().await {
@@ -681,7 +680,7 @@ async fn voice_kicked_evicts_voice_and_keeps_connection_ready_and_rejoinable() {
     );
 
     // 4. Immediately rejoin the same voice channel on the existing WS control session.
-    let rejoin_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_2);
+    let rejoin_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid_2, udp_port);
     runtime
         .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
         .await
@@ -816,14 +815,15 @@ async fn recv_presence_set(ws: &mut zephyrvox_testkit::MockWsHandle) -> serde_js
             sdk::transport::realtime::WebSocketMessage::Text(text) => {
                 let frame: serde_json::Value =
                     serde_json::from_str(&text).expect("valid client json frame");
-                if frame["type"] == "presence.set" {
-                    let req_id = frame["request_id"].as_str().expect("request_id").to_owned();
-                    ws.send_json(&json!({
-                        "type": "command.ok",
-                        "request_id": req_id,
-                        "data": { "command_type": "presence.set", "command_id": "1" }
-                    }));
-                    return frame["data"].clone();
+                if frame["op"] == "cmd" && frame["name"] == "presence.set" {
+                    let cmd_id = frame["id"].as_str().expect("id").to_owned();
+                    ws.send_command_ok(
+                        &cmd_id,
+                        "presence.set",
+                        Some(&fixtures::sample_server_id()),
+                        &json!({ "command_id": "1" }),
+                    );
+                    return frame["body"].clone();
                 }
             }
             _ => {}
@@ -855,11 +855,11 @@ async fn multi_server_activity_sync_privacy_invisible_and_sleep_clear() {
     let snapshot = fixtures::sample_snapshot(uid, cid);
 
     // Register and sign into Server A and Server B.
-    let card_a = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("card a");
-    let card_b = ServerCard::parse("zephyrvox://127.0.0.1:8746?v=1").expect("card b");
-    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    let card_a = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("card a");
+    let card_b = ServerCard::parse("zephyrvox://127.0.0.1:8746?v=2").expect("card b");
+    http.enqueue_ok(200, &fixtures::sample_metadata());
     let srv_a = runtime.add_server(card_a).await.expect("add srv a");
-    http.enqueue_ok(200, &fixtures::sample_metadata(9001));
+    http.enqueue_ok(200, &fixtures::sample_metadata());
     let srv_b = runtime.add_server(card_b).await.expect("add srv b");
 
     let ctrl_a =
@@ -1073,16 +1073,16 @@ async fn client_settings_persist_across_runtime_restarts() {
 }
 
 #[tokio::test]
-async fn avatar_upload_caches_and_fetch_avatar_serves_from_disk_cache() {
+async fn avatar_upload_caches_and_fetch_media_serves_from_disk_cache() {
     let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("avatar-flow");
 
-    let mut meta = fixtures::sample_metadata(9010);
-    meta.avatar_base_path = "/api/v1/avatars".to_owned();
+    let mut meta = fixtures::sample_metadata();
+    meta.media_base_url = "/api/v2/media".to_owned();
     http.enqueue_ok(200, &meta);
 
-    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=1").expect("parse card");
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
-    assert_eq!(profile.metadata.avatar_base_path, "/api/v1/avatars");
+    assert_eq!(profile.metadata.media_base_url, "/api/v2/media");
 
     // Login + initial WS sync.
     let uid = sdk::Snowflake::new(100).expect("valid uid");
@@ -1105,9 +1105,19 @@ async fn avatar_upload_caches_and_fetch_avatar_serves_from_disk_cache() {
         .expect("login succeeds");
     let _ws_handle = ws_task.await.expect("ws handshake task");
 
-    // Enqueue avatar upload response and immediate post-upload cache warm GET response.
+    // Enqueue avatar upload response (`UserAccount`) and immediate post-upload cache warm GET response.
     let transcoded_jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
-    http.enqueue_ok(200, &json!({ "avatar": "777.jpg" }));
+    http.enqueue_ok(
+        200,
+        &json!({
+            "id": "100",
+            "auth_source": "local",
+            "username": "alice",
+            "nickname": "Alice",
+            "avatar": "777.jpg",
+            "avatar_hash": null
+        }),
+    );
     http.enqueue(Ok(sdk::transport::http::HttpResponse {
         status: 200,
         headers: vec![("content-type".to_owned(), "image/jpeg".to_owned())],
@@ -1143,9 +1153,9 @@ async fn avatar_upload_caches_and_fetch_avatar_serves_from_disk_cache() {
     }
     assert_eq!(last_progress, Some(None));
 
-    // Subsequent `fetch_avatar` must hit the disk cache without consuming any HTTP response.
+    // Subsequent `fetch_media` must hit the disk cache without consuming any HTTP response.
     let cached = runtime
-        .fetch_avatar(server_id.clone(), "777.jpg".to_owned())
+        .fetch_media(server_id.clone(), "777.jpg".to_owned())
         .await
         .expect("fetch cached avatar");
     let AvatarAsset::File(cached_path) = cached else {
@@ -1450,7 +1460,6 @@ async fn add_and_login_server(
     http: &MockHttpTransport,
     ws: &MockWsConnector,
     card_url: &str,
-    udp_port: u16,
     user_id: u64,
     username: &str,
     channel_id: u64,
@@ -1463,7 +1472,7 @@ async fn add_and_login_server(
     let cid = sdk::Snowflake::new(channel_id).expect("cid");
     let control_id = sdk::ControlConnectionId::parse_hex(control_hex).expect("ctrl id");
 
-    http.enqueue_ok(200, &fixtures::sample_metadata(udp_port));
+    http.enqueue_ok(200, &fixtures::sample_metadata());
     let card = ServerCard::parse(card_url).expect("parse card");
     let profile = runtime.add_server(card).await.expect("add server");
 
@@ -1490,6 +1499,7 @@ fn spawn_voice_join_responder(
     mut ws_handle: zephyrvox_testkit::MockWsHandle,
     channel_id: u64,
     voice_sid: sdk::VoiceSessionId,
+    udp_port: u16,
 ) -> tokio::task::JoinHandle<zephyrvox_testkit::MockWsHandle> {
     let key_b64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     tokio::spawn(async move {
@@ -1499,30 +1509,34 @@ fn spawn_voice_join_responder(
                 .expect("timed out waiting for voice.join")
                 .expect("ws closed before voice.join")
                 .expect("valid json");
-            let req_id = cmd["request_id"].as_str().unwrap_or("1").to_owned();
-            if cmd["type"] == "presence.set" {
-                ws_handle.send_json(&json!({
-                    "type": "command.ok",
-                    "request_id": req_id,
-                    "data": { "command_type": "presence.set", "command_id": "1" }
-                }));
+            let cmd_id = cmd["id"].as_str().unwrap_or("1").to_owned();
+            if cmd["name"] == "presence.set" {
+                ws_handle.send_command_ok(
+                    &cmd_id,
+                    "presence.set",
+                    Some(&fixtures::sample_server_id()),
+                    &json!({ "command_id": "1" }),
+                );
                 continue;
             }
-            assert_eq!(cmd["type"], "voice.join");
-            ws_handle.send_json(&json!({
-                "type": "command.ok",
-                "request_id": req_id,
-                "data": {
-                    "command_type": "voice.join",
+            assert_eq!(cmd["op"], "cmd");
+            assert_eq!(cmd["name"], "voice.join");
+            ws_handle.send_command_ok(
+                &cmd_id,
+                "voice.join",
+                Some(&fixtures::sample_server_id()),
+                &json!({
                     "action": "created",
                     "channel_id": channel_id.to_string(),
                     "voice_session_id": voice_sid.to_hex(),
+                    "endpoint": { "host": "127.0.0.1", "port": udp_port },
                     "encrypted": true,
                     "key": key_b64,
-                    "max_payload": 1158,
-                    "expires_at": 9_999_999
-                }
-            }));
+                    "max_payload": 1138,
+                    "self_muted": false,
+                    "self_deafened": false
+                }),
+            );
             return ws_handle;
         }
     })
@@ -1541,21 +1555,23 @@ async fn expect_voice_leave(
         }
         match tokio::time::timeout(remaining, ws_handle.recv_json()).await {
             Ok(Some(Ok(cmd))) => {
-                let req_id = cmd["request_id"].as_str().unwrap_or("1").to_owned();
-                if cmd["type"] == "voice.leave" {
-                    ws_handle.send_json(&json!({
-                        "type": "command.ok",
-                        "request_id": req_id,
-                        "data": { "command_type": "voice.leave" }
-                    }));
+                let cmd_id = cmd["id"].as_str().unwrap_or("1").to_owned();
+                if cmd["op"] == "cmd" && cmd["name"] == "voice.leave" {
+                    ws_handle.send_command_ok(
+                        &cmd_id,
+                        "voice.leave",
+                        Some(&fixtures::sample_server_id()),
+                        &json!({}),
+                    );
                     return true;
                 }
-                if cmd["type"] == "presence.set" {
-                    ws_handle.send_json(&json!({
-                        "type": "command.ok",
-                        "request_id": req_id,
-                        "data": { "command_type": "presence.set", "command_id": "1" }
-                    }));
+                if cmd["op"] == "cmd" && cmd["name"] == "presence.set" {
+                    ws_handle.send_command_ok(
+                        &cmd_id,
+                        "presence.set",
+                        Some(&fixtures::sample_server_id()),
+                        &json!({ "command_id": "1" }),
+                    );
                 }
             }
             _ => return false,
@@ -1578,8 +1594,7 @@ async fn p0_shutdown_leaves_active_voice_before_closing() {
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        udp_port,
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -1587,7 +1602,7 @@ async fn p0_shutdown_leaves_active_voice_before_closing() {
     )
     .await;
 
-    let ws_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid);
+    let ws_responder = spawn_voice_join_responder(ws_handle, 2001, voice_sid, udp_port);
     let udp_task = tokio::spawn(async move {
         let _ = udp_peer.complete_handshake().await;
         udp_peer
@@ -1663,12 +1678,12 @@ async fn p0_cold_start_clears_orphaned_detached_voice_for_same_device_only() {
     std::fs::write(
         dir1.join("config").join("servers.json"),
         serde_json::to_string_pretty(&json!({
-            "version": 1,
+            "version": 2,
             "device_id": device_id,
             "servers": [{
                 "id": "srv-same-dev",
                 "display_name": "Same Device Guild",
-                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "fingerprint": null, "invite": null },
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "base_path": "", "fingerprint": null, "server_id": null, "invite": null },
                 "activity_privacy": "Public"
             }]
         }))
@@ -1682,7 +1697,7 @@ async fn p0_cold_start_clears_orphaned_detached_voice_for_same_device_only() {
         .unwrap();
     let http1 = Arc::new(MockHttpTransport::new());
     let ws1 = Arc::new(MockWsConnector::new());
-    http1.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    http1.enqueue_ok(200, &fixtures::sample_metadata());
     http1.enqueue_ok(200, &snap_same);
     let mut ws_handle1 = ws1.enqueue_session();
     let ctrl1 =
@@ -1712,12 +1727,12 @@ async fn p0_cold_start_clears_orphaned_detached_voice_for_same_device_only() {
     std::fs::write(
         dir2.join("config").join("servers.json"),
         serde_json::to_string_pretty(&json!({
-            "version": 1,
+            "version": 2,
             "device_id": device_id,
             "servers": [{
                 "id": "srv-other-dev",
                 "display_name": "Other Device Guild",
-                "card": { "tls": false, "host": "127.0.0.1", "port": 8746, "fingerprint": null, "invite": null },
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8746, "base_path": "", "fingerprint": null, "server_id": null, "invite": null },
                 "activity_privacy": "Public"
             }]
         }))
@@ -1731,7 +1746,7 @@ async fn p0_cold_start_clears_orphaned_detached_voice_for_same_device_only() {
         .unwrap();
     let http2 = Arc::new(MockHttpTransport::new());
     let ws2 = Arc::new(MockWsConnector::new());
-    http2.enqueue_ok(200, &fixtures::sample_metadata(9001));
+    http2.enqueue_ok(200, &fixtures::sample_metadata());
     http2.enqueue_ok(200, &snap_other);
     let mut ws_handle2 = ws2.enqueue_session();
     let ctrl2 =
@@ -1764,8 +1779,7 @@ async fn p0_set_active_server_and_add_server_sync_snapshot_and_sync_state() {
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        9000,
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -1776,8 +1790,7 @@ async fn p0_set_active_server_and_add_server_sync_snapshot_and_sync_state() {
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8746?v=1",
-        9001,
+        "zephyrvox://127.0.0.1:8746?v=2",
         1002,
         "bob",
         2002,
@@ -1819,10 +1832,12 @@ async fn p0_set_active_server_and_add_server_sync_snapshot_and_sync_state() {
     );
 
     // Adding a fresh unauthenticated Server C must focus it and emit SnapshotUpdated(None) for C.
-    let mut meta_c = fixtures::sample_metadata(9002);
-    meta_c.server.name = "Guild C".to_owned();
+    let mut meta_c = fixtures::sample_metadata();
+    if let Some(srv) = meta_c.default_server.as_mut() {
+        srv.name = "Guild C".to_owned();
+    }
     http.enqueue_ok(200, &meta_c);
-    let card_c = ServerCard::parse("zephyrvox://127.0.0.1:8747?v=1").expect("card c");
+    let card_c = ServerCard::parse("zephyrvox://127.0.0.1:8747?v=2").expect("card c");
     let srv_c = runtime.add_server(card_c).await.expect("add srv c");
 
     let mut saw_snap_c_none = false;
@@ -1883,8 +1898,7 @@ async fn p0_update_server_card_preserves_slot_on_probe_failure_and_clears_tokens
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        9000,
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -1896,7 +1910,7 @@ async fn p0_update_server_card_preserves_slot_on_probe_failure_and_clears_tokens
 
     // 1. Editing to an unreachable endpoint must FAIL without overwriting the live slot, snapshot, or servers.json.
     http.enqueue(Err(sdk::HttpError::Transport("connection refused".into())));
-    let bad_card = ServerCard::parse("zephyrvox://10.255.255.1:9999?v=1").expect("bad card");
+    let bad_card = ServerCard::parse("zephyrvox://10.255.255.1:9999?v=2").expect("bad card");
     let err = runtime
         .update_server_card(srv.id.clone(), bad_card)
         .await
@@ -1925,10 +1939,12 @@ async fn p0_update_server_card_preserves_slot_on_probe_failure_and_clears_tokens
     );
 
     // 2. Editing to a DIFFERENT reachable host MUST clear stored tokens so old credentials are never sent to the new host.
-    let mut new_host_meta = fixtures::sample_metadata(9010);
-    new_host_meta.server.name = "Different Host Guild".to_owned();
+    let mut new_host_meta = fixtures::sample_metadata();
+    if let Some(srv) = new_host_meta.default_server.as_mut() {
+        srv.name = "Different Host Guild".to_owned();
+    }
     http.enqueue_ok(200, &new_host_meta);
-    let new_card = ServerCard::parse("zephyrvox://127.0.0.1:9998?v=1").expect("new card");
+    let new_card = ServerCard::parse("zephyrvox://127.0.0.1:9998?v=2").expect("new card");
     let updated = runtime
         .update_server_card(srv.id.clone(), new_card)
         .await
@@ -1952,12 +1968,12 @@ async fn p0_cold_start_offline_and_terminal_close_do_not_hang_in_reconnecting() 
     std::fs::write(
         dir.join("config").join("servers.json"),
         serde_json::to_string_pretty(&json!({
-            "version": 1,
+            "version": 2,
             "device_id": "dev-offline-test",
             "servers": [{
                 "id": "srv-offline",
                 "display_name": "Offline Guild",
-                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "fingerprint": null, "invite": null },
+                "card": { "tls": false, "host": "127.0.0.1", "port": 8745, "base_path": "", "fingerprint": null, "server_id": null, "invite": null },
                 "activity_privacy": "Public"
             }]
         }))
@@ -2013,7 +2029,7 @@ async fn p0_cold_start_offline_and_terminal_close_do_not_hang_in_reconnecting() 
     let uid = sdk::Snowflake::new(1001).expect("uid");
     let cid = sdk::Snowflake::new(2001).expect("cid");
     let snap_re = fixtures::sample_snapshot(uid, cid);
-    http.enqueue_ok(200, &fixtures::sample_metadata(9000));
+    http.enqueue_ok(200, &fixtures::sample_metadata());
     http.enqueue_ok(200, &snap_re);
     let mut ws_re = ws.enqueue_session();
     let ctrl_re =
@@ -2052,8 +2068,7 @@ async fn p0_cold_start_offline_and_terminal_close_do_not_hang_in_reconnecting() 
         &rt2,
         &http2,
         &ws2,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        9000,
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -2114,12 +2129,14 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
         .await
         .expect("bind udp b");
 
+    let udp_a_port = udp_a.local_addr().port();
+    let udp_b_port = udp_b.local_addr().port();
+
     let (srv_a, ws_a) = add_and_login_server(
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        udp_a.local_addr().port(),
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -2130,8 +2147,7 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8746?v=1",
-        udp_b.local_addr().port(),
+        "zephyrvox://127.0.0.1:8746?v=2",
         1002,
         "bob",
         2002,
@@ -2142,8 +2158,7 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8747?v=1",
-        9009,
+        "zephyrvox://127.0.0.1:8747?v=2",
         1003,
         "carol",
         2003,
@@ -2152,7 +2167,7 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
     .await;
 
     // 1. Join voice on Server A.
-    let join_a = spawn_voice_join_responder(ws_a, 2001, sid_a);
+    let join_a = spawn_voice_join_responder(ws_a, 2001, sid_a, udp_a_port);
     let udp_a_task = tokio::spawn(async move {
         let _ = udp_a.complete_handshake().await;
         udp_a
@@ -2181,7 +2196,7 @@ async fn p0_multi_server_voice_ownership_isolates_detach_and_leaves_previous_on_
     // 3. Joining voice on Server B MUST leave Server A's voice first and then attach Server B.
     let leave_a =
         tokio::spawn(async move { expect_voice_leave(&mut ws_a, Duration::from_secs(3)).await });
-    let join_b = spawn_voice_join_responder(ws_b, 2002, sid_b);
+    let join_b = spawn_voice_join_responder(ws_b, 2002, sid_b, udp_b_port);
     let udp_b_task = tokio::spawn(async move {
         let _ = udp_b.complete_handshake().await;
         udp_b
@@ -2212,8 +2227,7 @@ async fn p1_realtime_state_events_emit_targeted_admin_cache_invalidations() {
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8745?v=1",
-        9000,
+        "zephyrvox://127.0.0.1:8745?v=2",
         1001,
         "alice",
         2001,
@@ -2224,23 +2238,25 @@ async fn p1_realtime_state_events_emit_targeted_admin_cache_invalidations() {
 
     let cid = sdk::Snowflake::new(2001).expect("cid");
     ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
         geid: sdk::Geid::new(10),
         cursor: None,
         scope: sdk::Scope::Channel { id: cid },
         causation_id: None,
-        server_time: 2_000_000,
-        kind: sdk::StateEventKind::ChannelAccessUpdated {
-            channel_id: cid,
+        ts: 2_000_000,
+        kind: sdk::StateEventKind::AccessUpdated {
+            scope: sdk::Scope::Channel { id: cid },
             version: sdk::EntityVersion::new(2),
         },
     });
     ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
         geid: sdk::Geid::new(11),
         cursor: None,
         scope: sdk::Scope::Server,
         causation_id: None,
-        server_time: 2_000_100,
-        kind: sdk::StateEventKind::ModerationMuteUpdated {
+        ts: 2_000_100,
+        kind: sdk::StateEventKind::ModerationUpdated {
             scope: sdk::Scope::Server,
             moderation_epoch: sdk::ModerationEpoch::new(2),
         },
@@ -2277,14 +2293,13 @@ async fn p1_realtime_state_events_emit_targeted_admin_cache_invalidations() {
 }
 
 #[tokio::test]
-async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() {
-    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("p1-clock-and-logout");
-    let (srv, ws_handle) = add_and_login_server(
+async fn p1_logout_clears_state_resiliently_and_invites_use_relative_duration_ms() {
+    let (dir, runtime, mut channels, http, ws) = spawn_test_runtime("p1-duration-and-logout");
+    let (srv, _ws_handle) = add_and_login_server(
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8746?v=1",
-        9000,
+        "zephyrvox://127.0.0.1:8746?v=2",
         1001,
         "alice",
         2001,
@@ -2293,35 +2308,7 @@ async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() 
     .await;
     while channels.events.try_recv().is_some() {}
 
-    // Inject a state event whose server_time is far ahead of the local wall clock.
-    let skewed_server_time = 9_000_000_000_000_i64;
-    ws_handle.send_state_event(&sdk::StateEvent {
-        geid: sdk::Geid::new(20),
-        cursor: None,
-        scope: sdk::Scope::Server,
-        causation_id: None,
-        server_time: skewed_server_time,
-        kind: sdk::StateEventKind::ModerationMuteUpdated {
-            scope: sdk::Scope::Server,
-            moderation_epoch: sdk::ModerationEpoch::new(3),
-        },
-    });
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            let Some(ev) = channels.events.recv().await else {
-                panic!("event channel closed waiting for state event");
-            };
-            if matches!(ev, RuntimeEvent::AdminCacheInvalidated { .. }) {
-                break;
-            }
-        }
-    })
-    .await
-    .expect("state event processed");
-
-    // Enqueue create_invite response and verify the outgoing request's `expires_at`
-    // is anchored to `skewed_server_time + 1 hour` rather than unsynchronized local time.
-    let expected_exp = skewed_server_time + 3_600_000;
+    // Protocol v2 create_invite sends relative `duration_ms` so clock skew cannot break expiry.
     http.enqueue_ok(
         201,
         &json!({
@@ -2329,9 +2316,10 @@ async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() 
             "invite": {
                 "id": "555",
                 "role_key": "member",
+                "max_uses": 5,
                 "uses_left": 5,
-                "expires_at": expected_exp,
-                "created_at": skewed_server_time
+                "expires_at": 9_003_600_000_i64,
+                "created_at": 9_000_000_000_i64
             }
         }),
     );
@@ -2357,11 +2345,9 @@ async fn p1_logout_clears_state_resiliently_and_server_time_calibrates_expiry() 
     let body_json: serde_json::Value =
         serde_json::from_slice(invite_req.body.as_deref().unwrap_or_default())
             .expect("invite body json");
-    let sent_expires_at = body_json["expires_at"].as_i64().expect("expires_at int");
-    assert!(
-        (sent_expires_at - expected_exp).abs() < 30_000,
-        "expected expires_at near skewed server clock ({expected_exp}), got {sent_expires_at}"
-    );
+    assert_eq!(body_json["duration_ms"], 3_600_000);
+    assert_eq!(body_json["max_uses"], 5);
+    assert!(body_json.get("expires_at").is_none());
 
     // Even when the remote `/auth/logout` HTTP request fails (e.g. server unreachable),
     // `runtime.logout` MUST still complete local cleanup and transition to `Unauthenticated`.
@@ -2405,8 +2391,7 @@ async fn voice_state_syncs_on_join_toggle_and_projects_remote_member_updates() {
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8747?v=1",
-        udp_port,
+        "zephyrvox://127.0.0.1:8747?v=2",
         1001,
         "alice",
         2001,
@@ -2427,24 +2412,26 @@ async fn voice_state_syncs_on_join_toggle_and_projects_remote_member_updates() {
         while let Ok(Some(Ok(frame))) =
             tokio::time::timeout(Duration::from_secs(3), ws_handle.recv_json()).await
         {
-            if frame["type"] == "voice.join" {
-                assert_eq!(frame["data"]["self_muted"], true);
-                assert_eq!(frame["data"]["self_deafened"], false);
+            if frame["op"] == "cmd" && frame["name"] == "voice.join" {
+                assert_eq!(frame["body"]["self_muted"], true);
+                assert_eq!(frame["body"]["self_deafened"], false);
                 saw_join_muted = true;
-                let req_id = frame["request_id"].as_str().expect("req id");
-                ws_handle.send_json(&json!({
-                    "type": "command.ok",
-                    "request_id": req_id,
-                    "data": {
-                        "command_type": "voice.join",
+                let cmd_id = frame["id"].as_str().expect("id");
+                ws_handle.send_command_ok(
+                    cmd_id,
+                    "voice.join",
+                    Some(&fixtures::sample_server_id()),
+                    &json!({
                         "action": "created",
                         "voice_session_id": sid.to_hex(),
                         "channel_id": "2001",
+                        "endpoint": { "host": "127.0.0.1", "port": udp_port },
                         "encrypted": false,
-                        "max_payload": 1158,
-                        "expires_at": 9_999_999_999_i64
-                    }
-                }));
+                        "max_payload": 1154,
+                        "self_muted": true,
+                        "self_deafened": false
+                    }),
+                );
                 break;
             }
         }
@@ -2476,34 +2463,35 @@ async fn voice_state_syncs_on_join_toggle_and_projects_remote_member_updates() {
                 .await
                 .expect("expected WS frame")
                 .expect("valid json frame");
-            if frame["type"] == "voice.state.set" {
+            if frame["op"] == "cmd" && frame["name"] == "voice.state.set" {
                 break frame;
             }
         }
     })
     .await
     .expect("timed out waiting for voice.state.set");
-    assert_eq!(state_req["data"]["self_muted"], true);
-    assert_eq!(state_req["data"]["self_deafened"], true);
-    ws_handle.send_json(&json!({
-        "type": "command.ok",
-        "request_id": state_req["request_id"].as_str().expect("req id"),
-        "data": {
-            "command_type": "voice.state.set",
+    assert_eq!(state_req["body"]["self_muted"], true);
+    assert_eq!(state_req["body"]["self_deafened"], true);
+    ws_handle.send_command_ok(
+        state_req["id"].as_str().expect("id"),
+        "voice.state.set",
+        Some(&fixtures::sample_server_id()),
+        &json!({
             "self_muted": true,
             "self_deafened": true
-        }
-    }));
+        }),
+    );
 
     // Incoming `channel.member.updated` for remote user 1002 updates snapshot's VoiceMembership.
     let cid = sdk::Snowflake::new(2001).expect("cid");
     let bob_id = sdk::Snowflake::new(1002).expect("bob");
     ws_handle.send_state_event(&sdk::StateEvent {
+        server_id: fixtures::sample_server_id(),
         geid: sdk::Geid::new(30),
         cursor: None,
         scope: sdk::Scope::Channel { id: cid },
         causation_id: None,
-        server_time: 3_000_000,
+        ts: 3_000_000,
         kind: sdk::StateEventKind::ChannelMemberUpdated(sdk::VoiceMembership {
             user_id: bob_id,
             channel_id: cid,
@@ -2552,8 +2540,7 @@ async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_
         &runtime,
         &http,
         &ws,
-        "zephyrvox://127.0.0.1:8748?v=1",
-        udp_port,
+        "zephyrvox://127.0.0.1:8748?v=2",
         1001,
         "alice",
         2001,
@@ -2570,27 +2557,29 @@ async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_
                     .await
                     .expect("expected WS frame")
                     .expect("valid json");
-                if msg["type"] == "voice.join" {
+                if msg["op"] == "cmd" && msg["name"] == "voice.join" {
                     break msg;
                 }
             }
         })
         .await
         .expect("timed out waiting for voice.join");
-        let req_id = frame["request_id"].as_str().expect("req id");
-        ws_handle.send_json(&json!({
-            "type": "command.ok",
-            "request_id": req_id,
-            "data": {
-                "command_type": "voice.join",
+        let cmd_id = frame["id"].as_str().expect("id");
+        ws_handle.send_command_ok(
+            cmd_id,
+            "voice.join",
+            Some(&fixtures::sample_server_id()),
+            &json!({
                 "action": "created",
                 "voice_session_id": sid.to_hex(),
                 "channel_id": "2001",
+                "endpoint": { "host": "127.0.0.1", "port": udp_port },
                 "encrypted": false,
-                "max_payload": 1158,
-                "expires_at": 9_999_999_999_i64
-            }
-        }));
+                "max_payload": 1154,
+                "self_muted": false,
+                "self_deafened": false
+            }),
+        );
         ws_handle
     });
 
@@ -2636,7 +2625,7 @@ async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_
                 .await
                 .expect("expected auto voice.leave")
                 .expect("valid json");
-            if msg["type"] == "voice.leave" {
+            if msg["op"] == "cmd" && msg["name"] == "voice.leave" {
                 break msg;
             }
         }
@@ -2644,15 +2633,16 @@ async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_
     .await
     .expect("timed out waiting for automatic voice.leave");
     assert_eq!(
-        leave_frame["data"]["voice_session_id"],
+        leave_frame["body"]["voice_session_id"],
         sid.to_hex(),
         "automatic voice.leave must carry the exact voice_session_id"
     );
-    ws_handle.send_json(&json!({
-        "type": "command.ok",
-        "request_id": leave_frame["request_id"].as_str().expect("req id"),
-        "data": { "command_type": "voice.leave" }
-    }));
+    ws_handle.send_command_ok(
+        leave_frame["id"].as_str().expect("id"),
+        "voice.leave",
+        Some(&fixtures::sample_server_id()),
+        &json!({}),
+    );
 
     // Snapshot must report Disconnected voice stage (never fake Connected).
     let snap = runtime

@@ -4,36 +4,35 @@ document_id: "zephyr-client-overview"
 status: "draft"
 version: "0.1"
 language: "zh-CN"
-last_updated: "2026-12-10"
+last_updated: "2026-12-20"
 ---
 
 # ZephyrVox DesktopNative 概览规范
 
-> 本文定义 ZephyrVox DesktopNative 的产品边界、与 `CommunityServer` 的对接基线、客户端必须遵守的核心行为不变量，以及渐进式演进范围。
+> 本文定义 ZephyrVox DesktopNative 的产品边界、与 `CommunityServer` / `Enterprise` Protocol v2 网关的对接基线、客户端必须遵守的核心行为不变量，以及渐进式演进范围。
 
 ## 1. 定位与服务端对接边界
 
-ZephyrVox DesktopNative 是对接 `ZephyrVox CommunityServer`（控制面 `/api/v0`，统一协议版本 `protocol_version = 1`）的原生桌面客户端。
+ZephyrVox DesktopNative 是对接 ZephyrVox Protocol v2 服务端（控制面 `/api/v2`，统一协议版本 `protocol_version = 2`，UDP 媒体协议 `ZVX2`）的原生桌面客户端。
 
-- **单进程服务端与本地多社区隔离**：每个服务端进程对应一个独立社区。客户端在本地维护多个社区配置条目，彼此隔离连接配置、证书指纹、账号凭证、同步游标与运行状态
+- **多社区/多租户隔离**：客户端在本地维护多个社区配置条目，彼此隔离连接配置、证书指纹、`server_id`、账号凭证、同步游标与运行状态；全局桌面级 ZephyrPass OAuth 2.0 会话按 issuer 隔离并由所有支持通行证的服务器共享签发短期票据
 - **当前服务端已提供能力**：
-  - ServerCard 接入（`zephyrvox://` 明文与 `zephyrvoxs://` TLS SPKI 指纹固定）、元数据发现与初始化状态查询
-  - 首次 Owner 激活、开放/邀请制注册、多设备登录与单次轮换刷新会话、个人资料与头像管理
-  - WebSocket 有序状态同步（全量快照、游标回放、实时事件、在线可见性分片变更）、全局在线状态与活动（Presence）
+  - Protocol v2 ServerCard 接入（`zephyrvox://` 明文、`zephyrvoxs://` 标准 WebPKI HTTPS 或 SPKI 指纹固定，支持可选 `base_path` 与 `server` 租户标识）与统一元数据发现（`GET /api/v2/metadata`）
+  - 三模式认证（`local_only` / `hybrid` / `zephyrpass_only`）：首次 Owner 激活（本地或通行证）、开放/仅限邀请/关闭注册、ZephyrPass OAuth 2.0 + PKCE + Loopback 浏览器登录与跨服务票据交换、多设备登录与单次轮换刷新会话、个人资料/头像管理与通行证资料同步、自定义服务器名称与服务器图标（`server.manage`）
+  - WebSocket 5 键信封有序状态同步（全量快照、游标回放、实时事件、在线可见性分片变更）、全局在线状态与活动（Presence）
   - 分组、永久/临时语音频道与文字/公告频道结构、私密 ACL（含私密父分组联动授权）
-  - HTTP 语音加入/切换/离开、自研 UDP 语音传输与 `mic` / `desktop_audio` 双音频流、`voice.stats` 通话诊断
-  - RBAC 角色/绑定/作用域权限配置（继承与本地快照）与所有权转让、三级作用域禁言、用户与邀请码管理、服务端运行指标
+  - WebSocket RPC 语音加入/切换/离开（动态下发 UDP 端点）、`ZVX2` UDP 语音传输（显式 `codec_id` / `ptime_ms` / `stream_epoch` / `channel_seq`）与 `mic` / `desktop_audio` 双音频流、`voice.stats` 通话诊断
+  - RBAC 角色/绑定/作用域权限配置（继承与本地快照）与所有权转让、三级作用域禁言、频道语音踢出、成员与邀请码管理、服务端运行指标
 - **当前服务端未实现边界（客户端不得虚构对应服务端状态）**：
   - 不存在文字/公告消息收发与历史记录接口
   - 不存在视频或屏幕画面流
-  - 不存在服务端同步的成员本地闭麦/闭耳状态；成员说话指示仅在同语音频道内由入站音频流驱动
-  - 普通用户快照仅包含 `server` 级角色与权限，不包含局部 `group`/`channel` 绑定与本人被禁言状态
+  - 成员说话指示仅在同语音频道内由入站音频流驱动
 
 ## 2. 客户端核心不变量
 
-无论由 Mock 后端还是后续真实后端驱动，客户端可观察行为均须满足以下不变量：
+无论由 Mock 后端还是生产后端驱动，客户端可观察行为均须满足以下不变量：
 
-- **传输安全绝不降级**：`zephyrvoxs://` 必须校验叶子证书 SPKI SHA-256 指纹，TLS 或指纹失败时强阻断连接，禁止回退明文；`zephyrvox://` 必须持续提示明文模式
+- **传输安全绝不降级**：带 `fp` 的 `zephyrvoxs://` 必须校验叶子证书 SPKI SHA-256 指纹，无 `fp` 的 `zephyrvoxs://` 走标准 WebPKI HTTPS 验证，TLS 或指纹失败时强阻断连接，禁止回退明文；`zephyrvox://` 必须持续提示明文模式
 - **在线状态与语音归属分离**：WS 维持服务器在线态，UDP 维持单一语音会话；同一账号允许多个在线设备，但同一时刻至多只有一个设备持有语音归属，其他设备仅展示归属状态并允许显式接管
 - **状态同步单一真相**：所有写操作统一走控制面命令模型（未来对接 HTTP，带幂等键与必要 `If-Match`），客户端状态以快照与有序事件流为准，并在乐观锁冲突、可见性热变更或凭证吊销时正确收敛
 - **高精度标识不失真**：所有服务端 63 位 Snowflake ID 在客户端领域层统一表示为 64 位整数语义类型，跨界面与序列化边界不丢失精度

@@ -7,17 +7,17 @@
 use crate::app::{AccountSettingsTab, ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, hover_button, hover_labeled_button, secondary_tag, setting_dropdown_button,
-    user_avatar,
+    HoverButtonKind, accent_tag, hover_button, hover_labeled_button, secondary_tag,
+    setting_dropdown_button, user_avatar,
 };
 use crate::ui::tokens::{
     SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
     section_heading, setting_item_row, tabular_numerals,
 };
-use client_core::model::ActivityPrivacy;
+use client_core::model::{ActivityPrivacy, AuthSource};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _, Size, WindowExt as _,
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _, WindowExt as _,
     group_box::GroupBoxVariant,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -252,10 +252,177 @@ impl AccountSettingsView {
         });
     }
 
-    // Builds the Profile `SettingPage` (avatar controls and nickname update).
-    fn build_profile_page(&self) -> SettingPage {
+    // Builds the Profile `SettingPage` (ZephyrPass sync card for federated accounts, or local avatar + nickname).
+    fn build_profile_page(&self, is_zephyrpass: bool, zp_issuer: Option<String>) -> SettingPage {
         let store = self.store.clone();
         let nickname_input = self.nickname_input.clone();
+
+        if is_zephyrpass {
+            return SettingPage::new(t!("app.personal_settings.tab_profile").to_string())
+                .icon(IconName::User)
+                .default_open(true)
+                .resettable(false)
+                .group(
+                    SettingGroup::new()
+                        .title(t!("app.account_settings.zephyrpass_profile_group").to_string())
+                        .item(
+                            SettingItem::render({
+                                let store = store.clone();
+                                let issuer = zp_issuer.clone();
+                                move |options, _, cx| {
+                                    let store_ref = store.read(cx);
+                                    let Some(snap) = store_ref.snapshot().cloned() else {
+                                        return div().into_any_element();
+                                    };
+                                    let avatar_image = store_ref
+                                        .avatar_source(snap.self_state.avatar.as_deref());
+                                    let syncing =
+                                        store_ref.is_pending(&PendingOp::SyncSelfProfile);
+                                    let size = options.size();
+
+                                    v_flex()
+                                        .w_full()
+                                        .gap_3()
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_4()
+                                                .child(
+                                                    h_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .items_center()
+                                                        .gap_3()
+                                                        .child(user_avatar(
+                                                            &snap.self_state.nickname,
+                                                            avatar_image,
+                                                            Size::Size(px(44.)),
+                                                            cx,
+                                                        ))
+                                                        .child(
+                                                            v_flex()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .gap_0p5()
+                                                                .child(
+                                                                    h_flex()
+                                                                        .items_center()
+                                                                        .gap_1p5()
+                                                                        .min_w_0()
+                                                                        .child(
+                                                                            div()
+                                                                                .min_w_0()
+                                                                                .truncate()
+                                                                                .text_sm()
+                                                                                .font_semibold()
+                                                                                .child(
+                                                                                    snap.self_state
+                                                                                        .nickname
+                                                                                        .clone(),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            accent_tag(t!(
+                                                                                "app.onboarding.zephyrpass_brand"
+                                                                            ))
+                                                                            .flex_shrink_0(),
+                                                                        ),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .min_w_0()
+                                                                        .truncate()
+                                                                        .text_xs()
+                                                                        .text_color(
+                                                                            cx.theme()
+                                                                                .muted_foreground,
+                                                                        )
+                                                                        .child(format!(
+                                                                            "@{}",
+                                                                            snap.self_state
+                                                                                .username
+                                                                        )),
+                                                                ),
+                                                        ),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .flex_shrink_0()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(hover_labeled_button(
+                                                            "zp-sync-profile",
+                                                            HoverButtonKind::Primary,
+                                                            IconName::RefreshCw,
+                                                            t!("app.account_settings.sync_profile"),
+                                                            size,
+                                                            syncing,
+                                                            {
+                                                                let store = store.clone();
+                                                                move |btn| {
+                                                                    btn.on_click(
+                                                                        move |_, window, cx| {
+                                                                            with_store(
+                                                                                &store,
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.sync_self_profile(
+                                                                                        window, cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        },
+                                                                    )
+                                                                }
+                                                            },
+                                                        ))
+                                                        .when_some(issuer.clone(), |row, url| {
+                                                            let store = store.clone();
+                                                            row.child(hover_labeled_button(
+                                                                "zp-manage-profile",
+                                                                HoverButtonKind::Outline,
+                                                                IconName::Globe,
+                                                                t!(
+                                                                    "app.account_settings.manage_on_zephyrpass"
+                                                                ),
+                                                                size,
+                                                                false,
+                                                                move |btn| {
+                                                                    btn.on_click(
+                                                                        move |_, window, cx| {
+                                                                            let target =
+                                                                                url.clone();
+                                                                            with_store(
+                                                                                &store,
+                                                                                cx,
+                                                                                |s, cx| {
+                                                                                    s.open_external_url(
+                                                                                        &target,
+                                                                                        window,
+                                                                                        cx,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        },
+                                                                    )
+                                                                },
+                                                            ))
+                                                        }),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                }
+                            })
+                            .id("account-zephyrpass-profile")
+                            .keywords([
+                                "ZephyrPass".to_string(),
+                                t!("app.account_settings.sync_profile").to_string(),
+                            ]),
+                        ),
+                );
+        }
 
         SettingPage::new(t!("app.personal_settings.tab_profile").to_string())
             .icon(IconName::User)
@@ -522,18 +689,26 @@ impl AccountSettingsView {
             )
     }
 
-    // Builds the Account Security `SettingPage` (password update and sign out).
-    fn build_security_page(&self) -> SettingPage {
+    // Builds the Account Security `SettingPage` (local password update, ZephyrPass sessions, and sign out).
+    fn build_security_page(
+        &self,
+        is_zephyrpass: bool,
+        zp_issuer: Option<String>,
+        cx: &gpui_kit::App,
+    ) -> SettingPage {
         let store = self.store.clone();
         let old_password_input = self.old_password_input.clone();
         let new_password_input = self.new_password_input.clone();
         let confirm_password_input = self.confirm_password_input.clone();
+        let zp_sessions = store.read(cx).zephyrpass_sessions().to_vec();
 
-        SettingPage::new(t!("app.personal_settings.tab_security").to_string())
+        let mut page = SettingPage::new(t!("app.personal_settings.tab_security").to_string())
             .icon(IconName::Shield)
             .default_open(true)
-            .resettable(false)
-            .group(
+            .resettable(false);
+
+        if !is_zephyrpass {
+            page = page.group(
                 SettingGroup::new()
                     .title(t!("app.personal_settings.group_password").to_string())
                     .item(
@@ -663,45 +838,121 @@ impl AccountSettingsView {
                             "password".to_string(),
                         ])
                     }),
-            )
-            .group(
+            );
+        } else if let Some(issuer_url) = zp_issuer.clone() {
+            let store_open = store.clone();
+            page = page.group(
                 SettingGroup::new()
-                    .title(t!("app.personal_settings.group_session").to_string())
+                    .title(t!("app.onboarding.zephyrpass_brand").to_string())
                     .item(
                         SettingItem::new(
-                            t!("app.server_menu.logout").to_string(),
-                            SettingField::render(move |options, _, cx| {
-                                let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
-                                let changing =
-                                    store.read(cx).is_pending(&PendingOp::ChangeSelfPassword);
+                            t!("app.account_settings.manage_on_zephyrpass").to_string(),
+                            SettingField::render(move |options, _, _| {
+                                let url = issuer_url.clone();
+                                let store = store_open.clone();
                                 hover_labeled_button(
-                                    "sec-sign-out",
-                                    HoverButtonKind::DangerOutline,
-                                    IconName::LogOut,
-                                    t!("app.server_menu.logout"),
+                                    "sec-open-zephyrpass",
+                                    HoverButtonKind::Outline,
+                                    IconName::Globe,
+                                    t!("app.account_settings.manage_on_zephyrpass"),
                                     options.size(),
-                                    logging_out,
-                                    {
-                                        let store = store.clone();
-                                        move |btn| {
-                                            btn.on_click(move |_, window, cx| {
-                                                with_store(&store, cx, |s, cx| {
-                                                    s.logout(window, cx)
-                                                });
-                                            })
-                                        }
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            let target = url.clone();
+                                            with_store(&store, cx, |s, cx| {
+                                                s.open_external_url(&target, window, cx);
+                                            });
+                                        })
                                     },
                                 )
-                                .disabled(changing)
                             }),
                         )
-                        .id("account-sign-out")
-                        .keywords([
-                            t!("app.server_menu.logout").to_string(),
-                            "logout".to_string(),
-                        ]),
+                        .id("account-sec-zephyrpass-manage"),
                     ),
-            )
+            );
+        }
+
+        if !zp_sessions.is_empty() {
+            let mut zp_group = SettingGroup::new()
+                .title(t!("app.account_settings.zephyrpass_sessions_group").to_string());
+            for (idx, sess) in zp_sessions.into_iter().enumerate() {
+                let store_zp = store.clone();
+                let issuer_key = sess.issuer.clone();
+                let label = format!("{} (@{})", sess.profile.nickname, sess.profile.username);
+                let issuer_desc = sess.issuer.clone();
+                zp_group = zp_group.item(
+                    SettingItem::render(move |options, _, cx| {
+                        let signing_out = store_zp
+                            .read(cx)
+                            .is_pending(&PendingOp::ZephyrPassLogout(issuer_key.clone()));
+                        let iss = issuer_key.clone();
+                        let store_btn = store_zp.clone();
+                        setting_item_row(
+                            label.clone(),
+                            Some(issuer_desc.clone().into()),
+                            false,
+                            hover_labeled_button(
+                                ("sec-zp-signout", idx),
+                                HoverButtonKind::DangerOutline,
+                                IconName::LogOut,
+                                t!("app.account_settings.sign_out_zephyrpass"),
+                                options.size(),
+                                signing_out,
+                                move |btn| {
+                                    btn.on_click(move |_, window, cx| {
+                                        let iss = iss.clone();
+                                        with_store(&store_btn, cx, |s, cx| {
+                                            s.logout_zephyrpass(iss, window, cx);
+                                        });
+                                    })
+                                },
+                            ),
+                            cx,
+                        )
+                    })
+                    .id(format!("account-zp-session-{idx}")),
+                );
+            }
+            page = page.group(zp_group);
+        }
+
+        page.group(
+            SettingGroup::new()
+                .title(t!("app.personal_settings.group_session").to_string())
+                .item(
+                    SettingItem::new(
+                        t!("app.server_menu.logout").to_string(),
+                        SettingField::render(move |options, _, cx| {
+                            let logging_out = store.read(cx).is_pending(&PendingOp::Logout);
+                            let changing =
+                                store.read(cx).is_pending(&PendingOp::ChangeSelfPassword);
+                            hover_labeled_button(
+                                "sec-sign-out",
+                                HoverButtonKind::DangerOutline,
+                                IconName::LogOut,
+                                t!("app.server_menu.logout"),
+                                options.size(),
+                                logging_out,
+                                {
+                                    let store = store.clone();
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store, cx, |s, cx| s.logout(window, cx));
+                                        })
+                                    }
+                                },
+                            )
+                            .disabled(changing)
+                        }),
+                    )
+                    .id("account-sign-out")
+                    .keywords([
+                        t!("app.server_menu.logout").to_string(),
+                        "logout".to_string(),
+                    ]),
+                ),
+        )
     }
 }
 
@@ -713,11 +964,18 @@ impl Render for AccountSettingsView {
             ActiveOverlay::AccountSettings(tab) => tab,
             _ => AccountSettingsTab::Profile,
         };
-        let server_name = self
-            .store
-            .read(cx)
-            .active_server()
-            .map(|srv| srv.display_name.clone());
+        let (server_name, is_zephyrpass, zp_issuer) = {
+            let store_ref = self.store.read(cx);
+            let srv = store_ref.active_server();
+            let name = srv.map(|s| s.display_name.clone());
+            let issuer = srv
+                .and_then(|s| s.auth_status.zephyrpass.as_ref())
+                .map(|z| z.issuer.clone());
+            let is_zp = store_ref
+                .snapshot()
+                .is_some_and(|snap| snap.self_state.auth_source == AuthSource::ZephyrPass);
+            (name, is_zp, issuer)
+        };
         self.sync_selected_page(requested_tab, cx);
 
         let settings = Settings::new("server-account-settings")
@@ -727,9 +985,9 @@ impl Render for AccountSettingsView {
             .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_account").to_string())
-                    .page(self.build_profile_page())
+                    .page(self.build_profile_page(is_zephyrpass, zp_issuer.clone()))
                     .page(self.build_privacy_page())
-                    .page(self.build_security_page()),
+                    .page(self.build_security_page(is_zephyrpass, zp_issuer, cx)),
             );
 
         v_flex()

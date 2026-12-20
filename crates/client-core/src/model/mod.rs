@@ -11,11 +11,14 @@ pub mod state;
 pub mod types;
 
 pub use avatar::{
-    AvatarAsset, AvatarImageFormat, AvatarUploadInput, DEFAULT_AVATAR_BASE_PATH,
-    MAX_AVATAR_UPLOAD_BYTES, is_valid_avatar_filename,
+    AvatarAsset, AvatarImageFormat, AvatarUploadInput, DEFAULT_MEDIA_BASE_URL,
+    MAX_AVATAR_UPLOAD_BYTES, is_valid_media_ref,
 };
 pub use id::SnowflakeId;
-pub use server_card::{SCHEME_PLAIN, SCHEME_TLS, SERVER_CARD_VERSION, ServerCard, ServerCardError};
+pub use server_card::{
+    DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, SCHEME_PLAIN, SCHEME_TLS, SERVER_CARD_VERSION,
+    ServerCard, ServerCardError, is_valid_server_id, normalize_base_path, normalize_fingerprint,
+};
 pub use settings::{
     ClientSettings, DEFAULT_HIDE_STARTUP_CONSOLE, LogLevelPreference, ThemePreference,
     UpdateSourcePreference,
@@ -57,10 +60,26 @@ pub trait ClientBackend: Send {
         nickname: Option<&str>,
     ) -> Result<(), AppError>;
 
-    /// Authenticates an existing account on `server_id`.
+    /// Completes first-owner activation using a federated ZephyrPass session.
+    fn activate_owner_with_zephyrpass(
+        &mut self,
+        server_id: &str,
+        code: &str,
+        profile: &ZephyrPassProfile,
+    ) -> Result<(), AppError>;
+
+    /// Authenticates an existing local account on `server_id`.
     fn login(&mut self, server_id: &str, username: &str, password: &str) -> Result<(), AppError>;
 
-    /// Registers a new account and signs it in on `server_id`.
+    /// Authenticates or provisions a ZephyrPass user on `server_id`.
+    fn login_with_zephyrpass(
+        &mut self,
+        server_id: &str,
+        profile: &ZephyrPassProfile,
+        invite: Option<&str>,
+    ) -> Result<(), AppError>;
+
+    /// Registers a new local account and signs it in on `server_id`.
     fn register(
         &mut self,
         server_id: &str,
@@ -72,6 +91,24 @@ pub trait ClientBackend: Send {
 
     /// Signs out of the current session on `server_id`.
     fn logout(&mut self, server_id: &str) -> Result<(), AppError>;
+
+    /// Refreshes a ZephyrPass-backed user's cached profile on `server_id`.
+    fn sync_self_profile(
+        &mut self,
+        server_id: &str,
+        profile: &ZephyrPassProfile,
+    ) -> Result<(), AppError>;
+
+    /// Updates a server's display name (`If-Match` protected, requires `server.manage`).
+    fn update_server_profile(
+        &mut self,
+        server_id: &str,
+        if_match: &str,
+        name: &str,
+    ) -> Result<(), AppError>;
+
+    /// Sets or clears a server's custom icon media reference (requires `server.manage`).
+    fn set_server_icon(&mut self, server_id: &str, icon: Option<String>) -> Result<(), AppError>;
 
     /// Returns the latest synchronized state snapshot for `server_id` when authenticated.
     fn snapshot(&self, server_id: &str) -> Option<ServerSnapshot>;

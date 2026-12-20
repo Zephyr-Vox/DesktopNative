@@ -16,8 +16,9 @@ use crate::ui::tokens::{
     DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, secondary_surface_hover,
 };
 use client_core::model::{
-    CloseWindowAction, CreateMuteInput, Mute, MuteKind, ScopeRef, ServerCard, ServerProfile,
-    SnowflakeId, server_card::normalize_fingerprint,
+    CloseWindowAction, CreateMuteInput, DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, Mute, MuteKind,
+    ScopeRef, ServerCard, ServerProfile, SnowflakeId,
+    server_card::{is_valid_server_id, normalize_fingerprint},
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -209,12 +210,14 @@ pub fn open_confirm_dialog(
 struct EditServerDialogBody {
     store: Entity<AppStore>,
     server_id: String,
+    base_path: String,
     manual_mode: bool,
     manual_tls: bool,
     card_url_input: Entity<InputState>,
     host_input: Entity<InputState>,
     port_input: Entity<InputState>,
     fp_input: Entity<InputState>,
+    target_server_id_input: Entity<InputState>,
     invite_input: Entity<InputState>,
 }
 
@@ -226,33 +229,62 @@ impl EditServerDialogBody {
             return ServerCard::parse(&raw).ok();
         }
         let host = self.host_input.read(cx).value().trim().to_string();
-        let port = self.port_input.read(cx).value().trim().parse::<u16>().ok();
+        if host.is_empty() {
+            return None;
+        }
+        let port_raw = self.port_input.read(cx).value();
+        let port_trimmed = port_raw.trim();
+        let port = if port_trimmed.is_empty() {
+            if self.manual_tls {
+                DEFAULT_TLS_PORT
+            } else {
+                DEFAULT_PLAIN_PORT
+            }
+        } else {
+            let parsed = port_trimmed.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            parsed
+        };
         let invite = {
             let v = self.invite_input.read(cx).value().trim().to_string();
             (!v.is_empty()).then_some(v)
         };
-        let fp = if self.manual_tls {
-            normalize_fingerprint(&self.fp_input.read(cx).value()).ok()
+        let target_server_id = {
+            let v = self
+                .target_server_id_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            if v.is_empty() {
+                None
+            } else if is_valid_server_id(&v) {
+                Some(v)
+            } else {
+                return None;
+            }
+        };
+        let fingerprint = if self.manual_tls {
+            let fp_raw = self.fp_input.read(cx).value();
+            if fp_raw.trim().is_empty() {
+                None
+            } else {
+                Some(normalize_fingerprint(&fp_raw).ok()?)
+            }
         } else {
             None
         };
-        match (host.is_empty(), port, self.manual_tls, fp) {
-            (false, Some(p), true, Some(fingerprint)) if p > 0 => Some(ServerCard {
-                tls: true,
-                host,
-                port: p,
-                fingerprint: Some(fingerprint),
-                invite,
-            }),
-            (false, Some(p), false, None) if p > 0 => Some(ServerCard {
-                tls: false,
-                host,
-                port: p,
-                fingerprint: None,
-                invite,
-            }),
-            _ => None,
-        }
+        Some(ServerCard {
+            tls: self.manual_tls,
+            host,
+            port,
+            base_path: self.base_path.clone(),
+            fingerprint,
+            server_id: target_server_id,
+            invite,
+        })
     }
 }
 
@@ -335,7 +367,7 @@ impl Render for EditServerDialogBody {
                 )
                 .when(self.manual_tls, |box_el| {
                     box_el.child(dialog_field(
-                        t!("app.onboarding.fingerprint_label"),
+                        t!("app.onboarding.fingerprint_optional_label"),
                         Input::new(&self.fp_input).disabled(busy),
                     ))
                 })
@@ -346,6 +378,10 @@ impl Render for EditServerDialogBody {
                         t!("app.onboarding.plaintext_warning"),
                     ))
                 })
+                .child(dialog_field(
+                    t!("app.onboarding.server_id_optional_label"),
+                    Input::new(&self.target_server_id_input).disabled(busy),
+                ))
                 .child(dialog_field(
                     t!("app.onboarding.invite_optional_label"),
                     Input::new(&self.invite_input).disabled(busy),
@@ -362,10 +398,12 @@ pub fn open_edit_server_dialog(
     cx: &mut App,
 ) {
     let server_id = profile.id.clone();
+    let base_path = profile.card.base_path.clone();
     let canonical_url = profile.card.to_canonical_url();
     let host = profile.card.host.clone();
     let port = profile.card.port.to_string();
     let fp = profile.card.fingerprint.clone().unwrap_or_default();
+    let target_server_id = profile.card.server_id.clone().unwrap_or_default();
     let invite = profile.card.invite.clone().unwrap_or_default();
 
     let card_url_input = cx.new(|cx| {
@@ -388,6 +426,11 @@ pub fn open_edit_server_dialog(
             .placeholder(t!("app.onboarding.fingerprint_placeholder").to_string())
             .default_value(fp)
     });
+    let target_server_id_input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(t!("app.onboarding.server_id_placeholder").to_string())
+            .default_value(target_server_id)
+    });
     let invite_input = cx.new(|cx| {
         InputState::new(window, cx)
             .placeholder(t!("app.onboarding.invite_placeholder").to_string())
@@ -397,12 +440,14 @@ pub fn open_edit_server_dialog(
     let body = cx.new(|_| EditServerDialogBody {
         store: store.clone(),
         server_id: server_id.clone(),
+        base_path,
         manual_mode: true,
         manual_tls: profile.card.tls,
         card_url_input,
         host_input,
         port_input,
         fp_input,
+        target_server_id_input,
         invite_input,
     });
 

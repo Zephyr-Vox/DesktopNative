@@ -103,6 +103,7 @@ impl ServerSnapshot {
     pub fn has_any_management_permission(&self) -> bool {
         self.is_owner()
             || [
+                Permission::ServerManage,
                 Permission::GroupCreate,
                 Permission::GroupManage,
                 Permission::ChannelCreate,
@@ -371,7 +372,12 @@ mod tests {
         let u2 = SnowflakeId::new(2);
 
         ServerSnapshot {
+            server_id: "default".into(),
             server_name: "Test".into(),
+            server_icon: None,
+            server_icon_hash: None,
+            server_entity_version: 1,
+            server_etag: "\"server:default:1\"".into(),
             server_version: "0.1.0".into(),
             local_control_connection_id: "ws-1".into(),
             local_device_id: "dev-local".into(),
@@ -380,6 +386,8 @@ mod tests {
                 username: "alice".into(),
                 nickname: "Alice".into(),
                 avatar: None,
+                avatar_hash: None,
+                auth_source: crate::model::AuthSource::Local,
                 server_role_keys: vec!["owner".into()],
                 server_permissions: BTreeSet::new(),
                 scoped_permissions: BTreeMap::new(),
@@ -393,8 +401,10 @@ mod tests {
             users: vec![
                 UserSummary {
                     id: u1,
+                    username: "alice".into(),
                     nickname: "Alice".into(),
                     avatar: None,
+                    avatar_hash: None,
                     presence: UserPresence {
                         status: PresenceStatus::Online,
                         activity: None,
@@ -402,8 +412,10 @@ mod tests {
                 },
                 UserSummary {
                     id: u2,
+                    username: "bob".into(),
                     nickname: "Bob".into(),
                     avatar: None,
+                    avatar_hash: None,
                     presence: UserPresence {
                         status: PresenceStatus::Online,
                         activity: None,

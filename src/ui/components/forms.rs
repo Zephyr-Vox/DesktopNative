@@ -1,7 +1,8 @@
 //! Reusable form rows, searchable selects, segmented visibility pickers, ServerCard previews,
 //! and popover volume slider headers shared across settings overlays, dialogs, and onboarding.
 
-use crate::ui::components::badges::{success_tag, warning_tag};
+use crate::ui::components::badges::server_transport_badge;
+use crate::ui::components::labels::localized_server_card_error;
 use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
 use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::assets::IconName;
@@ -200,18 +201,24 @@ pub fn render_server_card_preview(
                                     .text_color(cx.theme().success)
                                     .child(t!("app.onboarding.card_preview_valid")),
                             )
-                            .child(if parsed.tls {
-                                success_tag(t!("app.server_menu.tls_pinned"))
-                            } else {
-                                warning_tag(t!("app.server_menu.plaintext_badge"))
-                            }),
+                            .child(server_transport_badge(&parsed)),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .line_height(px(16.))
-                            .child(format!("{}:{}", parsed.host, parsed.port)),
-                    )
+                    .child(div().text_xs().line_height(px(16.)).child(format!(
+                        "{}:{}{}",
+                        parsed.host, parsed.port, parsed.base_path
+                    )))
+                    .when_some(parsed.server_id.clone(), |box_el, sid| {
+                        box_el.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{}: {sid}", t!("app.onboarding.server_id_label"))),
+                        )
+                    })
                     .when_some(parsed.short_fingerprint(), |box_el, fp| {
                         box_el.child(
                             div()
@@ -234,9 +241,12 @@ pub fn render_server_card_preview(
                 ))
             })
             .into_any_element(),
-        Err(err) => {
-            inline_notice(IconName::CircleX, cx.theme().danger, err.to_string()).into_any_element()
-        }
+        Err(err) => inline_notice(
+            IconName::CircleX,
+            cx.theme().danger,
+            localized_server_card_error(&err),
+        )
+        .into_any_element(),
     }
 }
 

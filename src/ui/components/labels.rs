@@ -3,8 +3,9 @@
 
 use crate::platform::TraySupport;
 use client_core::model::{
-    AudioDeviceEntry, AudioDeviceKind, DesktopAudioSourceEntry, DesktopAudioSourceKind,
+    AudioDeviceEntry, AudioDeviceKind, AuthMode, DesktopAudioSourceEntry, DesktopAudioSourceKind,
     DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalNoiseSuppressionLevel, Permission,
+    ServerCardError,
 };
 use gpui_kit::SharedString;
 use gpui_kit::assets::IconName;
@@ -196,14 +197,40 @@ pub fn format_activity_text(activity_type: &str, name: &str, separator: &str) ->
     format_activity_text_for_locale(activity_type, name, separator, &locale)
 }
 
-/// Localizes known server capability tokens advertised by `GET /api/v0/metadata`.
+/// Localizes known server capability tokens advertised by `GET /api/v2/metadata`.
 pub fn localized_feature_name(raw: &str) -> SharedString {
     match raw {
         "voice" => t!("app.server_settings.overview.feature_voice").into(),
         "temporary_channels" => {
             t!("app.server_settings.overview.feature_temporary_channels").into()
         }
+        "zephyrpass" => t!("app.server_settings.overview.feature_zephyrpass").into(),
         _ => raw.to_string().into(),
+    }
+}
+
+/// Localizes a server's [`AuthMode`] policy for display in Server Overview.
+pub fn localized_auth_mode(mode: AuthMode) -> SharedString {
+    match mode {
+        AuthMode::LocalOnly => t!("app.server_settings.overview.auth_mode_local_only").into(),
+        AuthMode::Hybrid => t!("app.server_settings.overview.auth_mode_hybrid").into(),
+        AuthMode::ZephyrPassOnly => {
+            t!("app.server_settings.overview.auth_mode_zephyrpass_only").into()
+        }
+    }
+}
+
+/// Localizes [`ServerCardError`] validation failures for Add/Edit Server previews.
+pub fn localized_server_card_error(err: &ServerCardError) -> SharedString {
+    match err {
+        ServerCardError::InvalidScheme => t!("app.onboarding.card_err_scheme").into(),
+        ServerCardError::InvalidAuthority => t!("app.onboarding.card_err_authority").into(),
+        ServerCardError::InvalidBasePath => t!("app.onboarding.card_err_base_path").into(),
+        ServerCardError::UnsupportedVersion => t!("app.onboarding.card_err_version").into(),
+        ServerCardError::InvalidFingerprint => t!("app.onboarding.card_err_fingerprint").into(),
+        ServerCardError::UnexpectedFingerprint => t!("app.onboarding.card_err_fp_plaintext").into(),
+        ServerCardError::InvalidServerId => t!("app.onboarding.card_err_server_id").into(),
+        ServerCardError::MalformedQuery => t!("app.onboarding.card_err_query").into(),
     }
 }
 

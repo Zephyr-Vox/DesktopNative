@@ -4,7 +4,7 @@ document_id: "zephyr-client-arch-runtime-and-audio-pipeline"
 status: "active"
 version: "0.1"
 language: "en"
-last_updated: "2026-12-19"
+last_updated: "2026-12-20"
 ---
 
 # Runtime and Audio Pipeline Architecture
@@ -38,8 +38,8 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 
 ### 2.2 Duplex UDP Media Bridge and Dynamic Frame-Duration Switching
 
-- **Uplink (`AudioKit` → `zephyrvox-sdk::VoiceSession`)**: `EngineEventSink::on_outbound_packet` pushes `OutboundMedia` directly from the audio worker thread to `VoiceSession::try_send_media` with zero polling (`StreamKind::Voice -> StreamTypeId::MIC(1)`, `StreamKind::Desktop -> StreamTypeId::DESKTOP_AUDIO(2)`), and propagates `VoiceSession::max_payload()` into `EngineAudioSettings::max_payload_bytes`.
-- **Downlink (`VoiceSession::subscribe_media()` → `AudioKit`)**: A background Tokio task constructs `SourceKey` from `(SourceId = speaker_id, StreamId = stream_type)` so that a member's voice stream and desktop audio stream maintain independent decoders, jitter buffers, and per-user mixing parameters. Parsing the RFC 6716 Opus TOC byte detects the actual packet duration (`10 / 20 / 40 / 60 ms`); whenever a session switches or a remote peer dynamically changes frame duration, incrementing `StreamEpoch` prompts `AudioKit` to rebuild the decoder seamlessly.
+- **Uplink (`AudioKit` → `zephyrvox-sdk::VoiceSession`)**: `EngineEventSink::on_outbound_packet` pushes Protocol v2 `OutboundMedia` (`CodecId::OPUS`, explicit `ptime_ms`, per-stream `stream_epoch`, `channel_seq`) directly from the audio worker thread to `VoiceSession::try_send_media` with zero polling (`StreamKind::Voice -> StreamTypeId::MIC(1)`, `StreamKind::Desktop -> StreamTypeId::DESKTOP_AUDIO(2)`), and propagates `VoiceSession::max_payload()` into `EngineAudioSettings::max_payload_bytes`.
+- **Downlink (`VoiceSession::subscribe_media()` → `AudioKit`)**: A background Tokio task constructs `SourceKey` from `(SourceId = speaker_id, StreamId = stream_type)` so that a member's voice stream and desktop audio stream maintain independent decoders, jitter buffers, and per-user mixing parameters. Inbound ZVX2 frames carry explicit `codec_id`, `ptime_ms` (`10 / 20 / 40 / 60 ms`), `stream_epoch`, and `channel_seq` directly in the wire header (eliminating Opus TOC sniffing); whenever a session switches or a remote peer bumps `stream_epoch` / changes `ptime_ms`, incrementing `StreamEpoch` prompts `AudioKit` to rebuild the decoder seamlessly.
 - **Automatic Overload Downgrade**: Subscribes to `CongestionLevel::Overloaded` in server `voice.stats`. When `auto_overload_downgrade` is enabled, the outbound frame duration steps up one tier (`10 → 20 → 40 → 60 ms`) to lower packet rate (PPS), and reverts automatically once congestion returns to `Normal`.
 
 ### 2.3 Settings Mapping, Multi-Server Isolation, and Event Loop Closure
@@ -51,6 +51,6 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 
 ## 3. Automated Testing Layers
 
-- **Pure Logic Unit Tests** (`client-runtime::audio_engine::{cues, mapping}`): Verify decoding of all bundled cue WAVs, settings and sensitivity mappings, desktop source parsing, and RFC 6716 TOC frame-duration detection using real 10/20/40/60 ms mono/stereo packets produced by `OpusEncoder`.
-- **Hardware-Free Control Plane Integration Tests** (`crates/client-runtime/tests/sdk_runtime_integration.rs`): Inject `StubAudioEngine` and `zephyrvox-testkit` to rapidly verify login, state sync, permissions, voice ownership isolation, device hotplug, and persistence.
-- **Virtual-Hardware End-to-End Audio Integration Tests** (`crates/client-runtime/tests/audiokit_runtime_integration.rs`): Combine the real `SdkRuntime`, `AudioKitEngine` (`VirtualAudioHost`), and encrypted loopback ZVX1 UDP (`MockUdpVoicePeer`) to validate lazy Standby cue playback, full-duplex Opus transport, local speaking telemetry, dynamic remote 20 ms → 40 ms frame-duration switching, per-user muting, and desktop audio capture and abnormal-termination feedback end to end.
+- **Pure Logic Unit Tests** (`client-runtime::audio_engine::{cues, mapping}`): Verify decoding of all bundled cue WAVs, settings and sensitivity mappings, desktop source parsing, and ZVX2 `PacketDuration` ↔ `ptime_ms` mapping.
+- **Hardware-Free Control Plane Integration Tests** (`crates/client-runtime/tests/sdk_runtime_integration.rs`): Inject `StubAudioEngine` and `zephyrvox-testkit` to rapidly verify Protocol v2 login, state sync, keyset pagination, permissions, voice ownership isolation, device hotplug, media caching, and persistence.
+- **Virtual-Hardware End-to-End Audio Integration Tests** (`crates/client-runtime/tests/audiokit_runtime_integration.rs`): Combine the real `SdkRuntime`, `AudioKitEngine` (`VirtualAudioHost`), and encrypted loopback ZVX2 UDP (`MockUdpVoicePeer`) to validate lazy Standby cue playback, full-duplex Opus transport, local speaking telemetry, dynamic remote 20 ms → 40 ms frame-duration switching via wire `ptime_ms`/`stream_epoch`, per-user muting, and desktop audio capture and abnormal-termination feedback end to end.

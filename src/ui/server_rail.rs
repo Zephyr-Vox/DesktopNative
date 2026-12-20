@@ -5,7 +5,7 @@ use crate::app::{
 };
 use crate::ui::components::{
     HoverButtonKind, hover_button, hover_context_menu_button, hover_surface, lerp_oklab,
-    server_monogram, success_tag, warning_tag,
+    server_icon_view, server_transport_badge,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover};
@@ -79,6 +79,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                     let srv_id = srv.id.clone();
                     let srv_id_right = srv.id.clone();
                     let tooltip_name = srv.display_name.clone();
+                    let icon_image = state.media_source(&srv.id, srv.icon.as_deref());
+                    let display_name_tile = srv.display_name.clone();
 
                     div()
                         .id(("server-rail-item", idx))
@@ -126,37 +128,33 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             )
                         })
                         .child({
-                            let monogram = server_monogram(&srv.display_name);
                             hover_surface(("server-rail-tile", idx), move |t, cx| {
+                                let bg = if is_active {
+                                    cx.theme().primary
+                                } else {
+                                    lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t)
+                                };
+                                let fg = if is_active {
+                                    cx.theme().primary_foreground
+                                } else {
+                                    lerp_oklab(
+                                        cx.theme().secondary_foreground,
+                                        cx.theme().foreground,
+                                        t,
+                                    )
+                                };
                                 div()
                                     .id(("server-rail-tile", idx))
                                     .relative()
                                     .size(RAIL_TILE_SIZE)
                                     .rounded_lg()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .bg(if is_active {
-                                        cx.theme().primary
-                                    } else {
-                                        lerp_oklab(
-                                            cx.theme().secondary,
-                                            secondary_surface_hover(cx),
-                                            t,
-                                        )
-                                    })
-                                    .text_color(if is_active {
-                                        cx.theme().primary_foreground
-                                    } else {
-                                        lerp_oklab(
-                                            cx.theme().secondary_foreground,
-                                            cx.theme().foreground,
-                                            t,
-                                        )
-                                    })
-                                    .child(monogram)
+                                    .child(server_icon_view(
+                                        &display_name_tile,
+                                        icon_image.clone(),
+                                        RAIL_TILE_SIZE,
+                                        bg,
+                                        fg,
+                                    ))
                                     .when_some(badge_color, |this, color| {
                                         this.child(
                                             div()
@@ -306,7 +304,13 @@ pub fn render_server_context_menu(
 
     let server_id = profile.id.clone();
     let display_name = profile.display_name.clone();
-    let endpoint = format!("{}:{}", profile.card.host, profile.card.port);
+    let menu_icon_image = store
+        .read(cx)
+        .media_source(&profile.id, profile.icon.as_deref());
+    let endpoint = format!(
+        "{}:{}{}",
+        profile.card.host, profile.card.port, profile.card.base_path
+    );
     let card_url = profile.card.without_invite().to_canonical_url();
     let is_authenticated = matches!(
         profile.connection,
@@ -364,20 +368,13 @@ pub fn render_server_context_menu(
                         h_flex()
                             .items_center()
                             .gap_2p5()
-                            .child(
-                                div()
-                                    .size(px(32.))
-                                    .flex_shrink_0()
-                                    .rounded_lg()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .bg(cx.theme().secondary)
-                                    .text_color(cx.theme().secondary_foreground)
-                                    .child(server_monogram(&display_name)),
-                            )
+                            .child(server_icon_view(
+                                &display_name,
+                                menu_icon_image,
+                                px(32.),
+                                cx.theme().secondary,
+                                cx.theme().secondary_foreground,
+                            ))
                             .child(
                                 v_flex()
                                     .flex_1()
@@ -396,15 +393,11 @@ pub fn render_server_context_menu(
                                                     .font_semibold()
                                                     .child(display_name),
                                             )
-                                            .child(div().flex_shrink_0().child(
-                                                if profile.card.tls {
-                                                    success_tag(t!("app.server_menu.tls_pinned"))
-                                                } else {
-                                                    warning_tag(t!(
-                                                        "app.server_menu.plaintext_badge"
-                                                    ))
-                                                },
-                                            )),
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .child(server_transport_badge(&profile.card)),
+                                            ),
                                     )
                                     .child(
                                         div()

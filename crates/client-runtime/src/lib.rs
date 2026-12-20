@@ -14,16 +14,18 @@ pub mod presence_sync;
 mod rpc;
 mod server_actor;
 pub mod updater;
+mod zephyrpass;
 
 pub use audio_engine::{AudioEngine, AudioKitEngine, AudioRuntimeCallback, StubAudioEngine};
 
 use crate::avatar_cache::AvatarCache;
-use crate::persistence::{SettingsStore, load_registry};
+use crate::persistence::{REGISTRY_VERSION, SettingsStore, load_registry};
 use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
 };
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
 use crate::updater::UpdaterController;
+use crate::zephyrpass::ZephyrPassManager;
 use client_core::model::{AppError, ServerConnectionState, SnowflakeId, VoiceStats};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
@@ -125,7 +127,7 @@ impl SdkRuntime {
             .as_deref()
             .map(load_registry)
             .unwrap_or_else(|| persistence::PersistedRegistry {
-                version: 1,
+                version: REGISTRY_VERSION,
                 device_id: persistence::generate_device_id(),
                 servers: Vec::new(),
             });
@@ -135,6 +137,13 @@ impl SdkRuntime {
         let initial_audio = initial_settings.audio;
         let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
+        let zephyrpass = ZephyrPassManager::new(
+            Arc::clone(&config.platform.secrets),
+            persisted.device_id.clone(),
+            config.http_transport.clone(),
+            tokio_handle.clone(),
+            event_tx.clone(),
+        );
         let updater = Arc::new(UpdaterController::new(initial_settings.update_source));
 
         let audio: Arc<dyn AudioEngine> = match config.audio_engine {
@@ -160,6 +169,7 @@ impl SdkRuntime {
             registry_path,
             settings,
             avatar_cache,
+            zephyrpass,
             updater,
             http_transport: config.http_transport,
             ws_connector: config.ws_connector,
@@ -219,7 +229,10 @@ impl SdkRuntime {
                 };
                 let profile = RuntimeShared::placeholder_profile(
                     entry.id.clone(),
+                    entry.canonical_server_id,
                     entry.display_name,
+                    entry.icon,
+                    entry.icon_hash,
                     entry.card,
                     initial_conn,
                 );
@@ -244,7 +257,6 @@ impl SdkRuntime {
                         desired_voice_self_state: None,
                         last_synced_voice_self_state: None,
                         cold_start_orphan_checked: false,
-                        server_clock_offset_ms: 0,
                     }),
                     presence_notify: Notify::new(),
                 });

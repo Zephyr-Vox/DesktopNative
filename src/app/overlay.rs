@@ -212,6 +212,7 @@ impl AppStore {
         self.clear_capsule_flyout_state();
         self.precondition_conflict = false;
         self.created_invite_reveal = None;
+        self.zephyrpass_invite_needed_server = None;
         self.reset_async_state();
 
         self.snapshot = (!server_id.is_empty())

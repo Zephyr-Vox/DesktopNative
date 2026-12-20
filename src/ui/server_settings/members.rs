@@ -250,6 +250,7 @@ impl ServerSettingsView {
                         let current_nick = user.nickname.clone();
                         let is_self = uid == snap.self_state.id;
                         let is_owner = user.roles.iter().any(|r| r == "owner");
+                        let is_local_account = user.auth_source == AuthSource::Local;
                         let destructive_protected = is_self || is_owner;
                         let row_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
                         let avatar_image = store.read(cx).avatar_source(user.avatar.as_deref());
@@ -319,6 +320,11 @@ impl ServerSettingsView {
                                             .unwrap_or(role_key.as_str());
                                         secondary_tag(label.to_string())
                                     }))
+                                    .when(!is_local_account, |r| {
+                                        r.child(accent_tag(t!(
+                                            "app.server_settings.members.auth_zephyrpass"
+                                        )))
+                                    })
                                     .when(user.banned, |r| {
                                         r.child(danger_tag(t!("app.common.banned")))
                                     }),
@@ -336,7 +342,7 @@ impl ServerSettingsView {
                                     .when(row_busy, |row| {
                                         row.child(Spinner::new().xsmall().color(cx.theme().primary))
                                     })
-                                    .when(can_update, |row| {
+                                    .when(can_update && is_local_account, |row| {
                                         let store = store.clone();
                                         let current_nick = current_nick.clone();
                                         row.child(
@@ -362,7 +368,9 @@ impl ServerSettingsView {
                                             .disabled(row_busy),
                                         )
                                     })
-                                    .when(can_update && !destructive_protected, |row| {
+                                    .when(
+                                        can_update && is_local_account && !destructive_protected,
+                                        |row| {
                                         let store = store.clone();
                                         let member_label = member_label.clone();
                                         row.child(

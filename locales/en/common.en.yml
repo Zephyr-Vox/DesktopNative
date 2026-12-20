@@ -71,6 +71,7 @@ app:
     remove_server: "Remove Server"
     logout: "Sign Out"
     tls_pinned: "TLS"
+    tls_webpki: "HTTPS"
     plaintext_badge: "Unencrypted"
   confirm:
     delete_group_title: "Delete Group"

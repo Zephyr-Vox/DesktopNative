@@ -23,13 +23,20 @@ pub const MISMATCH_EXPECTED_FP: &str =
 pub const MISMATCH_RECEIVED_FP: &str =
     "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+/// Default ZephyrPass issuer used by mock fixtures.
+pub const MOCK_ZEPHYRPASS_ISSUER: &str = "https://pass.zephyrvox.top";
+
 /// Internal mutable state for one simulated community server.
 #[derive(Debug, Clone)]
 pub struct MockServer {
     /// Local profile metadata and connection state.
     pub profile: ServerProfile,
-    /// Server build version (`VERSION`).
+    /// Gateway software build version (`gateway.version`).
     pub server_version: String,
+    /// Server entity revision counter for `If-Match` validation.
+    pub server_entity_version: u64,
+    /// Authoritative strong ETag for the server resource.
+    pub server_etag: String,
     /// Monotonic Snowflake ID allocator for new mock entities.
     pub next_id: i64,
     /// Authenticated current user ID (`None` while unauthenticated).
@@ -155,6 +162,8 @@ fn build_main_tls_server() -> MockServer {
             username: "alice".into(),
             nickname: "Alice".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["owner".into()],
             banned: false,
             last_login_at: Some(base_ts + 50_000),
@@ -165,6 +174,8 @@ fn build_main_tls_server() -> MockServer {
             username: "bob".into(),
             nickname: "Bob".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["admin".into()],
             banned: false,
             last_login_at: Some(base_ts + 45_000),
@@ -175,6 +186,8 @@ fn build_main_tls_server() -> MockServer {
             username: "carol".into(),
             nickname: "Carol".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::ZephyrPass,
             roles: vec!["moderator".into(), "member".into()],
             banned: false,
             last_login_at: Some(base_ts + 40_000),
@@ -185,6 +198,8 @@ fn build_main_tls_server() -> MockServer {
             username: "dave".into(),
             nickname: "Dave".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["member".into()],
             banned: false,
             last_login_at: Some(base_ts + 35_000),
@@ -195,6 +210,8 @@ fn build_main_tls_server() -> MockServer {
             username: "eve".into(),
             nickname: "Eve".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["member".into()],
             banned: false,
             last_login_at: Some(base_ts + 30_000),
@@ -205,6 +222,8 @@ fn build_main_tls_server() -> MockServer {
             username: "frank".into(),
             nickname: "Frank".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["member".into()],
             banned: false,
             last_login_at: Some(base_ts + 10_000),
@@ -215,6 +234,8 @@ fn build_main_tls_server() -> MockServer {
             username: "grace".into(),
             nickname: "Grace".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["moderator".into()],
             banned: false,
             last_login_at: Some(base_ts + 20_000),
@@ -225,6 +246,8 @@ fn build_main_tls_server() -> MockServer {
             username: "mallory".into(),
             nickname: "Mallory".into(),
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["member".into()],
             banned: true,
             last_login_at: Some(base_ts + 5_000),
@@ -644,30 +667,47 @@ fn build_main_tls_server() -> MockServer {
     MockServer {
         profile: ServerProfile {
             id: "zephyr-main".into(),
+            canonical_server_id: Some("default".into()),
             display_name: "Zephyr HQ".into(),
+            icon: None,
+            icon_hash: None,
             card: ServerCard {
                 tls: true,
                 host: "voice.zephyrvox.local".into(),
                 port: 8745,
+                base_path: String::new(),
                 fingerprint: Some(MAIN_FP.into()),
+                server_id: None,
                 invite: None,
             },
             connection: ServerConnectionState::Ready,
             auth_status: AuthStatus {
-                registration_mode: RegistrationMode::Invite,
+                mode: AuthMode::Hybrid,
+                registration_mode: RegistrationMode::InviteOnly,
                 activation_required: false,
+                zephyrpass: Some(ZephyrPassMetadata {
+                    issuer: MOCK_ZEPHYRPASS_ISSUER.into(),
+                    audience: "mock-zephyr-hq".into(),
+                    require_server_fp: true,
+                    verified_client: true,
+                }),
             },
             metadata: ServerMetadata {
-                protocol_version: 1,
-                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.into(),
-                voice_endpoint: VoiceEndpoint {
-                    host: "voice.zephyrvox.local".into(),
-                    port: 8746,
-                },
-                features: vec!["voice".into(), "temporary_channels".into()],
+                protocol_version: 2,
+                gateway_version: "0.0.1".into(),
+                topology: Topology::Community,
+                default_server_id: Some("default".into()),
+                media_base_url: DEFAULT_MEDIA_BASE_URL.into(),
+                features: vec![
+                    "voice".into(),
+                    "temporary_channels".into(),
+                    "zephyrpass".into(),
+                ],
             },
         },
-        server_version: "0.0.0".into(),
+        server_version: "0.0.1".into(),
+        server_entity_version: 1,
+        server_etag: "\"server:default:1\"".into(),
         next_id: 90_000,
         current_user_id: Some(alice),
         persona: MockPersona::Owner,
@@ -723,11 +763,14 @@ fn build_plaintext_dev_server() -> MockServer {
         tls: false,
         host: "127.0.0.1".into(),
         port: 8745,
+        base_path: String::new(),
         fingerprint: None,
+        server_id: None,
         invite: None,
     };
+    server.profile.auth_status.mode = AuthMode::LocalOnly;
     server.profile.auth_status.registration_mode = RegistrationMode::Open;
-    server.profile.metadata.voice_endpoint.host = "127.0.0.1".into();
+    server.profile.auth_status.zephyrpass = None;
     server.current_user_id = Some(SnowflakeId(10_002));
     server.persona = MockPersona::Admin;
     server.voice_authority = None;
@@ -746,13 +789,22 @@ fn build_fresh_activation_server() -> MockServer {
         tls: true,
         host: "new.zephyrvox.local".into(),
         port: 8745,
+        base_path: String::new(),
         fingerprint: Some(FRESH_FP.into()),
+        server_id: None,
         invite: None,
     };
     server.profile.connection = ServerConnectionState::ActivationRequired;
     server.profile.auth_status = AuthStatus {
-        registration_mode: RegistrationMode::Invite,
+        mode: AuthMode::Hybrid,
+        registration_mode: RegistrationMode::InviteOnly,
         activation_required: true,
+        zephyrpass: Some(ZephyrPassMetadata {
+            issuer: MOCK_ZEPHYRPASS_ISSUER.into(),
+            audience: "mock-fresh-node".into(),
+            require_server_fp: true,
+            verified_client: false,
+        }),
     };
     server.current_user_id = None;
     server.users.clear();
@@ -780,7 +832,9 @@ fn build_fingerprint_mismatch_server() -> MockServer {
         tls: true,
         host: "edge.zephyrvox.local".into(),
         port: 8745,
+        base_path: String::new(),
         fingerprint: Some(MISMATCH_EXPECTED_FP.into()),
+        server_id: None,
         invite: Some("EDGE2026".into()),
     };
     server.profile.connection = ServerConnectionState::FingerprintMismatch {

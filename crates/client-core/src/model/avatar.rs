@@ -1,16 +1,16 @@
-//! Pure avatar upload validation, MIME detection, filename sanitization, and asset types.
+//! Pure media upload validation, MIME detection, reference sanitization, and asset types.
 
 use crate::model::AppError;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Default public URL base path for server-hosted avatar objects.
-pub const DEFAULT_AVATAR_BASE_PATH: &str = "/api/v1/avatars";
+/// Default public URL base path for server-hosted media objects (user avatars & server icons).
+pub const DEFAULT_MEDIA_BASE_URL: &str = "/api/v2/media";
 
-/// Client-side upper bound on avatar file uploads (`10 MiB`), matching `CommunityServer`'s default.
+/// Client-side upper bound on avatar and server icon uploads (`10 MiB`), matching `CommunityServer`.
 pub const MAX_AVATAR_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 
-/// Supported raster image formats accepted by `CommunityServer`'s avatar transcoder.
+/// Supported raster image formats accepted by `CommunityServer`'s media transcoder and UI cropper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarImageFormat {
     /// Portable Network Graphics (`image/png`).
@@ -23,8 +23,6 @@ pub enum AvatarImageFormat {
     Gif,
     /// Windows Bitmap (`image/bmp`).
     Bmp,
-    /// Tagged Image File Format (`image/tiff`).
-    Tiff,
 }
 
 impl AvatarImageFormat {
@@ -36,7 +34,6 @@ impl AvatarImageFormat {
             Self::Webp => "image/webp",
             Self::Gif => "image/gif",
             Self::Bmp => "image/bmp",
-            Self::Tiff => "image/tiff",
         }
     }
 
@@ -48,7 +45,6 @@ impl AvatarImageFormat {
             Self::Webp => "webp",
             Self::Gif => "gif",
             Self::Bmp => "bmp",
-            Self::Tiff => "tiff",
         }
     }
 
@@ -61,7 +57,6 @@ impl AvatarImageFormat {
             "image/webp" => Some(Self::Webp),
             "image/gif" => Some(Self::Gif),
             "image/bmp" | "image/x-ms-bmp" => Some(Self::Bmp),
-            "image/tiff" | "image/x-tiff" => Some(Self::Tiff),
             _ => None,
         }
     }
@@ -83,11 +78,6 @@ impl AvatarImageFormat {
         if bytes.starts_with(b"BM") {
             return Some(Self::Bmp);
         }
-        if bytes.starts_with(&[0x49, 0x49, 0x2A, 0x00])
-            || bytes.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
-        {
-            return Some(Self::Tiff);
-        }
 
         let ext = path
             .and_then(Path::extension)
@@ -99,13 +89,12 @@ impl AvatarImageFormat {
             Some("webp") => Some(Self::Webp),
             Some("gif") => Some(Self::Gif),
             Some("bmp") => Some(Self::Bmp),
-            Some("tif" | "tiff") => Some(Self::Tiff),
             _ => None,
         }
     }
 }
 
-/// Binary avatar upload payload prepared from a user-selected image file.
+/// Binary media upload payload prepared from a user-selected image file (avatar or server icon).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvatarUploadInput {
     /// Sanitized ASCII multipart filename (e.g. `"avatar.png"`).
@@ -160,7 +149,7 @@ impl AvatarUploadInput {
     }
 }
 
-/// Locally resolved avatar image asset ready for UI rendering.
+/// Locally resolved media image asset ready for UI rendering (user avatar or server icon).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AvatarAsset {
     /// Immutable cached image file on local disk.
@@ -174,11 +163,27 @@ pub enum AvatarAsset {
     },
 }
 
-/// Returns `true` when `filename` is a safe bare avatar object name without traversal characters.
-pub fn is_valid_avatar_filename(filename: &str) -> bool {
-    !filename.is_empty()
-        && !filename.contains("..")
-        && filename
+/// Returns `true` when `media_ref` is either a safe bare media object name (matching Protocol v2
+/// `/api/v2/media/:file`) or a well-formed external `http://` / `https://` media URL.
+pub fn is_valid_media_ref(media_ref: &str) -> bool {
+    let trimmed = media_ref.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+    {
+        return !rest.is_empty()
+            && !trimmed
+                .bytes()
+                .any(|b| b.is_ascii_whitespace() || b.is_ascii_control());
+    }
+    trimmed.len() <= 255
+        && trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains("..")
+        && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
@@ -213,7 +218,6 @@ mod tests {
         let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
         let gif = b"GIF89a\x01\x00";
         let bmp = b"BM\x36\x00\x00\x00";
-        let tiff = [0x49, 0x49, 0x2A, 0x00, 0x08];
 
         assert_eq!(
             AvatarImageFormat::detect(None, &png),
@@ -234,10 +238,6 @@ mod tests {
         assert_eq!(
             AvatarImageFormat::detect(None, bmp),
             Some(AvatarImageFormat::Bmp)
-        );
-        assert_eq!(
-            AvatarImageFormat::detect(None, &tiff),
-            Some(AvatarImageFormat::Tiff)
         );
     }
 
@@ -270,12 +270,17 @@ mod tests {
     }
 
     #[test]
-    fn validates_bare_avatar_filenames() {
-        assert!(is_valid_avatar_filename("731928371.jpg"));
-        assert!(is_valid_avatar_filename("avatar_1-2.webp"));
-        assert!(!is_valid_avatar_filename(""));
-        assert!(!is_valid_avatar_filename("../secret.jpg"));
-        assert!(!is_valid_avatar_filename("sub/731.jpg"));
-        assert!(!is_valid_avatar_filename("sub\\731.jpg"));
+    fn validates_bare_and_external_media_refs() {
+        assert!(is_valid_media_ref("731928371.jpg"));
+        assert!(is_valid_media_ref("avatar_1-2.webp"));
+        assert!(is_valid_media_ref(
+            "https://cdn.zephyrvox.top/avatars/abc.webp"
+        ));
+        assert!(!is_valid_media_ref(""));
+        assert!(!is_valid_media_ref("../secret.jpg"));
+        assert!(!is_valid_media_ref("sub/731.jpg"));
+        assert!(!is_valid_media_ref("sub\\731.jpg"));
+        assert!(!is_valid_media_ref("https://"));
+        assert!(!is_valid_media_ref("https://cdn.example.com/bad space.png"));
     }
 }

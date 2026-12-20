@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 /// and entity-scoped duplicate-submission guards.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PendingOp {
-    /// Probing and persisting a new server card (`GET /metadata` + `GET /auth/status`).
+    /// Probing and persisting a new server card (`GET /api/v2/metadata`).
     AddServer,
     /// Updating the saved `ServerCard` connection settings for a specific server entry.
     UpdateServer(String),
@@ -24,12 +24,24 @@ pub enum PendingOp {
     ReconnectServer(String),
     /// Accepting a rotated TLS SPKI fingerprint and re-probing.
     AcceptFingerprint,
-    /// Activating the first server owner (`POST /auth/activate`).
+    /// Interactive browser OAuth 2.0 + PKCE login against a ZephyrPass issuer.
+    ZephyrPassLogin(String),
+    /// Revoking and removing a desktop ZephyrPass session for an issuer.
+    ZephyrPassLogout(String),
+    /// Activating the first server owner (`POST /api/v2/auth/activate` or `activate/zephyrpass`).
     ActivateOwner,
-    /// Signing in or registering an account (`POST /auth/login` or `/register`).
+    /// Signing in or registering an account.
     AuthSubmit,
-    /// Signing out of the active server session (`POST /auth/logout`).
+    /// Signing out of the active server session (`POST /api/v2/auth/logout`).
     Logout,
+    /// Syncing a federated ZephyrPass user's profile on the active server.
+    SyncSelfProfile,
+    /// Updating the active server's custom display name (`PATCH /api/v2/servers/:sid`).
+    UpdateServerProfile,
+    /// Uploading a custom server icon (`PUT /api/v2/servers/:sid/icon`).
+    UploadServerIcon,
+    /// Removing a custom server icon (`DELETE /api/v2/servers/:sid/icon`).
+    DeleteServerIcon,
     /// Joining, switching to, or taking over a voice channel (`POST /voice/join`).
     VoiceJoin(SnowflakeId),
     /// Leaving the currently held voice channel (`POST /voice/leave`).

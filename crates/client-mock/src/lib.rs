@@ -349,8 +349,10 @@ impl MockServer {
                 };
                 UserSummary {
                     id: u.id,
+                    username: u.username.clone(),
                     nickname: u.nickname.clone(),
                     avatar: u.avatar.clone(),
+                    avatar_hash: u.avatar_hash.clone(),
                     presence: projected,
                 }
             })
@@ -391,7 +393,16 @@ impl MockServer {
             .collect();
 
         Some(ServerSnapshot {
+            server_id: self
+                .profile
+                .canonical_server_id
+                .clone()
+                .unwrap_or_else(|| "default".into()),
             server_name: self.profile.display_name.clone(),
+            server_icon: self.profile.icon.clone(),
+            server_icon_hash: self.profile.icon_hash.clone(),
+            server_entity_version: self.server_entity_version,
+            server_etag: self.server_etag.clone(),
             server_version: self.server_version.clone(),
             local_control_connection_id: LOCAL_WS_ID.to_string(),
             local_device_id: "mock-local-device".to_string(),
@@ -400,6 +411,8 @@ impl MockServer {
                 username: self_detail.username.clone(),
                 nickname: self_detail.nickname.clone(),
                 avatar: self_detail.avatar.clone(),
+                avatar_hash: self_detail.avatar_hash.clone(),
+                auth_source: self_detail.auth_source,
                 server_role_keys: self.user_server_roles(actor_id),
                 server_permissions: self.user_server_permissions(actor_id),
                 scoped_permissions: BTreeMap::new(),
@@ -466,27 +479,44 @@ impl ClientBackend for MockBackend {
         };
         let display_name = card.host.clone();
         let mut srv = build_initial_servers().remove(0);
+        let canonical_server_id = card
+            .server_id
+            .clone()
+            .unwrap_or_else(|| "default".to_owned());
         srv.profile = ServerProfile {
             id,
+            canonical_server_id: Some(canonical_server_id.clone()),
             display_name,
+            icon: None,
+            icon_hash: None,
             card: card.clone(),
             connection: ServerConnectionState::Unauthenticated,
             auth_status: AuthStatus {
+                mode: AuthMode::Hybrid,
                 registration_mode: if card.invite.is_some() {
-                    RegistrationMode::Invite
+                    RegistrationMode::InviteOnly
                 } else {
                     RegistrationMode::Open
                 },
                 activation_required: false,
+                zephyrpass: Some(ZephyrPassMetadata {
+                    issuer: crate::fixtures::MOCK_ZEPHYRPASS_ISSUER.into(),
+                    audience: format!("mock-{}", card.host),
+                    require_server_fp: card.fingerprint.is_some(),
+                    verified_client: false,
+                }),
             },
             metadata: ServerMetadata {
-                protocol_version: 1,
-                avatar_base_path: DEFAULT_AVATAR_BASE_PATH.into(),
-                voice_endpoint: VoiceEndpoint {
-                    host: card.host,
-                    port: card.port.saturating_add(1),
-                },
-                features: vec!["voice".into(), "temporary_channels".into()],
+                protocol_version: 2,
+                gateway_version: "0.0.1".into(),
+                topology: Topology::Community,
+                default_server_id: Some(canonical_server_id),
+                media_base_url: DEFAULT_MEDIA_BASE_URL.into(),
+                features: vec![
+                    "voice".into(),
+                    "temporary_channels".into(),
+                    "zephyrpass".into(),
+                ],
             },
         };
         srv.current_user_id = None;
@@ -506,13 +536,16 @@ impl ClientBackend for MockBackend {
         let endpoint_changed = srv.profile.card.tls != card.tls
             || srv.profile.card.host != card.host
             || srv.profile.card.port != card.port
-            || srv.profile.card.fingerprint != card.fingerprint;
+            || srv.profile.card.base_path != card.base_path
+            || srv.profile.card.fingerprint != card.fingerprint
+            || srv.profile.card.server_id != card.server_id;
         if srv.profile.display_name == srv.profile.card.host {
             srv.profile.display_name = card.host.clone();
         }
-        srv.profile.card = card.clone();
-        srv.profile.metadata.voice_endpoint.host = card.host;
-        srv.profile.metadata.voice_endpoint.port = card.port.saturating_add(1);
+        if let Some(sid) = card.server_id.clone() {
+            srv.profile.canonical_server_id = Some(sid);
+        }
+        srv.profile.card = card;
         if endpoint_changed {
             // Re-authenticating against a modified endpoint or TLS pin clears any prior session
             // and drops active voice membership so stale credentials never leak across hosts.
@@ -561,6 +594,9 @@ impl ClientBackend for MockBackend {
         if !srv.profile.auth_status.activation_required {
             return Err(AppError::OwnerAlreadyExists);
         }
+        if !srv.profile.auth_status.mode.allows_local() {
+            return Err(AppError::AuthMethodDisabled);
+        }
         if !is_valid_activation_code(code) {
             return Err(AppError::ActivationInvalid);
         }
@@ -581,6 +617,64 @@ impl ClientBackend for MockBackend {
             username: username.to_string(),
             nickname: display_nick,
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
+            roles: vec!["owner".into()],
+            banned: false,
+            last_login_at: Some(1_796_800_100_000),
+            created_at: 1_796_800_100_000,
+        });
+        srv.bindings.push(RoleBinding {
+            id: binding_id,
+            user_id: uid,
+            role_key: "owner".into(),
+            scope: ScopeRef::server(),
+            created_at: 1_796_800_100_000,
+        });
+        srv.presences.insert(
+            uid,
+            UserPresence {
+                status: PresenceStatus::Online,
+                activity: None,
+            },
+        );
+        srv.profile.auth_status.activation_required = false;
+        srv.profile.connection = ServerConnectionState::Ready;
+        srv.current_user_id = Some(uid);
+        srv.persona = MockPersona::Owner;
+        Ok(())
+    }
+
+    fn activate_owner_with_zephyrpass(
+        &mut self,
+        server_id: &str,
+        code: &str,
+        profile: &ZephyrPassProfile,
+    ) -> Result<(), AppError> {
+        let srv = self.server_mut(server_id)?;
+        if !srv.profile.auth_status.activation_required {
+            return Err(AppError::OwnerAlreadyExists);
+        }
+        if !srv.profile.auth_status.mode.allows_zephyrpass() {
+            return Err(AppError::AuthMethodDisabled);
+        }
+        if !is_valid_activation_code(code) {
+            return Err(AppError::ActivationInvalid);
+        }
+
+        let uid = srv.alloc_id();
+        let binding_id = srv.alloc_id();
+        srv.users.push(UserDetail {
+            id: uid,
+            username: profile.username.clone(),
+            nickname: if profile.nickname.trim().is_empty() {
+                profile.username.clone()
+            } else {
+                profile.nickname.clone()
+            },
+            avatar: profile.avatar_url.clone(),
+            avatar_hash: None,
+            auth_source: AuthSource::ZephyrPass,
             roles: vec!["owner".into()],
             banned: false,
             last_login_at: Some(1_796_800_100_000),
@@ -609,15 +703,19 @@ impl ClientBackend for MockBackend {
 
     fn login(&mut self, server_id: &str, username: &str, password: &str) -> Result<(), AppError> {
         let srv = self.server_mut(server_id)?;
+        if !srv.profile.auth_status.mode.allows_local() {
+            return Err(AppError::AuthMethodDisabled);
+        }
         if !is_valid_username(username) || password.is_empty() {
             return Err(AppError::InvalidInput);
         }
 
-        // Match existing mock user case-insensitively or fall back to first non-banned account for demo ease.
         let target = srv
             .users
             .iter()
-            .find(|u| u.username.eq_ignore_ascii_case(username))
+            .find(|u| {
+                u.auth_source == AuthSource::Local && u.username.eq_ignore_ascii_case(username)
+            })
             .cloned()
             .ok_or(AppError::InvalidCredentials)?;
         if target.banned {
@@ -636,6 +734,92 @@ impl ClientBackend for MockBackend {
         Ok(())
     }
 
+    fn login_with_zephyrpass(
+        &mut self,
+        server_id: &str,
+        profile: &ZephyrPassProfile,
+        invite: Option<&str>,
+    ) -> Result<(), AppError> {
+        let srv = self.server_mut(server_id)?;
+        if !srv.profile.auth_status.mode.allows_zephyrpass() {
+            return Err(AppError::AuthMethodDisabled);
+        }
+        if let Some(existing) = srv.users.iter_mut().find(|u| {
+            u.auth_source == AuthSource::ZephyrPass
+                && u.username.eq_ignore_ascii_case(&profile.username)
+        }) {
+            if existing.banned {
+                return Err(AppError::Banned);
+            }
+            if !profile.nickname.trim().is_empty() {
+                existing.nickname = profile.nickname.clone();
+            }
+            existing.avatar = profile.avatar_url.clone();
+            let uid = existing.id;
+            srv.current_user_id = Some(uid);
+            srv.profile.connection = ServerConnectionState::Ready;
+            srv.presences.insert(
+                uid,
+                UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+            );
+            return Ok(());
+        }
+
+        match srv.profile.auth_status.registration_mode {
+            RegistrationMode::Disabled => return Err(AppError::RegistrationDisabled),
+            RegistrationMode::InviteOnly => {
+                let code = invite
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(AppError::InviteRequired)?;
+                if !is_valid_invite_code(code) {
+                    return Err(AppError::InviteInvalid);
+                }
+            }
+            RegistrationMode::Open => {}
+        }
+
+        let uid = srv.alloc_id();
+        let binding_id = srv.alloc_id();
+        srv.users.push(UserDetail {
+            id: uid,
+            username: profile.username.clone(),
+            nickname: if profile.nickname.trim().is_empty() {
+                profile.username.clone()
+            } else {
+                profile.nickname.clone()
+            },
+            avatar: profile.avatar_url.clone(),
+            avatar_hash: None,
+            auth_source: AuthSource::ZephyrPass,
+            roles: vec!["member".into()],
+            banned: false,
+            last_login_at: Some(1_796_800_200_000),
+            created_at: 1_796_800_200_000,
+        });
+        srv.bindings.push(RoleBinding {
+            id: binding_id,
+            user_id: uid,
+            role_key: "member".into(),
+            scope: ScopeRef::server(),
+            created_at: 1_796_800_200_000,
+        });
+        srv.presences.insert(
+            uid,
+            UserPresence {
+                status: PresenceStatus::Online,
+                activity: None,
+            },
+        );
+        srv.current_user_id = Some(uid);
+        srv.persona = MockPersona::Member;
+        srv.profile.connection = ServerConnectionState::Ready;
+        Ok(())
+    }
+
     fn register(
         &mut self,
         server_id: &str,
@@ -645,6 +829,9 @@ impl ClientBackend for MockBackend {
         invite: Option<&str>,
     ) -> Result<(), AppError> {
         let srv = self.server_mut(server_id)?;
+        if !srv.profile.auth_status.mode.allows_local() {
+            return Err(AppError::AuthMethodDisabled);
+        }
         if !is_valid_username(username) || !is_valid_password(password) {
             return Err(AppError::InvalidInput);
         }
@@ -655,11 +842,18 @@ impl ClientBackend for MockBackend {
         {
             return Err(AppError::UsernameTaken);
         }
-        if srv.profile.auth_status.registration_mode == RegistrationMode::Invite {
-            let code = invite.ok_or(AppError::InviteInvalid)?;
-            if !is_valid_invite_code(code) {
-                return Err(AppError::InviteInvalid);
+        match srv.profile.auth_status.registration_mode {
+            RegistrationMode::Disabled => return Err(AppError::RegistrationDisabled),
+            RegistrationMode::InviteOnly => {
+                let code = invite
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or(AppError::InviteRequired)?;
+                if !is_valid_invite_code(code) {
+                    return Err(AppError::InviteInvalid);
+                }
             }
+            RegistrationMode::Open => {}
         }
 
         let uid = srv.alloc_id();
@@ -674,6 +868,8 @@ impl ClientBackend for MockBackend {
             username: username.to_string(),
             nickname: display_nick,
             avatar: None,
+            avatar_hash: None,
+            auth_source: AuthSource::Local,
             roles: vec!["member".into()],
             banned: false,
             last_login_at: Some(1_796_800_200_000),
@@ -716,6 +912,74 @@ impl ClientBackend for MockBackend {
         srv.speaking_users.clear();
         srv.desktop_audio_users.clear();
         srv.profile.connection = ServerConnectionState::Unauthenticated;
+        Ok(())
+    }
+
+    fn sync_self_profile(
+        &mut self,
+        server_id: &str,
+        profile: &ZephyrPassProfile,
+    ) -> Result<(), AppError> {
+        let srv = self.server_mut(server_id)?;
+        let actor = srv.actor_id()?;
+        let user = srv
+            .users
+            .iter_mut()
+            .find(|u| u.id == actor)
+            .ok_or(AppError::NotFound)?;
+        if user.auth_source != AuthSource::ZephyrPass {
+            return Err(AppError::AuthMethodDisabled);
+        }
+        if !profile.nickname.trim().is_empty() {
+            user.nickname = profile.nickname.clone();
+        }
+        user.avatar = profile.avatar_url.clone();
+        Ok(())
+    }
+
+    fn update_server_profile(
+        &mut self,
+        server_id: &str,
+        if_match: &str,
+        name: &str,
+    ) -> Result<(), AppError> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            return Err(AppError::InvalidInput);
+        }
+        let srv = self.server_mut(server_id)?;
+        if !srv.actor_has_perm(Permission::ServerManage) {
+            return Err(AppError::Forbidden);
+        }
+        srv.check_fault_412()?;
+        if srv.server_etag != if_match {
+            return Err(AppError::PreconditionFailed);
+        }
+        srv.profile.display_name = trimmed.to_owned();
+        srv.server_entity_version += 1;
+        let canonical = srv
+            .profile
+            .canonical_server_id
+            .as_deref()
+            .unwrap_or("default");
+        srv.server_etag = format!("\"server:{canonical}:{}\"", srv.server_entity_version);
+        Ok(())
+    }
+
+    fn set_server_icon(&mut self, server_id: &str, icon: Option<String>) -> Result<(), AppError> {
+        let srv = self.server_mut(server_id)?;
+        if !srv.actor_has_perm(Permission::ServerManage) {
+            return Err(AppError::Forbidden);
+        }
+        srv.profile.icon = icon;
+        srv.profile.icon_hash = None;
+        srv.server_entity_version += 1;
+        let canonical = srv
+            .profile
+            .canonical_server_id
+            .as_deref()
+            .unwrap_or("default");
+        srv.server_etag = format!("\"server:{canonical}:{}\"", srv.server_entity_version);
         Ok(())
     }
 
@@ -838,6 +1102,9 @@ impl ClientBackend for MockBackend {
             .iter_mut()
             .find(|u| u.id == actor)
             .ok_or(AppError::NotFound)?;
+        if user.auth_source == AuthSource::ZephyrPass {
+            return Err(AppError::AuthMethodDisabled);
+        }
         user.nickname = trimmed.to_string();
         Ok(())
     }
@@ -850,6 +1117,9 @@ impl ClientBackend for MockBackend {
             .iter_mut()
             .find(|u| u.id == actor)
             .ok_or(AppError::NotFound)?;
+        if user.auth_source == AuthSource::ZephyrPass {
+            return Err(AppError::AuthMethodDisabled);
+        }
         user.avatar = avatar;
         Ok(())
     }
@@ -865,6 +1135,14 @@ impl ClientBackend for MockBackend {
         }
         let srv = self.server_mut(server_id)?;
         let actor = srv.actor_id()?;
+        if srv
+            .users
+            .iter()
+            .find(|u| u.id == actor)
+            .is_some_and(|u| u.auth_source == AuthSource::ZephyrPass)
+        {
+            return Err(AppError::AuthMethodDisabled);
+        }
         srv.voice_memberships.retain(|m| m.user_id != actor);
         srv.voice_authority = None;
         srv.voice_stage = VoiceConnectionStage::Disconnected;
@@ -1346,6 +1624,9 @@ impl ClientBackend for MockBackend {
             .iter_mut()
             .find(|u| u.id == user_id)
             .ok_or(AppError::NotFound)?;
+        if user.auth_source == AuthSource::ZephyrPass {
+            return Err(AppError::AuthMethodDisabled);
+        }
         user.nickname = trimmed.to_string();
         Ok(())
     }
@@ -1366,8 +1647,13 @@ impl ClientBackend for MockBackend {
         if srv.is_owner(user_id) {
             return Err(AppError::ProtectedTarget);
         }
-        if !srv.users.iter().any(|u| u.id == user_id) {
-            return Err(AppError::NotFound);
+        let target = srv
+            .users
+            .iter()
+            .find(|u| u.id == user_id)
+            .ok_or(AppError::NotFound)?;
+        if target.auth_source == AuthSource::ZephyrPass {
+            return Err(AppError::AuthMethodDisabled);
         }
         srv.voice_memberships.retain(|m| m.user_id != user_id);
         srv.presences.insert(
@@ -2409,7 +2695,9 @@ mod tests {
             tls: false,
             host: "127.0.0.1".into(),
             port: 9000,
+            base_path: String::new(),
             fingerprint: None,
+            server_id: None,
             invite: None,
         };
         let added = mock.add_server(new_card).expect("add server");
@@ -2419,7 +2707,9 @@ mod tests {
             tls: false,
             host: "voice.local".into(),
             port: 9010,
+            base_path: String::new(),
             fingerprint: None,
+            server_id: None,
             invite: Some("AB12CD34".into()),
         };
         let updated = mock
@@ -2427,7 +2717,7 @@ mod tests {
             .expect("update server card");
         assert_eq!(updated.card, updated_card);
         assert_eq!(updated.display_name, "voice.local");
-        assert_eq!(updated.metadata.voice_endpoint.host, "voice.local");
+        assert_eq!(updated.metadata.protocol_version, 2);
 
         mock.remove_server(&added.id).expect("remove server");
         assert_eq!(mock.list_servers().len(), initial_count);
@@ -2439,7 +2729,9 @@ mod tests {
                 tls: false,
                 host: "127.0.0.1".into(),
                 port: 9020,
+                base_path: String::new(),
                 fingerprint: None,
+                server_id: None,
                 invite: None,
             })
             .expect("re-add server");
@@ -2570,6 +2862,56 @@ mod tests {
                 .voice_authority
                 .map(|a| a.channel_id),
             Some(ch_main_hall)
+        );
+    }
+
+    #[test]
+    fn zephyrpass_login_sync_and_server_profile_manage_enforce_protocol_v2() {
+        let mut mock = MockBackend::new();
+        let snap = mock.snapshot("zephyr-main").expect("initial snap");
+        let etag = snap.server_etag.clone();
+        mock.update_server_profile("zephyr-main", &etag, "Zephyr Studio")
+            .expect("owner updates server name");
+        let updated = mock.snapshot("zephyr-main").expect("updated snap");
+        assert_eq!(updated.server_name, "Zephyr Studio");
+        assert_ne!(updated.server_etag, etag);
+        assert_eq!(
+            mock.update_server_profile("zephyr-main", &etag, "Stale Name"),
+            Err(AppError::PreconditionFailed)
+        );
+
+        // Federated ZephyrPass login for a new user requires an invite when InviteOnly.
+        let zp_new = ZephyrPassProfile {
+            user_id: "zp-999".into(),
+            username: "zoe".into(),
+            nickname: "Zoe".into(),
+            avatar_url: Some("https://cdn.zephyrvox.top/zoe.webp".into()),
+            email: None,
+        };
+        assert_eq!(
+            mock.login_with_zephyrpass("zephyr-main", &zp_new, None),
+            Err(AppError::InviteRequired)
+        );
+        mock.login_with_zephyrpass("zephyr-main", &zp_new, Some("AB12CD34"))
+            .expect("join with invite");
+        let zoe_snap = mock.snapshot("zephyr-main").expect("zoe snap");
+        assert_eq!(zoe_snap.self_state.auth_source, AuthSource::ZephyrPass);
+        assert_eq!(
+            mock.update_self_nickname("zephyr-main", "LocalEdit"),
+            Err(AppError::AuthMethodDisabled)
+        );
+        let zp_updated = ZephyrPassProfile {
+            nickname: "Zoe Synced".into(),
+            ..zp_new
+        };
+        mock.sync_self_profile("zephyr-main", &zp_updated)
+            .expect("sync profile");
+        assert_eq!(
+            mock.snapshot("zephyr-main")
+                .expect("synced")
+                .self_state
+                .nickname,
+            "Zoe Synced"
         );
     }
 }

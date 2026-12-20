@@ -7,6 +7,12 @@ app:
     uploading_avatar: "Uploading avatar…"
     avatar_updated: "Avatar updated"
     avatar_removed: "Avatar removed"
+    zephyrpass_profile_group: "ZephyrPass Identity"
+    sync_profile: "Sync Profile"
+    profile_synced: "Profile synced from ZephyrPass"
+    manage_on_zephyrpass: "Manage on ZephyrPass"
+    zephyrpass_sessions_group: "Connected ZephyrPass Accounts"
+    sign_out_zephyrpass: "Sign Out of ZephyrPass"
   avatar_cropper:
     title: "Crop Avatar"
     confirm: "Apply & Upload"

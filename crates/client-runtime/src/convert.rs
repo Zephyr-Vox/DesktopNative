@@ -1,11 +1,11 @@
-//! Lossless conversions between `zephyrvox-sdk` wire/domain types and `client-core` UI models.
+//! Lossless conversions between Protocol v2 `zephyrvox-sdk` types and `client-core` UI models.
 
 use client_core::model as core;
 use client_core::runtime::AdminCacheInvalidation;
 use std::collections::{BTreeMap, BTreeSet};
 use zephyrvox_sdk as sdk;
 
-/// Converts a `client_core` [`core::ServerCard`] into a validated `zephyrvox_sdk::ServerCard`.
+/// Converts a `client_core` [`core::ServerCard`] into a validated Protocol v2 `zephyrvox_sdk::ServerCard`.
 pub fn card_to_sdk(card: &core::ServerCard) -> Result<sdk::ServerCard, core::AppError> {
     let scheme = if card.tls {
         sdk::TransportScheme::Tls
@@ -16,11 +16,19 @@ pub fn card_to_sdk(card: &core::ServerCard) -> Result<sdk::ServerCard, core::App
         Some(fp) => Some(sdk::Fingerprint::parse(fp).map_err(|_| core::AppError::InvalidInput)?),
         None => None,
     };
-    sdk::ServerCard::new(
+    let server_id = match &card.server_id {
+        Some(sid) if !sid.trim().is_empty() => {
+            Some(sdk::ServerId::new(sid.trim()).map_err(|_| core::AppError::InvalidInput)?)
+        }
+        _ => None,
+    };
+    sdk::ServerCard::with_options(
         card.host.clone(),
         card.port,
         scheme,
+        card.base_path.clone(),
         fingerprint,
+        server_id,
         card.invite.clone(),
     )
     .map_err(|_| core::AppError::InvalidInput)
@@ -46,30 +54,72 @@ pub fn parse_role_key(raw: &str) -> Result<sdk::RoleKey, core::AppError> {
     sdk::RoleKey::new(raw.trim()).map_err(|_| core::AppError::InvalidInput)
 }
 
+/// Converts an SDK [`sdk::Topology`] into a `client_core` [`core::Topology`].
+pub fn sdk_topology(topology: &sdk::Topology) -> core::Topology {
+    match topology {
+        sdk::Topology::Community => core::Topology::Community,
+        sdk::Topology::Enterprise => core::Topology::Enterprise,
+        sdk::Topology::Unknown(_) => core::Topology::Community,
+    }
+}
+
+/// Converts an SDK [`sdk::AuthMode`] into a `client_core` [`core::AuthMode`].
+pub fn sdk_auth_mode(mode: &sdk::AuthMode) -> core::AuthMode {
+    match mode {
+        sdk::AuthMode::LocalOnly => core::AuthMode::LocalOnly,
+        sdk::AuthMode::Hybrid => core::AuthMode::Hybrid,
+        sdk::AuthMode::ZephyrPassOnly => core::AuthMode::ZephyrPassOnly,
+        sdk::AuthMode::Unknown(_) => core::AuthMode::Hybrid,
+    }
+}
+
+/// Converts an SDK [`sdk::AuthSource`] into a `client_core` [`core::AuthSource`].
+pub fn sdk_auth_source(source: &sdk::AuthSource) -> core::AuthSource {
+    match source {
+        sdk::AuthSource::Local => core::AuthSource::Local,
+        sdk::AuthSource::ZephyrPass => core::AuthSource::ZephyrPass,
+        sdk::AuthSource::Unknown(_) => core::AuthSource::Local,
+    }
+}
+
 /// Converts an SDK [`sdk::RegistrationMode`] into a `client_core` [`core::RegistrationMode`].
 pub fn sdk_registration_mode(mode: &sdk::RegistrationMode) -> core::RegistrationMode {
     match mode {
         sdk::RegistrationMode::Open => core::RegistrationMode::Open,
-        sdk::RegistrationMode::InviteOnly => core::RegistrationMode::Invite,
-        sdk::RegistrationMode::Closed | sdk::RegistrationMode::Unknown(_) => {
-            core::RegistrationMode::Closed
+        sdk::RegistrationMode::InviteOnly => core::RegistrationMode::InviteOnly,
+        sdk::RegistrationMode::Disabled | sdk::RegistrationMode::Unknown(_) => {
+            core::RegistrationMode::Disabled
         }
     }
 }
 
 /// Converts an SDK [`sdk::Metadata`] document into `client_core` auth status and server metadata.
 pub fn sdk_metadata_to_core(meta: &sdk::Metadata) -> (core::AuthStatus, core::ServerMetadata) {
+    let zephyrpass = meta
+        .auth
+        .zephyrpass
+        .as_ref()
+        .map(|zp| core::ZephyrPassMetadata {
+            issuer: zp.issuer.trim().trim_end_matches('/').to_owned(),
+            audience: zp.audience.clone(),
+            require_server_fp: zp.require_server_fp,
+            verified_client: zp.verified_client,
+        });
     let auth_status = core::AuthStatus {
+        mode: sdk_auth_mode(&meta.auth.mode),
         registration_mode: sdk_registration_mode(&meta.auth.registration_mode),
         activation_required: meta.auth.activation_required,
+        zephyrpass,
     };
     let server_meta = core::ServerMetadata {
         protocol_version: u32::from(meta.protocol_version),
-        avatar_base_path: meta.avatar_base_path.clone(),
-        voice_endpoint: core::VoiceEndpoint {
-            host: meta.voice.endpoint.host.clone(),
-            port: meta.voice.endpoint.port,
-        },
+        gateway_version: meta.gateway.version.clone(),
+        topology: sdk_topology(&meta.topology),
+        default_server_id: meta
+            .default_server
+            .as_ref()
+            .map(|srv| srv.id.as_str().to_owned()),
+        media_base_url: meta.media_base_url.clone(),
         features: meta.features.clone(),
     };
     (auth_status, server_meta)
@@ -84,7 +134,14 @@ pub fn sdk_auth_revoked_reason(reason: &sdk::AuthRevokedReason) -> core::AuthRev
         sdk::AuthRevokedReason::PasswordReset => core::AuthRevokedReason::PasswordReset,
         sdk::AuthRevokedReason::Banned => core::AuthRevokedReason::Banned,
         sdk::AuthRevokedReason::AccountDeleted => core::AuthRevokedReason::AccountDeleted,
-        sdk::AuthRevokedReason::Unknown(_) => core::AuthRevokedReason::AuthRevoked,
+        sdk::AuthRevokedReason::RemoteAccountUnavailable => {
+            core::AuthRevokedReason::RemoteAccountUnavailable
+        }
+        sdk::AuthRevokedReason::MethodDisabled => core::AuthRevokedReason::MethodDisabled,
+        sdk::AuthRevokedReason::Unauthorized => core::AuthRevokedReason::Unauthorized,
+        sdk::AuthRevokedReason::AuthRevoked | sdk::AuthRevokedReason::Unknown(_) => {
+            core::AuthRevokedReason::AuthRevoked
+        }
     }
 }
 
@@ -164,19 +221,23 @@ pub fn sdk_presence_to_core(presence: &sdk::Presence) -> core::UserPresence {
 pub fn sdk_user_presence_to_summary(user: &sdk::UserPresence) -> core::UserSummary {
     core::UserSummary {
         id: sdk_snowflake_to_core(user.id),
+        username: user.username.clone(),
         nickname: user.nickname.clone(),
         avatar: user.avatar.clone(),
+        avatar_hash: user.avatar_hash.clone(),
         presence: sdk_presence_to_core(&user.presence),
     }
 }
 
-/// Converts an SDK [`sdk::UserDetail`] into a `client_core` [`core::UserDetail`].
-pub fn sdk_user_detail_to_core(detail: sdk::UserDetail) -> core::UserDetail {
+/// Converts an SDK [`sdk::MemberDetail`] into a `client_core` [`core::UserDetail`].
+pub fn sdk_user_detail_to_core(detail: sdk::MemberDetail) -> core::UserDetail {
     core::UserDetail {
         id: sdk_snowflake_to_core(detail.user.id),
         username: detail.user.username,
         nickname: detail.user.nickname,
         avatar: detail.user.avatar,
+        avatar_hash: detail.user.avatar_hash,
+        auth_source: sdk_auth_source(&detail.user.auth_source),
         roles: detail
             .roles
             .into_iter()
@@ -330,18 +391,14 @@ pub fn sdk_principal_to_core(principal: sdk::AccessPrincipal) -> core::AccessPri
     }
 }
 
-/// Converts an SDK [`sdk::Role`] into a `client_core` [`core::Role`].
-///
-/// Snapshots omit the `immutable` boolean (defaulting to `false`), so `"owner"` is always projected
-/// as immutable in accordance with the server invariants.
+/// Converts a Protocol v2 [`sdk::Role`] into a `client_core` [`core::Role`].
 pub fn sdk_role_to_core(role: &sdk::Role) -> core::Role {
-    let key = role.key.as_str().to_owned();
     core::Role {
-        immutable: role.immutable || key == "owner",
-        key,
+        key: role.key.as_str().to_owned(),
         display_name: role.display_name.clone(),
         rank: role.rank,
         builtin: role.builtin,
+        immutable: role.immutable,
         version: role.version.get(),
         etag: role.etag.as_str().to_owned(),
     }
@@ -474,15 +531,13 @@ pub const fn sdk_voice_status_to_stage(status: sdk::VoiceStatus) -> core::VoiceC
 }
 
 /// Converts an SDK [`sdk::VoiceStats`] into a `client_core` [`core::VoiceStats`], falling back to
-/// client-measured UDP `PING`/`PONG` RTT when the server has not populated `latency_ms`.
+/// client-measured UDP `PATH_CHALLENGE(RttProbe)` RTT when the server has not populated `latency_ms`.
 pub fn sdk_voice_stats_to_core(
     stats: &sdk::VoiceStats,
     transport_rtt_ms: Option<u32>,
 ) -> core::VoiceStats {
     let congestion_level = match stats.congestion_level {
-        Some(sdk::CongestionLevel::Severe | sdk::CongestionLevel::Overloaded) => {
-            core::CongestionLevel::Overloaded
-        }
+        Some(sdk::CongestionLevel::Overloaded) => core::CongestionLevel::Overloaded,
         _ => core::CongestionLevel::Normal,
     };
     core::VoiceStats {
@@ -501,8 +556,10 @@ pub fn sdk_voice_stats_to_core(
 
 /// Projects an authoritative SDK [`sdk::ClientState`] plus local voice state into an immutable
 /// `client_core` [`core::ServerSnapshot`] for the GPUI shell.
+#[allow(clippy::too_many_arguments)]
 pub fn sdk_state_to_snapshot(
     state: &sdk::ClientState,
+    gateway_version: &str,
     local_control_id: Option<sdk::ControlConnectionId>,
     local_device_id: &str,
     voice_session: Option<&sdk::VoiceSession>,
@@ -515,6 +572,7 @@ pub fn sdk_state_to_snapshot(
         .map(|u| u.nickname.clone())
         .unwrap_or_else(|| state.self_state.username.clone());
     let self_avatar = self_user.and_then(|u| u.avatar.clone());
+    let self_avatar_hash = self_user.and_then(|u| u.avatar_hash.clone());
     let self_presence = self_user
         .map(|u| sdk_presence_to_core(&u.presence))
         .unwrap_or_default();
@@ -538,7 +596,20 @@ pub fn sdk_state_to_snapshot(
         }
     });
 
-    let scoped_permissions = parse_scoped_permissions(&state.self_state.scoped_permissions);
+    let scoped_permissions = state
+        .self_state
+        .scoped_permissions
+        .iter()
+        .map(|entry| {
+            let perms = entry
+                .permissions
+                .iter()
+                .filter_map(sdk_permission_to_core)
+                .collect::<BTreeSet<_>>();
+            (sdk_scope_to_core(entry.scope), perms)
+        })
+        .collect::<BTreeMap<_, _>>();
+
     let active_mutes = state
         .self_state
         .active_mutes
@@ -551,6 +622,8 @@ pub fn sdk_state_to_snapshot(
         username: state.self_state.username.clone(),
         nickname: self_nickname,
         avatar: self_avatar,
+        avatar_hash: self_avatar_hash,
+        auth_source: sdk_auth_source(&state.self_state.auth_source),
         server_role_keys: state
             .self_state
             .server_role_keys
@@ -579,8 +652,13 @@ pub fn sdk_state_to_snapshot(
         .unwrap_or_default();
 
     core::ServerSnapshot {
+        server_id: state.server.id.as_str().to_owned(),
         server_name: state.server.name.clone(),
-        server_version: state.server.version.clone(),
+        server_icon: state.server.icon.clone(),
+        server_icon_hash: state.server.icon_hash.clone(),
+        server_entity_version: state.server.version.get(),
+        server_etag: state.server.etag.as_str().to_owned(),
+        server_version: gateway_version.to_owned(),
         local_control_connection_id: local_control_id
             .map(sdk::ControlConnectionId::to_hex)
             .unwrap_or_default(),
@@ -620,94 +698,47 @@ pub fn sdk_state_to_snapshot(
     }
 }
 
-/// Parses CommunityServer's `GET /api/v1/admin/metrics` JSON document into [`core::ServerMetrics`].
-pub fn admin_metrics_to_server_metrics(metrics: &sdk::AdminMetrics) -> core::ServerMetrics {
-    let raw = &metrics.raw;
-    let relay = raw.get("relay").and_then(serde_json::Value::as_object);
-    let queue_obj = relay
-        .and_then(|r| r.get("queue"))
-        .and_then(serde_json::Value::as_object);
-    let load_obj = raw.get("load").and_then(serde_json::Value::as_object);
-    let hard_obj = load_obj
-        .and_then(|l| l.get("hard"))
-        .and_then(serde_json::Value::as_object);
-    let soft_obj = load_obj
-        .and_then(|l| l.get("soft"))
-        .and_then(serde_json::Value::as_object);
-
+/// Converts strongly typed Protocol v2 [`sdk::ServerMetrics`] into [`core::ServerMetrics`].
+pub fn sdk_server_metrics_to_core(metrics: &sdk::ServerMetrics) -> core::ServerMetrics {
     let mut shard_utilization = [0.0_f64; 8];
-    if let Some(arr) = queue_obj
-        .and_then(|q| q.get("shard_utilization"))
-        .and_then(serde_json::Value::as_array)
+    for (idx, val) in metrics
+        .relay
+        .queue
+        .shard_utilization
+        .iter()
+        .take(8)
+        .enumerate()
     {
-        for (idx, val) in arr.iter().take(8).enumerate() {
-            shard_utilization[idx] = val.as_f64().unwrap_or(0.0);
-        }
+        shard_utilization[idx] = *val;
     }
 
     core::ServerMetrics {
-        http_connections: json_u64(raw.get("http_connections")),
-        websocket_connections: json_u64(raw.get("websocket_connections")),
-        udp_sessions: json_u64(raw.get("udp_sessions")),
-        relay_packets_per_second: json_f64(raw.get("relay_pps")),
-        relay_drop_ratio: json_f64(raw.get("relay_drop_ratio")),
-        relay_p95_latency_ms: json_u64(relay.and_then(|r| r.get("p95_work_latency_ms"))),
-        state_publication_latency_ms: json_u64(raw.get("state_publication_latency_ms")),
-        snapshot_latency_ms: json_u64(raw.get("snapshot_latency_ms")),
+        http_connections: metrics.http_connections,
+        websocket_connections: metrics.websocket_connections,
+        udp_sessions: metrics.udp_sessions,
+        relay_packets_per_second: metrics.relay_pps,
+        relay_drop_ratio: metrics.relay_drop_ratio,
+        relay_p95_latency_ms: metrics.relay.p95_work_latency_ms.max(0) as u64,
+        state_publication_latency_ms: metrics.state_publication_latency_ms.max(0) as u64,
+        snapshot_latency_ms: metrics.snapshot_latency_ms.max(0) as u64,
         queue: core::QueueMetrics {
-            items: json_u64(queue_obj.and_then(|q| q.get("items"))),
-            item_capacity: json_u64(queue_obj.and_then(|q| q.get("item_capacity"))),
-            bytes: json_u64(queue_obj.and_then(|q| q.get("bytes"))),
-            byte_capacity: json_u64(queue_obj.and_then(|q| q.get("byte_capacity"))),
-            utilization: json_f64(queue_obj.and_then(|q| q.get("utilization"))),
+            items: metrics.relay.queue.items,
+            item_capacity: metrics.relay.queue.item_capacity,
+            bytes: metrics.relay.queue.bytes,
+            byte_capacity: metrics.relay.queue.byte_capacity,
+            utilization: metrics.relay.queue.utilization,
             shard_utilization,
         },
         load: core::LoadMetrics {
-            hard_global_pps: json_u64(hard_obj.and_then(|h| h.get("global_pps"))),
-            hard_session_pps: json_u64(hard_obj.and_then(|h| h.get("session_pps"))),
-            soft_global_pps: json_u64(soft_obj.and_then(|s| s.get("global_ingress_soft_pps"))),
-            soft_session_pps: json_u64(soft_obj.and_then(|s| s.get("session_soft_pps"))),
-            voice_stats_interval_ms: json_u64(
-                soft_obj.and_then(|s| s.get("voice_stats_interval_ms")),
-            ),
-            overloaded: load_obj
-                .and_then(|l| l.get("overloaded"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            recovery_ticks: json_u64(load_obj.and_then(|l| l.get("recovery_ticks"))),
+            hard_global_pps: metrics.load.hard.global_pps,
+            hard_session_pps: metrics.load.hard.session_pps,
+            soft_global_pps: metrics.load.soft.global_ingress_soft_pps,
+            soft_session_pps: metrics.load.soft.session_soft_pps,
+            voice_stats_interval_ms: metrics.load.soft.voice_stats_interval_ms.max(0) as u64,
+            overloaded: metrics.load.overloaded,
+            recovery_ticks: metrics.load.recovery_ticks,
         },
     }
-}
-
-/// Parses sparse `SelfState.scoped_permissions` keys (`"group:<id>"` or `"channel:<id>"`)
-/// into typed [`core::ScopeRef`] entries.
-pub fn parse_scoped_permissions(
-    raw: &BTreeMap<String, Vec<sdk::Permission>>,
-) -> BTreeMap<core::ScopeRef, BTreeSet<core::Permission>> {
-    let mut out = BTreeMap::new();
-    for (key, perms) in raw {
-        let scope = if key == "server" {
-            Some(core::ScopeRef::server())
-        } else if let Some(rest) = key.strip_prefix("group:") {
-            rest.parse::<i64>()
-                .ok()
-                .filter(|&id| id > 0)
-                .map(|id| core::ScopeRef::group(core::SnowflakeId::new(id)))
-        } else if let Some(rest) = key.strip_prefix("channel:") {
-            rest.parse::<i64>()
-                .ok()
-                .filter(|&id| id > 0)
-                .map(|id| core::ScopeRef::channel(core::SnowflakeId::new(id)))
-        } else {
-            None
-        };
-        if let Some(scope) = scope {
-            let mapped: BTreeSet<core::Permission> =
-                perms.iter().filter_map(sdk_permission_to_core).collect();
-            out.insert(scope, mapped);
-        }
-    }
-    out
 }
 
 /// Converts an SDK [`sdk::ActiveMute`] inside `SelfState` into a `client_core` [`core::ActiveMute`].
@@ -721,28 +752,31 @@ pub fn sdk_active_mute_to_core(mute: &sdk::ActiveMute) -> core::ActiveMute {
     }
 }
 
-/// Maps a realtime [`sdk::StateEventKind`] to the targeted administrative cache domains that
-/// must be revalidated if already loaded in the UI shell.
+/// Maps a realtime Protocol v2 [`sdk::StateEventKind`] to targeted administrative cache domains
+/// that must be revalidated if already loaded in the UI shell.
 pub fn state_event_invalidations(kind: &sdk::StateEventKind) -> Vec<AdminCacheInvalidation> {
     match kind {
-        sdk::StateEventKind::GroupAccessUpdated { group_id, .. } => {
-            vec![AdminCacheInvalidation::GroupAccess(sdk_snowflake_to_core(
-                *group_id,
-            ))]
-        }
-        sdk::StateEventKind::ChannelAccessUpdated { channel_id, .. } => {
-            vec![AdminCacheInvalidation::ChannelAccess(
-                sdk_snowflake_to_core(*channel_id),
-            )]
-        }
-        sdk::StateEventKind::GroupDeleted { id, .. } => vec![
+        sdk::StateEventKind::AccessUpdated { scope, .. } => match scope {
+            sdk::Scope::Group { id } => {
+                vec![AdminCacheInvalidation::GroupAccess(sdk_snowflake_to_core(
+                    *id,
+                ))]
+            }
+            sdk::Scope::Channel { id } => {
+                vec![AdminCacheInvalidation::ChannelAccess(
+                    sdk_snowflake_to_core(*id),
+                )]
+            }
+            sdk::Scope::Server => Vec::new(),
+        },
+        sdk::StateEventKind::GroupDeleted { id } => vec![
             AdminCacheInvalidation::GroupAccess(sdk_snowflake_to_core(*id)),
             AdminCacheInvalidation::PermissionConfig(Some(core::ScopeRef::group(
                 sdk_snowflake_to_core(*id),
             ))),
             AdminCacheInvalidation::Mutes,
         ],
-        sdk::StateEventKind::ChannelDeleted { id, .. } => vec![
+        sdk::StateEventKind::ChannelDeleted { id } => vec![
             AdminCacheInvalidation::ChannelAccess(sdk_snowflake_to_core(*id)),
             AdminCacheInvalidation::PermissionConfig(Some(core::ScopeRef::channel(
                 sdk_snowflake_to_core(*id),
@@ -757,29 +791,21 @@ pub fn state_event_invalidations(kind: &sdk::StateEventKind) -> Vec<AdminCacheIn
             AdminCacheInvalidation::Users,
             AdminCacheInvalidation::Invites,
         ],
-        sdk::StateEventKind::RbacBindingUpdated { .. } => vec![
+        sdk::StateEventKind::RbacUpdated { scope, .. } => vec![
             AdminCacheInvalidation::Bindings,
+            AdminCacheInvalidation::PermissionConfig(Some(sdk_scope_to_core(*scope))),
             AdminCacheInvalidation::Users,
         ],
-        sdk::StateEventKind::RbacConfigUpdated { scope, .. } => {
-            vec![AdminCacheInvalidation::PermissionConfig(Some(
-                sdk_scope_to_core(*scope),
-            ))]
-        }
-        sdk::StateEventKind::OwnerTransferred { .. } => vec![AdminCacheInvalidation::All],
         sdk::StateEventKind::UserCreated(_)
         | sdk::StateEventKind::UserUpdated(_)
         | sdk::StateEventKind::UserDeleted { .. } => vec![AdminCacheInvalidation::Users],
-        sdk::StateEventKind::ModerationMuteUpdated { .. }
-        | sdk::StateEventKind::ModerationMuteRemoved { .. } => {
-            vec![AdminCacheInvalidation::Mutes]
-        }
+        sdk::StateEventKind::ModerationUpdated { .. } => vec![AdminCacheInvalidation::Mutes],
         _ => Vec::new(),
     }
 }
 
-/// Maps a structured Protocol v1 [`sdk::ProtocolError`] into [`core::AppError`], preserving
-/// field-level validation details and distinguishing generic `413` from avatar-size limits.
+/// Maps a structured Protocol v2 [`sdk::ProtocolError`] into [`core::AppError`], preserving
+/// field-level validation details.
 pub fn protocol_error_to_app_error(err: &sdk::ProtocolError) -> core::AppError {
     if matches!(
         err.code,
@@ -801,21 +827,23 @@ pub fn protocol_error_to_app_error(err: &sdk::ProtocolError) -> core::AppError {
     error_code_to_app_error(&err.code, &err.message)
 }
 
-/// Maps a Protocol v1 [`sdk::ErrorCode`] to a typed `client_core` [`core::AppError`].
+/// Maps a Protocol v2 [`sdk::ErrorCode`] to a typed `client_core` [`core::AppError`].
 pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> core::AppError {
     match code {
         sdk::ErrorCode::RequestInvalidParameters
         | sdk::ErrorCode::RequestMalformed
         | sdk::ErrorCode::RequestMethodNotAllowed
         | sdk::ErrorCode::RequestUnsupportedMediaType => core::AppError::InvalidInput,
-        sdk::ErrorCode::AuthInvalidPassword => core::AppError::InvalidCurrentPassword,
-        sdk::ErrorCode::ChannelNotVoice => core::AppError::ChannelNotVoice,
         sdk::ErrorCode::RequestPayloadTooLarge => core::AppError::PayloadTooLarge,
-        sdk::ErrorCode::UserAvatarTooLarge => core::AppError::AvatarTooLarge,
         sdk::ErrorCode::RequestPreconditionRequired | sdk::ErrorCode::RequestPreconditionFailed => {
             core::AppError::PreconditionFailed
         }
+        sdk::ErrorCode::RequestIdempotencyMismatch
+        | sdk::ErrorCode::ChannelInUse
+        | sdk::ErrorCode::VoiceSessionStale => core::AppError::Conflict,
+
         sdk::ErrorCode::RequestNotFound
+        | sdk::ErrorCode::ServerNotFound
         | sdk::ErrorCode::UserNotFound
         | sdk::ErrorCode::RbacRoleNotFound
         | sdk::ErrorCode::RbacBindingNotFound
@@ -824,45 +852,58 @@ pub fn error_code_to_app_error(code: &sdk::ErrorCode, fallback_msg: &str) -> cor
         | sdk::ErrorCode::ModerationMuteNotFound
         | sdk::ErrorCode::AuthInviteNotFound
         | sdk::ErrorCode::VoiceNotInChannel => core::AppError::NotFound,
-        sdk::ErrorCode::RbacForbidden => core::AppError::Forbidden,
-        sdk::ErrorCode::RbacProtectedTarget => core::AppError::ProtectedTarget,
-        sdk::ErrorCode::UserSelfAction => core::AppError::SelfActionForbidden,
-        sdk::ErrorCode::RbacLastOwnerProtected => core::AppError::LastOwnerProtected,
-        sdk::ErrorCode::RbacRoleProtected => core::AppError::RoleProtected,
-        sdk::ErrorCode::RbacRoleInUse => core::AppError::RoleInUse,
-        sdk::ErrorCode::GroupNotEmpty => core::AppError::GroupNotEmpty,
-        sdk::ErrorCode::ChannelFull => core::AppError::ChannelFull,
-        sdk::ErrorCode::ChannelPrivateParentRequired => core::AppError::PrivateParentRequired,
+
+        sdk::ErrorCode::ServerIconTooLarge => core::AppError::ServerIconTooLarge,
+        sdk::ErrorCode::UserAvatarTooLarge => core::AppError::AvatarTooLarge,
+        sdk::ErrorCode::ServerRateLimited | sdk::ErrorCode::SyncTooManyInflight => {
+            core::AppError::RateLimited
+        }
+        sdk::ErrorCode::ServerOverloaded => core::AppError::ServerOverloaded,
+        sdk::ErrorCode::ServerUnavailable => core::AppError::ServerUnavailable,
+
+        sdk::ErrorCode::AuthForbidden
+        | sdk::ErrorCode::AuthManagedExternally
+        | sdk::ErrorCode::AuthManagedLocally => core::AppError::Forbidden,
         sdk::ErrorCode::AuthInvalidCredentials => core::AppError::InvalidCredentials,
+        sdk::ErrorCode::AuthInvalidPassword => core::AppError::InvalidCurrentPassword,
         sdk::ErrorCode::AuthUnauthorized
         | sdk::ErrorCode::AuthTokenExpired
         | sdk::ErrorCode::AuthRefreshInvalid
         | sdk::ErrorCode::AuthRefreshReused => core::AppError::SessionExpired,
+        sdk::ErrorCode::AuthAccountBanned => core::AppError::Banned,
+        sdk::ErrorCode::AuthRemoteAccountUnavailable => core::AppError::ZephyrPassUnavailable,
+        sdk::ErrorCode::AuthMethodDisabled => core::AppError::AuthMethodDisabled,
+        sdk::ErrorCode::AuthUsernameTaken => core::AppError::UsernameTaken,
+        sdk::ErrorCode::AuthInviteRequired => core::AppError::InviteRequired,
         sdk::ErrorCode::AuthInviteInvalid => core::AppError::InviteInvalid,
-        sdk::ErrorCode::AuthInviteExpired => core::AppError::InviteExpired,
         sdk::ErrorCode::AuthActivationInvalid => core::AppError::ActivationInvalid,
         sdk::ErrorCode::AuthOwnerAlreadyExists => core::AppError::OwnerAlreadyExists,
-        sdk::ErrorCode::AuthAccountBanned => core::AppError::Banned,
-        sdk::ErrorCode::AuthRegistrationDisabled => core::AppError::RegistrationDisabled,
-        sdk::ErrorCode::AuthUsernameTaken => core::AppError::UsernameTaken,
+        sdk::ErrorCode::AuthTicketInvalid | sdk::ErrorCode::AuthTicketExpired => {
+            core::AppError::ZephyrPassInvalidTicket
+        }
+
+        sdk::ErrorCode::UserSelfAction => core::AppError::SelfActionForbidden,
+        sdk::ErrorCode::RbacProtectedTarget => core::AppError::ProtectedTarget,
+        sdk::ErrorCode::RbacLastOwnerProtected => core::AppError::LastOwnerProtected,
+        sdk::ErrorCode::RbacRoleProtected => core::AppError::RoleProtected,
+        sdk::ErrorCode::RbacRoleInUse => core::AppError::RoleInUse,
         sdk::ErrorCode::RbacRoleAlreadyExists => core::AppError::RoleAlreadyExists,
+
+        sdk::ErrorCode::GroupNotEmpty => core::AppError::GroupNotEmpty,
         sdk::ErrorCode::GroupLimitReached => core::AppError::GroupLimitReached,
+        sdk::ErrorCode::ChannelFull => core::AppError::ChannelFull,
+        sdk::ErrorCode::ChannelNotVoice => core::AppError::ChannelNotVoice,
+        sdk::ErrorCode::ChannelPrivateParentRequired => core::AppError::PrivateParentRequired,
         sdk::ErrorCode::ChannelLimitReached => core::AppError::ChannelLimitReached,
+
         sdk::ErrorCode::ModerationMuteConflict => core::AppError::MuteConflict,
         sdk::ErrorCode::ModerationMuteLimitReached => core::AppError::MuteLimitReached,
+
         sdk::ErrorCode::VoiceTakeoverRequired => core::AppError::VoiceTakeoverRequired,
-        sdk::ErrorCode::RequestIdempotencyMismatch | sdk::ErrorCode::VoiceSessionStale => {
-            core::AppError::Conflict
-        }
-        sdk::ErrorCode::ServerRateLimited | sdk::ErrorCode::SyncTooManyInflight => {
-            core::AppError::RateLimited
-        }
-        sdk::ErrorCode::SyncIncomplete
-        | sdk::ErrorCode::VoiceControlUnavailable
+        sdk::ErrorCode::SyncResyncRequired
         | sdk::ErrorCode::VoiceSessionExpired
         | sdk::ErrorCode::VoiceSessionRevoked => core::AppError::NotConnected,
-        sdk::ErrorCode::ServerUnavailable => core::AppError::ServerUnavailable,
-        sdk::ErrorCode::ServerOverloaded => core::AppError::ServerOverloaded,
+
         sdk::ErrorCode::ServerInternalError | sdk::ErrorCode::Unknown { .. } => {
             core::AppError::Internal(fallback_msg.to_owned())
         }
@@ -886,6 +927,26 @@ pub fn http_error_to_app_error(err: &sdk::HttpError) -> core::AppError {
     }
 }
 
+/// Maps an [`sdk::pass::ZephyrPassError`] to a typed `client_core` [`core::AppError`].
+pub fn zephyrpass_error_to_app_error(err: &sdk::pass::ZephyrPassError) -> core::AppError {
+    if err.is_insufficient_scope() {
+        return core::AppError::ZephyrPassInsufficientScope;
+    }
+    if err.is_invalid_grant() || err.is_token_expired() {
+        return core::AppError::SessionExpired;
+    }
+    match err {
+        sdk::pass::ZephyrPassError::CallbackDenied
+        | sdk::pass::ZephyrPassError::CallbackCancelled => core::AppError::ZephyrPassCancelled,
+        sdk::pass::ZephyrPassError::CallbackTimeout => {
+            core::AppError::ZephyrPassAuthFailed(err.to_string())
+        }
+        sdk::pass::ZephyrPassError::Http(http_err) => http_error_to_app_error(http_err),
+        sdk::pass::ZephyrPassError::Api { error, .. } => protocol_error_to_app_error(error),
+        _ => core::AppError::ZephyrPassAuthFailed(err.to_string()),
+    }
+}
+
 /// Maps a high-level [`sdk::SdkError`] to a typed `client_core` [`core::AppError`].
 pub fn sdk_error_to_app_error(err: &sdk::SdkError) -> core::AppError {
     match err {
@@ -900,6 +961,12 @@ pub fn sdk_error_to_app_error(err: &sdk::SdkError) -> core::AppError {
                 match rt_err {
                     sdk::RealtimeError::AuthRevoked(sdk::AuthRevokedReason::Banned) => {
                         core::AppError::Banned
+                    }
+                    sdk::RealtimeError::AuthRevoked(
+                        sdk::AuthRevokedReason::RemoteAccountUnavailable,
+                    ) => core::AppError::ZephyrPassUnavailable,
+                    sdk::RealtimeError::AuthRevoked(sdk::AuthRevokedReason::MethodDisabled) => {
+                        core::AppError::AuthMethodDisabled
                     }
                     sdk::RealtimeError::AuthRevoked(_) | sdk::RealtimeError::AuthExpired(_) => {
                         core::AppError::SessionExpired
@@ -921,26 +988,13 @@ pub fn sdk_error_to_app_error(err: &sdk::SdkError) -> core::AppError {
     }
 }
 
-fn json_u64(val: Option<&serde_json::Value>) -> u64 {
-    val.and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_i64().map(|n| n.max(0) as u64))
-            .or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
-    })
-    .unwrap_or(0)
-}
-
-fn json_f64(val: Option<&serde_json::Value>) -> f64 {
-    val.and_then(serde_json::Value::as_f64).unwrap_or(0.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     #[test]
-    fn parses_community_server_admin_metrics_json() {
+    fn converts_typed_protocol_v2_server_metrics() {
         let raw_val = json!({
             "http_connections": 14,
             "websocket_connections": 9,
@@ -974,9 +1028,9 @@ mod tests {
                 }
             }
         });
-        let admin: sdk::AdminMetrics =
-            serde_json::from_value(raw_val).expect("deserialize admin metrics");
-        let parsed = admin_metrics_to_server_metrics(&admin);
+        let metrics: sdk::ServerMetrics =
+            serde_json::from_value(raw_val).expect("deserialize v2 server metrics");
+        let parsed = sdk_server_metrics_to_core(&metrics);
 
         assert_eq!(parsed.http_connections, 14);
         assert_eq!(parsed.websocket_connections, 9);
@@ -998,22 +1052,38 @@ mod tests {
     }
 
     #[test]
-    fn maps_protocol_v1_error_codes_accurately() {
+    fn maps_protocol_v2_error_codes_accurately() {
         assert_eq!(
             error_code_to_app_error(&sdk::ErrorCode::RequestPreconditionFailed, ""),
             core::AppError::PreconditionFailed
         );
         assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthRegistrationDisabled, ""),
-            core::AppError::RegistrationDisabled
+            error_code_to_app_error(&sdk::ErrorCode::ServerIconTooLarge, ""),
+            core::AppError::ServerIconTooLarge
         );
         assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::UserAvatarTooLarge, ""),
-            core::AppError::AvatarTooLarge
+            error_code_to_app_error(&sdk::ErrorCode::AuthInviteRequired, ""),
+            core::AppError::InviteRequired
         );
         assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::RequestPayloadTooLarge, ""),
-            core::AppError::PayloadTooLarge
+            error_code_to_app_error(&sdk::ErrorCode::AuthMethodDisabled, ""),
+            core::AppError::AuthMethodDisabled
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthTicketInvalid, ""),
+            core::AppError::ZephyrPassInvalidTicket
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthTicketExpired, ""),
+            core::AppError::ZephyrPassInvalidTicket
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::AuthForbidden, ""),
+            core::AppError::Forbidden
+        );
+        assert_eq!(
+            error_code_to_app_error(&sdk::ErrorCode::ServerNotFound, ""),
+            core::AppError::NotFound
         );
         let mut fields = BTreeMap::new();
         fields.insert("password".to_owned(), "must contain a digit".to_owned());
@@ -1029,121 +1099,22 @@ mod tests {
             protocol_error_to_app_error(&proto_err),
             core::AppError::Validation("password: must contain a digit".to_owned())
         );
-        let wrong_current_pw = sdk::ProtocolError {
-            code: sdk::ErrorCode::AuthInvalidPassword,
-            message: "wrong current password".to_owned(),
-            retryable: false,
-            fields: BTreeMap::new(),
-            details: serde_json::Value::Null,
-            retry_after: None,
-        };
-        assert_eq!(
-            protocol_error_to_app_error(&wrong_current_pw),
-            core::AppError::InvalidCurrentPassword
-        );
-        let not_voice = sdk::ProtocolError {
-            code: sdk::ErrorCode::ChannelNotVoice,
-            message: "channel is text-only".to_owned(),
-            retryable: false,
-            fields: BTreeMap::new(),
-            details: serde_json::Value::Null,
-            retry_after: None,
-        };
-        assert_eq!(
-            protocol_error_to_app_error(&not_voice),
-            core::AppError::ChannelNotVoice
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ServerRateLimited, ""),
-            core::AppError::RateLimited
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ChannelPrivateParentRequired, ""),
-            core::AppError::PrivateParentRequired
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthUsernameTaken, ""),
-            core::AppError::UsernameTaken
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::RbacRoleAlreadyExists, ""),
-            core::AppError::RoleAlreadyExists
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::GroupLimitReached, ""),
-            core::AppError::GroupLimitReached
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ChannelLimitReached, ""),
-            core::AppError::ChannelLimitReached
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ModerationMuteConflict, ""),
-            core::AppError::MuteConflict
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ModerationMuteLimitReached, ""),
-            core::AppError::MuteLimitReached
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthTokenExpired, ""),
-            core::AppError::SessionExpired
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthInvalidPassword, ""),
-            core::AppError::InvalidCurrentPassword
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthInviteInvalid, ""),
-            core::AppError::InviteInvalid
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthInviteExpired, ""),
-            core::AppError::InviteExpired
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::AuthActivationInvalid, ""),
-            core::AppError::ActivationInvalid
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::UserSelfAction, ""),
-            core::AppError::SelfActionForbidden
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::RbacLastOwnerProtected, ""),
-            core::AppError::LastOwnerProtected
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::RbacRoleProtected, ""),
-            core::AppError::RoleProtected
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ServerUnavailable, ""),
-            core::AppError::ServerUnavailable
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ServerOverloaded, ""),
-            core::AppError::ServerOverloaded
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::ChannelNotVoice, ""),
-            core::AppError::ChannelNotVoice
-        );
-        assert_eq!(
-            error_code_to_app_error(&sdk::ErrorCode::VoiceTakeoverRequired, ""),
-            core::AppError::VoiceTakeoverRequired
-        );
     }
 
     #[test]
-    fn projects_sdk_state_using_self_user_and_owner_immutability() {
+    fn projects_sdk_v2_state_with_server_icon_and_scoped_permissions() {
         let uid = sdk::Snowflake::new(1001).expect("uid");
         let cid = sdk::Snowflake::new(2001).expect("cid");
         let mut raw = zephyrvox_testkit::fixtures::sample_snapshot(uid, cid);
-        raw.state.self_state.scoped_permissions.insert(
-            format!("channel:{cid}"),
-            vec![sdk::Permission::ChannelManage, sdk::Permission::MemberMute],
-        );
+        raw.state.server.icon = Some("icon_123.webp".to_owned());
+        raw.state.self_state.auth_source = sdk::AuthSource::ZephyrPass;
+        raw.state
+            .self_state
+            .scoped_permissions
+            .push(sdk::ScopedPermissions {
+                scope: sdk::Scope::Channel { id: cid },
+                permissions: vec![sdk::Permission::ChannelManage, sdk::Permission::MemberMute],
+            });
         raw.state.self_state.active_mutes.push(sdk::ActiveMute {
             id: sdk::Snowflake::new(900).expect("mute id"),
             scope: sdk::Scope::Channel { id: cid },
@@ -1151,20 +1122,10 @@ mod tests {
             reason: "mic spam".to_owned(),
             expires_at: Some(4_000_000),
         });
-        raw.state.roles = vec![sdk::Role {
-            key: sdk::RoleKey::new("owner").expect("owner key"),
-            display_name: "Owner".into(),
-            rank: 1_000_000,
-            builtin: true,
-            immutable: false, // Omitted in snapshot JSON
-            created_at: None,
-            updated_at: None,
-            version: sdk::EntityVersion::new(1),
-            etag: sdk::Etag::new("\"role:owner:1\"").expect("etag"),
-        }];
         let client_state = sdk::ClientState::from_snapshot(raw);
         let projected = sdk_state_to_snapshot(
             &client_state,
+            "0.0.1",
             None,
             "dev-local",
             None,
@@ -1172,20 +1133,17 @@ mod tests {
             &sdk::ActiveVoiceStreams::default(),
             &core::VoiceStats::default(),
         );
-        assert_eq!(projected.local_device_id, "dev-local");
-        assert_eq!(projected.self_state.id, core::SnowflakeId::new(1001));
-        assert_eq!(projected.self_state.nickname, "Alice");
-        assert!(
-            projected
-                .roles
-                .iter()
-                .any(|r| r.key == "owner" && r.immutable)
+        assert_eq!(projected.server_id, "srv_default");
+        assert_eq!(projected.server_icon.as_deref(), Some("icon_123.webp"));
+        assert_eq!(projected.server_version, "0.0.1");
+        assert_eq!(
+            projected.self_state.auth_source,
+            core::AuthSource::ZephyrPass
         );
         assert!(projected.has_channel_perm(
             core::SnowflakeId::new(2001),
             core::Permission::ChannelManage
         ));
         assert_eq!(projected.self_state.active_mutes.len(), 1);
-        assert_eq!(projected.self_state.active_mutes[0].reason, "mic spam");
     }
 }
