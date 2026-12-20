@@ -3,6 +3,7 @@
 use crate::activity_fsm::PublishedActivity;
 use crate::audio_engine::AudioEngine;
 use crate::avatar_cache::AvatarCache;
+use crate::cloud_sync::CloudSyncController;
 use crate::convert::{
     card_to_sdk, sdk_auth_revoked_reason, sdk_error_to_app_error, sdk_metadata_to_core,
     sdk_state_to_snapshot, sdk_voice_stats_to_core, state_event_invalidations,
@@ -49,6 +50,8 @@ pub struct RuntimeShared {
     pub(crate) settings: Arc<SettingsStore>,
     /// Disk-backed, singleflight-deduplicated cache for downloaded avatars and server icons.
     pub(crate) avatar_cache: Arc<AvatarCache>,
+    /// Single-flight ZephyrPass cloud-sync coordinator for settings and server profiles.
+    pub(crate) cloud_sync: Arc<CloudSyncController>,
     /// Desktop ZephyrPass OAuth 2.0 session manager and ticket exchange controller.
     pub(crate) zephyrpass: Arc<ZephyrPassManager>,
     /// Background Velopack update checker and staged installer controller.

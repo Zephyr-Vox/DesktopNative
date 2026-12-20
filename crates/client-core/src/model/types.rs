@@ -90,6 +90,9 @@ pub struct ZephyrPassSessionSummary {
     pub scopes: Vec<String>,
     /// Whether the active session holds the `services` scope required for ticket minting.
     pub has_services_scope: bool,
+    /// Whether the active session holds the `sync` scope required for cloud settings/server sync.
+    #[serde(default)]
+    pub has_sync_scope: bool,
 }
 
 /// Registration policy advertised by `GET /api/v2/metadata`.
@@ -2074,6 +2077,12 @@ pub enum AppError {
     /// ZephyrPass session lacks the `services` scope needed for ticket minting; re-consent required.
     #[error("ZephyrPass session requires re-authorization for service access")]
     ZephyrPassInsufficientScope,
+    /// ZephyrPass session lacks the `sync` scope needed for cloud sync; incremental consent required.
+    #[error("ZephyrPass session requires authorization for cloud sync")]
+    ZephyrPassSyncInsufficientScope,
+    /// Remote cloud-sync document uses a higher schema version than this client supports.
+    #[error("cloud sync data was written by a newer version of ZephyrVox")]
+    ZephyrPassSyncSchemaTooNew,
     /// General ZephyrPass OAuth or API error detail.
     #[error("ZephyrPass error: {0}")]
     ZephyrPassAuthFailed(String),

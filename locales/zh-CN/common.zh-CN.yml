@@ -56,6 +56,7 @@ app:
     add_server: "添加服务器"
     zephyrpass_account: "ZephyrPass 通行证"
     zephyrpass_not_signed_in: "未登录"
+    zephyrpass_settings: "通行证与云同步设置"
     app_settings: "应用设置"
     debug_panel: "UI 调试面板 (F12)"
   title_bar:
@@ -92,6 +93,8 @@ app:
     transfer_ownership_desc: "转让后你的账号将立即变为普通成员，新所有者名下的所有禁言也会被清除，此操作无法撤销"
     remove_server_title: "移除服务器"
     remove_server_desc: "将从此设备移除此服务器的连接配置，之后可随时通过服务器卡片链接重新添加"
+    clear_cloud_sync_title: "清空云端同步数据"
+    clear_cloud_sync_desc: "将删除 ZephyrPass 账号中存储的全部云端设置与服务器列表，并关闭本机云同步。本机现有的设置和服务器不会被删除"
   close_dialog:
     title: "关闭主窗口时"
     hide_to_tray: "最小化到系统托盘"

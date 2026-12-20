@@ -56,6 +56,8 @@ app:
     zephyrpass_invalid_ticket: "ZephyrPass 通行证票据无效或已过期，请重试登录"
     zephyrpass_cancelled: "已取消 ZephyrPass 通行证登录"
     zephyrpass_insufficient_scope: "当前通行证授权缺少“跨服务访问”权限，请重新授权后继续"
+    zephyrpass_sync_insufficient_scope: "云同步需要 ZephyrPass 通行证的“云同步”权限，请授权后继续"
+    zephyrpass_sync_schema_too_new: "云端同步数据由更新版本的 ZephyrVox 写入，请更新客户端后继续同步"
     zephyrpass_auth_failed: "ZephyrPass 通行证登录失败"
     avatar_too_large: "所选图片超过 10 MiB 头像上限，请更换较小的图片"
     server_icon_too_large: "所选图标超过服务器大小上限，请更换较小的图片"

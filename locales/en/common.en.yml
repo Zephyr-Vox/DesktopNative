@@ -56,6 +56,7 @@ app:
     add_server: "Add Server"
     zephyrpass_account: "ZephyrPass"
     zephyrpass_not_signed_in: "Not signed in"
+    zephyrpass_settings: "ZephyrPass Settings"
     app_settings: "App Settings"
     debug_panel: "UI Debug Panel (F12)"
   title_bar:
@@ -92,6 +93,8 @@ app:
     transfer_ownership_desc: "Transferring ownership makes your account a regular Member immediately and clears all mutes on the new Owner. This can't be undone."
     remove_server_title: "Remove Server"
     remove_server_desc: "Removes this server's connection settings from this device. You can add it back anytime with a ServerCard link."
+    clear_cloud_sync_title: "Clear Cloud Sync Data"
+    clear_cloud_sync_desc: "Deletes all synced settings and server lists stored in your ZephyrPass account and turns off cloud sync on this device. Your local settings and servers stay untouched."
   close_dialog:
     title: "When Closing Window"
     hide_to_tray: "Minimize to System Tray"

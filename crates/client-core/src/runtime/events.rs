@@ -1,9 +1,9 @@
 //! Event, telemetry, and local control message contracts between Runtime and UI Shell.
 
 use crate::model::{
-    AppError, AppUpdateState, AudioDeviceEntry, DebugSimulationState, DesktopAudioSourceEntry,
-    LocalAudioSettings, LocalUserAudio, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId,
-    SoundCue, VoiceStats, ZephyrPassSessionSummary,
+    AppError, AppUpdateState, AudioDeviceEntry, ClientSettings, CloudSyncStatus,
+    DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio, ScopeRef,
+    ServerProfile, ServerSnapshot, SnowflakeId, SoundCue, VoiceStats, ZephyrPassSessionSummary,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -80,6 +80,10 @@ pub enum RuntimeEvent {
     },
     /// Active desktop ZephyrPass OAuth sessions changed (sign-in, profile refresh, or sign-out).
     ZephyrPassSessionsChanged(Vec<ZephyrPassSessionSummary>),
+    /// Desktop ZephyrPass cloud-sync status changed.
+    CloudSyncStatusChanged(CloudSyncStatus),
+    /// Portable desktop settings were updated from ZephyrPass cloud sync and should be live-applied.
+    SettingsSynced(Box<ClientSettings>),
     /// Live upload progress for the local user's avatar upload (`0.0..=100.0`, `None` when idle).
     AvatarUploadProgress {
         /// Local server profile identifier.

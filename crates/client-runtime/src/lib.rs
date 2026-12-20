@@ -7,6 +7,7 @@
 pub mod activity_fsm;
 pub mod audio_engine;
 mod avatar_cache;
+mod cloud_sync;
 pub mod convert;
 mod credentials;
 mod persistence;
@@ -19,6 +20,7 @@ mod zephyrpass;
 pub use audio_engine::{AudioEngine, AudioKitEngine, AudioRuntimeCallback, StubAudioEngine};
 
 use crate::avatar_cache::AvatarCache;
+use crate::cloud_sync::CloudSyncController;
 use crate::persistence::{REGISTRY_VERSION, SettingsStore, load_registry};
 use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
@@ -122,6 +124,7 @@ impl SdkRuntime {
         let registry_path = app_dirs.as_ref().map(|dirs| dirs.servers_file());
         let settings_path = app_dirs.as_ref().map(|dirs| dirs.settings_file());
         let avatars_dir = app_dirs.as_ref().map(|dirs| dirs.avatars_dir());
+        let sync_state_path = app_dirs.as_ref().map(|dirs| dirs.sync_state_file());
 
         let persisted = registry_path
             .as_deref()
@@ -135,8 +138,10 @@ impl SdkRuntime {
         settings.spawn_writer(&tokio_handle);
         let initial_settings = settings.snapshot();
         let initial_audio = initial_settings.audio;
+        let initial_cloud_sync_enabled = initial_settings.cloud_sync.enabled;
         let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
+        let cloud_sync = CloudSyncController::load(sync_state_path);
         let zephyrpass = ZephyrPassManager::new(
             Arc::clone(&config.platform.secrets),
             persisted.device_id.clone(),
@@ -169,6 +174,7 @@ impl SdkRuntime {
             registry_path,
             settings,
             avatar_cache,
+            cloud_sync,
             zephyrpass,
             updater,
             http_transport: config.http_transport,
@@ -276,9 +282,14 @@ impl SdkRuntime {
             });
         }
 
-        // Start OS platform capability listeners and background auto-update loop.
+        // Start OS platform capability listeners, background auto-update loop, and cloud sync.
         start_platform_bridges(&shared);
         shared.updater.start_background_loop(&shared);
+        if initial_cloud_sync_enabled {
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_millis(800));
+        }
 
         let runtime: RuntimeHandle = Arc::new(Self {
             shared,

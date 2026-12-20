@@ -7,11 +7,11 @@
 use crate::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
     AuthRevokedReason, AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings,
-    CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite,
-    DebugSimulationState, DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission,
-    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard, ServerMetrics,
-    ServerProfile, ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail,
-    ZephyrPassSessionSummary,
+    CloudSyncStatus, CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput,
+    CreatedInvite, DebugSimulationState, DesktopAudioSourceEntry, Invite, MockPersona, Mute,
+    MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef,
+    ServerCard, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId, UpdateChannelInput,
+    UpdateGroupInput, UserDetail, ZephyrPassSessionSummary,
 };
 use crate::runtime::channel::{BoxFuture, EventReceiver, WatchReceiver};
 use crate::runtime::events::{LocalAudioCommand, RuntimeEvent, VoiceTelemetry};
@@ -71,6 +71,9 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Returns all currently signed-in desktop ZephyrPass OAuth sessions.
     fn initial_zephyrpass_sessions(&self) -> Vec<ZephyrPassSessionSummary>;
 
+    /// Returns the current desktop ZephyrPass cloud-sync status snapshot.
+    fn initial_cloud_sync_status(&self) -> CloudSyncStatus;
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -102,10 +105,14 @@ pub trait ClientRuntime: Send + Sync + 'static {
     // -----------------------------------------------------------------------
 
     /// Starts an interactive browser OAuth 2.0 + PKCE login flow for `issuer`.
+    ///
+    /// When `include_sync_scope` is `true`, requests progressive `sync` consent alongside default
+    /// desktop scopes so cloud settings/server synchronization can run immediately.
     fn start_zephyrpass_login(
         &self,
         issuer: String,
         client_id: Option<String>,
+        include_sync_scope: bool,
     ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>>;
 
     /// Cancels any in-flight interactive browser login waiter for `issuer`.
@@ -113,6 +120,13 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Revokes and removes the local desktop ZephyrPass session for `issuer`.
     fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>>;
+
+    /// Runs an immediate ZephyrPass cloud synchronization round-trip for enabled namespaces.
+    fn sync_cloud_now(&self) -> BoxFuture<'_, Result<CloudSyncStatus, AppError>>;
+
+    /// Deletes all remote ZephyrPass cloud-sync buckets for the active account while keeping local
+    /// settings and server profiles intact.
+    fn clear_cloud_sync_data(&self) -> BoxFuture<'_, Result<(), AppError>>;
 
     /// Adds a new community server profile from a parsed [`ServerCard`].
     fn add_server(&self, card: ServerCard) -> BoxFuture<'_, Result<ServerProfile, AppError>>;

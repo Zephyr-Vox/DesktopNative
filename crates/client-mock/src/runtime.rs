@@ -168,6 +168,7 @@ struct MockRuntimeInner {
     backend: Mutex<MockBackend>,
     settings: Mutex<ClientSettings>,
     zephyrpass_sessions: Mutex<BTreeMap<String, ZephyrPassSessionSummary>>,
+    cloud_sync_status: Mutex<CloudSyncStatus>,
     avatars: Mutex<BTreeMap<(String, String), AvatarAsset>>,
     avatar_seq: AtomicU64,
     active_server_id: Mutex<String>,
@@ -366,6 +367,7 @@ impl MockRuntime {
             backend: Mutex::new(backend),
             settings: Mutex::new(ClientSettings::default()),
             zephyrpass_sessions: Mutex::new(BTreeMap::new()),
+            cloud_sync_status: Mutex::new(CloudSyncStatus::default()),
             avatars: Mutex::new(BTreeMap::new()),
             avatar_seq: AtomicU64::new(1),
             active_server_id: Mutex::new(initial_server_id),
@@ -448,6 +450,14 @@ impl ClientRuntime for MockRuntime {
             .collect()
     }
 
+    fn initial_cloud_sync_status(&self) -> CloudSyncStatus {
+        self.inner
+            .cloud_sync_status
+            .lock()
+            .expect("mock cloud sync mutex poisoned")
+            .clone()
+    }
+
     fn send_audio_command(&self, _command: LocalAudioCommand) {
         // Headless mock runtime intentionally ignores hardware audio commands and sound cues.
     }
@@ -483,11 +493,21 @@ impl ClientRuntime for MockRuntime {
         &self,
         issuer: String,
         _client_id: Option<String>,
+        include_sync_scope: bool,
     ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>> {
         self.inner.run_rpc(move |inner| {
             let key = normalize_issuer_key(&issuer);
             if key.is_empty() {
                 return Err(AppError::InvalidInput);
+            }
+            let mut scopes = vec![
+                "openid".to_owned(),
+                "profile".to_owned(),
+                "services".to_owned(),
+                "offline_access".to_owned(),
+            ];
+            if include_sync_scope {
+                scopes.push("sync".to_owned());
             }
             let session = ZephyrPassSessionSummary {
                 issuer: key.clone(),
@@ -498,13 +518,9 @@ impl ClientRuntime for MockRuntime {
                     avatar_url: None,
                     email: Some("carol@zephyrvox.top".to_owned()),
                 },
-                scopes: vec![
-                    "openid".to_owned(),
-                    "profile".to_owned(),
-                    "services".to_owned(),
-                    "offline_access".to_owned(),
-                ],
+                scopes,
                 has_services_scope: true,
+                has_sync_scope: include_sync_scope,
             };
             inner
                 .zephyrpass_sessions
@@ -526,7 +542,87 @@ impl ClientRuntime for MockRuntime {
                 .lock()
                 .expect("mock zephyrpass mutex poisoned")
                 .remove(&key);
+            let next = CloudSyncStatus::default();
+            *inner
+                .cloud_sync_status
+                .lock()
+                .expect("mock cloud sync mutex poisoned") = next.clone();
+            inner
+                .events_tx
+                .send(RuntimeEvent::CloudSyncStatusChanged(next));
             inner.emit_zephyrpass_sessions();
+            Ok(())
+        })
+    }
+
+    fn sync_cloud_now(&self) -> BoxFuture<'_, Result<CloudSyncStatus, AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let sessions = inner
+                .zephyrpass_sessions
+                .lock()
+                .expect("mock zephyrpass mutex poisoned");
+            let Some(session) = sessions
+                .get(DEFAULT_ZEPHYRPASS_ISSUER)
+                .or_else(|| sessions.values().next())
+                .cloned()
+            else {
+                return Err(AppError::SessionExpired);
+            };
+            drop(sessions);
+
+            if !session.has_sync_scope {
+                let mut status = inner
+                    .cloud_sync_status
+                    .lock()
+                    .expect("mock cloud sync mutex poisoned");
+                status.phase = CloudSyncPhase::ScopeRequired;
+                let snapshot = status.clone();
+                inner
+                    .events_tx
+                    .send(RuntimeEvent::CloudSyncStatusChanged(snapshot));
+                return Err(AppError::ZephyrPassSyncInsufficientScope);
+            }
+
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+                .unwrap_or(0);
+            let prefs = inner
+                .settings
+                .lock()
+                .expect("mock settings mutex poisoned")
+                .cloud_sync
+                .clone();
+            let mut status = inner
+                .cloud_sync_status
+                .lock()
+                .expect("mock cloud sync mutex poisoned");
+            status.phase = CloudSyncPhase::Synced;
+            status.last_synced_at_ms = Some(now_ms);
+            if prefs.sync_settings {
+                status.settings_revision += 1;
+            }
+            if prefs.sync_servers {
+                status.servers_revision += 1;
+            }
+            let snapshot = status.clone();
+            inner
+                .events_tx
+                .send(RuntimeEvent::CloudSyncStatusChanged(snapshot.clone()));
+            Ok(snapshot)
+        })
+    }
+
+    fn clear_cloud_sync_data(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        self.inner.run_rpc(move |inner| {
+            let next = CloudSyncStatus::default();
+            *inner
+                .cloud_sync_status
+                .lock()
+                .expect("mock cloud sync mutex poisoned") = next.clone();
+            inner
+                .events_tx
+                .send(RuntimeEvent::CloudSyncStatusChanged(next));
             Ok(())
         })
     }

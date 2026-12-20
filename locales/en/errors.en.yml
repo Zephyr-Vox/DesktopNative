@@ -56,6 +56,8 @@ app:
     zephyrpass_invalid_ticket: "ZephyrPass authentication ticket expired or is invalid. Try signing in again."
     zephyrpass_cancelled: "ZephyrPass sign-in was cancelled."
     zephyrpass_insufficient_scope: "Your ZephyrPass authorization is missing the Services permission. Re-authorize to continue."
+    zephyrpass_sync_insufficient_scope: "Cloud sync requires the Sync permission on your ZephyrPass account. Authorize to continue."
+    zephyrpass_sync_schema_too_new: "Cloud sync data was saved by a newer version of ZephyrVox. Update ZephyrVox to resume syncing."
     zephyrpass_auth_failed: "ZephyrPass sign-in failed"
     avatar_too_large: "This image exceeds the 10 MiB avatar limit. Choose a smaller file."
     server_icon_too_large: "This icon exceeds the server size limit. Choose a smaller image."

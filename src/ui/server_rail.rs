@@ -10,7 +10,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover};
 use client_core::model::{
-    DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
+    CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -756,6 +756,7 @@ fn render_zephyrpass_account_popover(
 
     if sessions.is_empty() {
         let store_login = store.clone();
+        let store_settings = store.clone();
         return v_flex()
             .id("rail-zephyrpass-popover")
             .w(ZEPHYRPASS_POPOVER_WIDTH)
@@ -831,12 +832,34 @@ fn render_zephyrpass_account_popover(
                                 });
                             })
                         },
+                    ))
+                    .child(hover_context_menu_button(
+                        "rail-zp-open-settings-signed-out",
+                        HoverButtonKind::Ghost,
+                        IconName::Settings,
+                        t!("app.rail.zephyrpass_settings"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, _, cx| {
+                                with_store(&store_settings, cx, |s, cx| {
+                                    s.close_zephyrpass_menu(cx);
+                                    s.set_overlay(
+                                        ActiveOverlay::AppSettings(AppSettingsTab::ZephyrPass),
+                                        cx,
+                                    );
+                                });
+                            })
+                        },
                     )),
             )
             .into_any_element();
     }
 
     let multi_session = sessions.len() > 1;
+    let cloud_sync_enabled = state.cloud_sync().enabled;
+    let sync_status = state.cloud_sync_status().clone();
+    let syncing_now =
+        state.is_pending(&PendingOp::CloudSyncNow) || sync_status.phase == CloudSyncPhase::Syncing;
     let store_default_login = store.clone();
     v_flex()
         .id("rail-zephyrpass-popover")
@@ -851,8 +874,16 @@ fn render_zephyrpass_account_popover(
             let logging_out = state.is_pending(&PendingOp::ZephyrPassLogout(issuer_key));
             let avatar_image = state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
             let missing_scope = !sess.has_services_scope;
+            let is_primary = idx == 0;
+            let needs_sync_scope = is_primary
+                && cloud_sync_enabled
+                && (!sess.has_sync_scope || sync_status.phase == CloudSyncPhase::ScopeRequired);
+            let show_sync_now = is_primary && cloud_sync_enabled && !needs_sync_scope;
 
             let store_reauth = store.clone();
+            let store_sync = store.clone();
+            let store_auth_sync = store.clone();
+            let store_settings = store.clone();
             let store_manage = store.clone();
             let store_logout = store.clone();
             let issuer_reauth = issuer.clone();
@@ -939,6 +970,60 @@ fn render_zephyrpass_account_popover(
                                 },
                             ))
                         })
+                        .when(needs_sync_scope, |list| {
+                            list.child(hover_context_menu_button(
+                                ("rail-zp-auth-sync", idx),
+                                HoverButtonKind::Ghost,
+                                IconName::KeyRound,
+                                t!("app.personal_settings.zp_authorize_sync"),
+                                false,
+                                move |btn| {
+                                    btn.on_click(move |_, window, cx| {
+                                        with_store(&store_auth_sync, cx, |s, cx| {
+                                            s.authorize_zephyrpass_sync(true, window, cx);
+                                        });
+                                    })
+                                },
+                            ))
+                        })
+                        .when(show_sync_now, |list| {
+                            list.child(hover_context_menu_button(
+                                ("rail-zp-sync-now", idx),
+                                HoverButtonKind::Ghost,
+                                IconName::RefreshCw,
+                                t!("app.personal_settings.zp_sync_now"),
+                                syncing_now,
+                                move |btn| {
+                                    btn.on_click(move |_, window, cx| {
+                                        with_store(&store_sync, cx, |s, cx| {
+                                            s.sync_cloud_now(true, window, cx);
+                                        });
+                                    })
+                                },
+                            ))
+                        })
+                        .when(is_primary, |list| {
+                            list.child(hover_context_menu_button(
+                                "rail-zp-open-settings",
+                                HoverButtonKind::Ghost,
+                                IconName::Settings,
+                                t!("app.rail.zephyrpass_settings"),
+                                false,
+                                move |btn| {
+                                    btn.on_click(move |_, _, cx| {
+                                        with_store(&store_settings, cx, |s, cx| {
+                                            s.close_zephyrpass_menu(cx);
+                                            s.set_overlay(
+                                                ActiveOverlay::AppSettings(
+                                                    AppSettingsTab::ZephyrPass,
+                                                ),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                },
+                            ))
+                        })
                         .child(hover_context_menu_button(
                             ("rail-zp-manage", idx),
                             HoverButtonKind::Ghost,
@@ -1019,6 +1104,7 @@ mod tests {
             },
             scopes: vec!["profile".to_owned(), "services".to_owned()],
             has_services_scope: true,
+            has_sync_scope: false,
         }
     }
 

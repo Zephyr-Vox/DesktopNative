@@ -16,11 +16,12 @@ use crate::server_actor::{
 use bytes::Bytes;
 use client_core::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
-    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput,
-    CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry,
-    GLOBAL_MEDIA_SCOPE, Invite, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus,
-    Role, RoleBinding, ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile,
-    ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
+    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CloudSyncStatus,
+    CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite,
+    DesktopAudioSourceEntry, GLOBAL_MEDIA_SCOPE, Invite, Mute, MuteKind, Permission,
+    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard,
+    ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
+    SyncedSettingsPayload, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
     ZephyrPassSessionSummary,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
@@ -298,6 +299,10 @@ impl ClientRuntime for SdkRuntime {
         self.shared.zephyrpass.summaries()
     }
 
+    fn initial_cloud_sync_status(&self) -> CloudSyncStatus {
+        self.shared.cloud_sync.status()
+    }
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -354,7 +359,19 @@ impl ClientRuntime for SdkRuntime {
     }
 
     fn save_settings(&self, settings: ClientSettings) {
+        let previous = self.shared.settings.snapshot();
+        let prev_portable = SyncedSettingsPayload::from_client_settings(&previous);
+        let next_portable = SyncedSettingsPayload::from_client_settings(&settings);
+        let sync_disabled = previous.cloud_sync.enabled && !settings.cloud_sync.enabled;
+        let portable_changed = prev_portable != next_portable;
         self.shared.settings.update(settings);
+        if sync_disabled {
+            self.shared.cloud_sync.on_sync_disabled(&self.shared);
+        } else if portable_changed {
+            self.shared
+                .cloud_sync
+                .schedule_debounced(&self.shared, Duration::from_secs(2));
+        }
     }
 
     fn flush_settings(&self) {
@@ -402,12 +419,13 @@ impl ClientRuntime for SdkRuntime {
         &self,
         issuer: String,
         client_id: Option<String>,
+        include_sync_scope: bool,
     ) -> BoxFuture<'_, Result<ZephyrPassSessionSummary, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             shared
                 .zephyrpass
-                .start_login(&issuer, client_id.as_deref())
+                .start_login(&issuer, client_id.as_deref(), include_sync_scope)
                 .await
         })
     }
@@ -419,7 +437,23 @@ impl ClientRuntime for SdkRuntime {
     fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            shared.zephyrpass.logout(&issuer).await
+            let res = shared.zephyrpass.logout(&issuer).await;
+            shared.cloud_sync.on_session_signed_out(&issuer, &shared);
+            res
+        })
+    }
+
+    fn sync_cloud_now(&self) -> BoxFuture<'_, Result<CloudSyncStatus, AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            shared.cloud_sync.sync_now(&shared, true).await
+        })
+    }
+
+    fn clear_cloud_sync_data(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            shared.cloud_sync.clear_cloud_data(&shared).await
         })
     }
 
@@ -482,6 +516,9 @@ impl ClientRuntime for SdkRuntime {
             shared.persist_registry();
             shared.emit_servers_changed();
             shared.emit_active_server_state(&slot);
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_secs(1));
 
             let result = slot
                 .state
@@ -547,6 +584,9 @@ impl ClientRuntime for SdkRuntime {
                 .unwrap_or_else(|e| e.into_inner())
                 .profile
                 .clone();
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_secs(1));
             Ok(profile)
         })
     }
@@ -596,6 +636,9 @@ impl ClientRuntime for SdkRuntime {
                     shared.emit_empty_telemetry();
                 }
             }
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_secs(1));
             Ok(())
         })
     }
@@ -656,6 +699,9 @@ impl ClientRuntime for SdkRuntime {
                 .unwrap_or_else(|e| e.into_inner())
                 .profile
                 .clone();
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_secs(1));
             Ok(profile)
         })
     }
@@ -979,6 +1025,9 @@ impl ClientRuntime for SdkRuntime {
             }
             shared.persist_registry();
             slot.presence_notify.notify_one();
+            shared
+                .cloud_sync
+                .schedule_debounced(&shared, Duration::from_secs(1));
             Ok(())
         })
     }

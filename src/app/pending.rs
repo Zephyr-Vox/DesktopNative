@@ -28,6 +28,10 @@ pub enum PendingOp {
     ZephyrPassLogin(String),
     /// Revoking and removing a desktop ZephyrPass session for an issuer.
     ZephyrPassLogout(String),
+    /// Running a manual ZephyrPass cloud settings/server synchronization round-trip.
+    CloudSyncNow,
+    /// Clearing all remote ZephyrPass cloud-sync buckets for the active account.
+    ClearCloudSyncData,
     /// Activating the first server owner (`POST /api/v2/auth/activate` or `activate/zephyrpass`).
     ActivateOwner,
     /// Signing in or registering an account.

@@ -50,6 +50,11 @@ impl AppDirectories {
         self.data_dir.join("credentials.json")
     }
 
+    /// Returns the canonical path to local ZephyrPass cloud-sync cursor metadata.
+    pub fn sync_state_file(&self) -> PathBuf {
+        self.data_dir.join("sync_state.json")
+    }
+
     /// Returns the canonical cache directory for downloaded avatar images.
     pub fn avatars_dir(&self) -> PathBuf {
         self.cache_dir.join("avatars")

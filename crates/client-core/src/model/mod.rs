@@ -8,6 +8,7 @@ pub mod id;
 pub mod server_card;
 pub mod settings;
 pub mod state;
+pub mod sync;
 pub mod types;
 
 pub use avatar::{
@@ -24,6 +25,12 @@ pub use settings::{
     UpdateSourcePreference,
 };
 use std::collections::{BTreeMap, BTreeSet};
+pub use sync::{
+    CloudSyncPhase, CloudSyncPreferences, CloudSyncStatus, SYNC_NAMESPACE_SERVERS,
+    SYNC_NAMESPACE_SETTINGS, SYNC_SCHEMA_VERSION_SERVERS, SYNC_SCHEMA_VERSION_SETTINGS,
+    ServerMergeOutcome, SyncedAudioSettings, SyncedServerEntry, SyncedServersPayload,
+    SyncedSettingsPayload, merge_synced_servers, server_sync_key,
+};
 pub use types::*;
 
 /// Abstract control-plane and state backend consumed by the application layer.

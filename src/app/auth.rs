@@ -5,7 +5,8 @@ use crate::ui::components::{
     AvatarCropperOptions, load_crop_image_from_path, open_avatar_cropper_dialog,
 };
 use client_core::model::{
-    ActivityPrivacy, AppError, AvatarUploadInput, PresenceStatus, ServerCard,
+    ActivityPrivacy, AppError, AvatarUploadInput, DEFAULT_ZEPHYRPASS_ISSUER, PresenceStatus,
+    ServerCard,
 };
 use client_core::runtime::LocalAudioCommand;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
@@ -27,6 +28,32 @@ impl AppStore {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_zephyrpass_login_internal(issuer, false, false, window, cx);
+    }
+
+    /// Launches progressive browser OAuth 2.0 consent requesting the `sync` scope, optionally
+    /// enabling cloud sync and running an immediate initial sync upon approval.
+    pub fn authorize_zephyrpass_sync(
+        &mut self,
+        enable_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let issuer = self
+            .primary_zephyrpass_session()
+            .map(|s| s.issuer.clone())
+            .unwrap_or_else(|| DEFAULT_ZEPHYRPASS_ISSUER.to_owned());
+        self.start_zephyrpass_login_internal(issuer, true, enable_after, window, cx);
+    }
+
+    fn start_zephyrpass_login_internal(
+        &mut self,
+        issuer: String,
+        include_sync_scope: bool,
+        enable_sync_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let normalized = issuer.trim().trim_end_matches('/').to_owned();
         if normalized.is_empty() {
             self.handle_error(AppError::InvalidInput, window, cx);
@@ -40,23 +67,187 @@ impl AppStore {
 
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let result = runtime.start_zephyrpass_login(normalized, None).await;
+            let result = runtime
+                .start_zephyrpass_login(normalized, None, include_sync_scope)
+                .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.in_flight.remove(&op);
                 match result {
                     Ok(session) => {
-                        window.push_notification(
-                            Notification::success(
-                                t!(
-                                    "app.onboarding.zephyrpass_signed_in_toast",
-                                    username = session.profile.username
-                                )
-                                .to_string(),
-                            ),
-                            cx,
-                        );
+                        if include_sync_scope {
+                            if session.has_sync_scope {
+                                if enable_sync_after {
+                                    this.cloud_sync.enabled = true;
+                                    this.persist_settings();
+                                }
+                                if this.cloud_sync.enabled {
+                                    this.sync_cloud_now(false, window, cx);
+                                }
+                            } else {
+                                this.handle_error(
+                                    AppError::ZephyrPassSyncInsufficientScope,
+                                    window,
+                                    cx,
+                                );
+                            }
+                        } else {
+                            window.push_notification(
+                                Notification::success(
+                                    t!(
+                                        "app.onboarding.zephyrpass_signed_in_toast",
+                                        username = session.profile.username
+                                    )
+                                    .to_string(),
+                                ),
+                                cx,
+                            );
+                        }
                     }
                     Err(AppError::ZephyrPassCancelled) => {}
+                    Err(err) => this.handle_error(err, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Toggles ZephyrPass cloud synchronization on this device, triggering progressive `sync`
+    /// scope consent in the browser when needed.
+    pub fn set_cloud_sync_enabled(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !enabled {
+            if self.cloud_sync.enabled {
+                self.cloud_sync.enabled = false;
+                self.persist_settings();
+                cx.notify();
+            }
+            return;
+        }
+        let has_sync = self
+            .primary_zephyrpass_session()
+            .is_some_and(|s| s.has_sync_scope);
+        if !has_sync {
+            self.authorize_zephyrpass_sync(true, window, cx);
+            return;
+        }
+        self.cloud_sync.enabled = true;
+        self.persist_settings();
+        self.sync_cloud_now(false, window, cx);
+        cx.notify();
+    }
+
+    /// Toggles synchronization of portable desktop settings (`desktop.settings`).
+    pub fn set_cloud_sync_settings(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud_sync.sync_settings == enabled {
+            return;
+        }
+        self.cloud_sync.sync_settings = enabled;
+        self.persist_settings();
+        if self.cloud_sync.enabled && enabled {
+            self.sync_cloud_now(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggles synchronization of the saved community server list (`desktop.servers`).
+    pub fn set_cloud_sync_servers(
+        &mut self,
+        enabled: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cloud_sync.sync_servers == enabled {
+            return;
+        }
+        self.cloud_sync.sync_servers = enabled;
+        self.persist_settings();
+        if self.cloud_sync.enabled && enabled {
+            self.sync_cloud_now(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Triggers an immediate ZephyrPass cloud-sync round-trip across enabled buckets.
+    pub fn sync_cloud_now(
+        &mut self,
+        show_success_toast: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = PendingOp::CloudSyncNow;
+        if !self.in_flight.insert(op.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.sync_cloud_now().await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&op);
+                match result {
+                    Ok(status) => {
+                        this.cloud_sync_status = status;
+                        if show_success_toast {
+                            window.push_notification(
+                                Notification::success(t!(
+                                    "app.personal_settings.zp_sync_done_toast"
+                                )),
+                                cx,
+                            );
+                        }
+                    }
+                    Err(err) => this.handle_error(err, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Clears all remote ZephyrPass cloud-sync buckets for the active account while keeping local
+    /// settings and servers untouched.
+    pub fn clear_cloud_sync_data(
+        &mut self,
+        close_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = PendingOp::ClearCloudSyncData;
+        if !self.in_flight.insert(op.clone()) {
+            return;
+        }
+        cx.notify();
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.clear_cloud_sync_data().await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&op);
+                match result {
+                    Ok(()) => {
+                        this.cloud_sync.enabled = false;
+                        this.persist_settings();
+                        window.push_notification(
+                            Notification::success(t!(
+                                "app.personal_settings.zp_clear_cloud_done_toast"
+                            )),
+                            cx,
+                        );
+                        if close_dialog {
+                            window.close_dialog(cx);
+                        }
+                    }
                     Err(err) => this.handle_error(err, window, cx),
                 }
                 cx.notify();

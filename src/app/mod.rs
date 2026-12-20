@@ -19,13 +19,14 @@ pub use telemetry::VoiceTelemetryStore;
 
 use crate::app::avatar::AvatarStore;
 use crate::app::overlay::CapsuleFlyoutState;
-use crate::i18n::AppLocale;
+use crate::fonts::apply_global_font;
+use crate::i18n::{AppLocale, set_app_locale};
 use crate::logging::{self, LogStorageStats};
 use crate::platform::{DesktopWindowHost, TraySupport};
 use client_core::model::*;
 use client_core::runtime::{RuntimeChannels, RuntimeEvent, RuntimeHandle};
 use client_platform::{HotkeyEvent, TrayAction};
-use gpui_kit::component::{ThemeMode, WindowExt as _, notification::Notification};
+use gpui_kit::component::{Theme, ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, ImageSource, Pixels, Point, SharedString,
     Task, Window,
@@ -60,6 +61,8 @@ pub enum AppSettingsTab {
     Appearance,
     /// Client-local audio devices, voice capture, frame duration, and audio processing.
     Audio,
+    /// Global ZephyrPass account management and cross-device cloud sync settings.
+    ZephyrPass,
     /// Client-local diagnostic logging verbosity, log archive export, and log cleanup.
     Developer,
     /// Application version, update source mirror selection, and auto-update status.
@@ -147,6 +150,8 @@ pub struct AppStore {
     pub(super) log_level: LogLevelPreference,
     pub(super) hide_startup_console: bool,
     pub(super) update_source: UpdateSourcePreference,
+    pub(super) cloud_sync: CloudSyncPreferences,
+    pub(super) cloud_sync_status: CloudSyncStatus,
     pub(super) update_state: AppUpdateState,
     pub(super) log_stats: LogStorageStats,
     pub(super) ptt_active: bool,
@@ -245,6 +250,7 @@ impl AppStore {
         let running_audio_windows = runtime.initial_running_windows();
         let update_state = runtime.update_state();
         let zephyrpass_sessions = runtime.initial_zephyrpass_sessions();
+        let cloud_sync_status = runtime.initial_cloud_sync_status();
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
         let mut events_rx = channels.events;
@@ -293,6 +299,8 @@ impl AppStore {
             log_level: settings.log_level,
             hide_startup_console: settings.hide_startup_console,
             update_source: settings.update_source,
+            cloud_sync: settings.cloud_sync,
+            cloud_sync_status,
             update_state,
             log_stats: LogStorageStats::default(),
             ptt_active: false,
@@ -610,6 +618,15 @@ impl AppStore {
                 self.prefetch_zephyrpass_avatars(cx);
                 cx.notify();
             }
+            RuntimeEvent::CloudSyncStatusChanged(status) => {
+                if self.cloud_sync_status != status {
+                    self.cloud_sync_status = status;
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::SettingsSynced(synced) => {
+                self.apply_synced_settings(*synced, cx);
+            }
             RuntimeEvent::InputDevicesChanged(devices) => self.set_input_devices(devices, cx),
             RuntimeEvent::OutputDevicesChanged(devices) => self.set_output_devices(devices, cx),
             RuntimeEvent::RunningAudioWindowsChanged(windows) => {
@@ -753,6 +770,7 @@ impl AppStore {
             log_level: self.log_level,
             hide_startup_console: self.hide_startup_console,
             update_source: self.update_source,
+            cloud_sync: self.cloud_sync.clone(),
             audio: self.local_audio.clone(),
             user_audio: self.user_audio.clone(),
         };
@@ -935,6 +953,8 @@ impl AppStore {
                     | PendingOp::ClearLogs
                     | PendingOp::ZephyrPassLogin(_)
                     | PendingOp::ZephyrPassLogout(_)
+                    | PendingOp::CloudSyncNow
+                    | PendingOp::ClearCloudSyncData
             )
         });
         self.avatar_upload_progress = None;
@@ -1471,6 +1491,73 @@ impl AppStore {
         &self.zephyrpass_sessions
     }
 
+    /// Returns the preferred signed-in desktop ZephyrPass session for global account controls and
+    /// cloud sync, prioritizing the official default issuer.
+    pub fn primary_zephyrpass_session(&self) -> Option<&ZephyrPassSessionSummary> {
+        let default_key = DEFAULT_ZEPHYRPASS_ISSUER.trim_end_matches('/');
+        self.zephyrpass_sessions
+            .iter()
+            .find(|s| s.issuer.trim().trim_end_matches('/') == default_key)
+            .or_else(|| self.zephyrpass_sessions.first())
+    }
+
+    /// Returns the per-device ZephyrPass cloud-sync toggles.
+    pub fn cloud_sync(&self) -> &CloudSyncPreferences {
+        &self.cloud_sync
+    }
+
+    /// Returns the live ZephyrPass cloud-sync status projection.
+    pub fn cloud_sync_status(&self) -> &CloudSyncStatus {
+        &self.cloud_sync_status
+    }
+
+    // Live-applies portable settings pulled from ZephyrPass cloud sync without re-triggering saves.
+    fn apply_synced_settings(&mut self, synced: ClientSettings, cx: &mut Context<Self>) {
+        let next_theme = theme_preference_to_mode(synced.theme);
+        if self.theme_mode != next_theme {
+            self.theme_mode = next_theme;
+            Theme::change(next_theme, None, cx);
+            apply_global_font(cx);
+        }
+
+        let mut locale_changed = false;
+        if self.persisted_locale != synced.locale {
+            self.persisted_locale = synced.locale.clone();
+            if let Some(tag) = synced.locale.as_deref()
+                && let Some(parsed) = AppLocale::try_from_tag(tag)
+                && self.locale != parsed
+            {
+                self.locale = parsed;
+                set_app_locale(parsed);
+                locale_changed = true;
+            }
+        }
+
+        self.close_window_behavior = synced.close_window_behavior;
+        self.last_close_action = synced.last_close_action;
+        self.right_sidebar_open = synced.right_sidebar_open;
+        self.ui_sounds_enabled = synced.ui_sounds_enabled;
+        self.update_source = synced.update_source;
+
+        // Apply portable audio fields while preserving local device bindings and live session state.
+        let portable = SyncedSettingsPayload::from_client_settings(&synced);
+        let mut merged_client = ClientSettings {
+            audio: self.local_audio.clone(),
+            ..ClientSettings::default()
+        };
+        let audio_before = self.local_audio.clone();
+        portable.apply_to_client_settings(&mut merged_client);
+        self.local_audio = merged_client.audio;
+        if self.local_audio != audio_before {
+            self.sync_hotkey_bindings();
+        }
+        self.sync_tray_voice_state();
+        if locale_changed {
+            cx.refresh_windows();
+        }
+        cx.notify();
+    }
+
     /// Looks up the signed-in desktop ZephyrPass session matching `issuer` (ignoring trailing slashes).
     pub fn zephyrpass_session_for(&self, issuer: &str) -> Option<&ZephyrPassSessionSummary> {
         let needle = issuer.trim().trim_end_matches('/');
@@ -1704,6 +1791,12 @@ pub fn error_message(err: &AppError) -> SharedString {
         AppError::ZephyrPassCancelled => t!("app.error.zephyrpass_cancelled").into(),
         AppError::ZephyrPassInsufficientScope => {
             t!("app.error.zephyrpass_insufficient_scope").into()
+        }
+        AppError::ZephyrPassSyncInsufficientScope => {
+            t!("app.error.zephyrpass_sync_insufficient_scope").into()
+        }
+        AppError::ZephyrPassSyncSchemaTooNew => {
+            t!("app.error.zephyrpass_sync_schema_too_new").into()
         }
         AppError::ZephyrPassAuthFailed(detail) => {
             if detail.trim().is_empty() {

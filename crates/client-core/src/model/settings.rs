@@ -1,8 +1,8 @@
 //! Persisted client-local application settings domain model.
 
 use crate::model::{
-    CloseWindowAction, CloseWindowBehavior, LocalAudioSettings, LocalUserAudio,
-    MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, SnowflakeId,
+    CloseWindowAction, CloseWindowBehavior, CloudSyncPreferences, LocalAudioSettings,
+    LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, SnowflakeId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -135,6 +135,8 @@ pub struct ClientSettings {
     pub hide_startup_console: bool,
     /// Preferred remote download source for automatic application updates.
     pub update_source: UpdateSourcePreference,
+    /// Per-device ZephyrPass cloud-sync preferences (`enabled`, `sync_settings`, `sync_servers`).
+    pub cloud_sync: CloudSyncPreferences,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
@@ -154,6 +156,7 @@ impl Default for ClientSettings {
             log_level: LogLevelPreference::default(),
             hide_startup_console: DEFAULT_HIDE_STARTUP_CONSOLE,
             update_source: UpdateSourcePreference::default(),
+            cloud_sync: CloudSyncPreferences::default(),
             audio: LocalAudioSettings::default(),
             user_audio: BTreeMap::new(),
         }

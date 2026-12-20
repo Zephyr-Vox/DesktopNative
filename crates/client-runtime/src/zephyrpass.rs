@@ -11,8 +11,8 @@ use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use zephyrvox_sdk as sdk;
 use zephyrvox_sdk::pass::{
-    DEFAULT_DESKTOP_SCOPES, LoopbackAuthServer, OFFICIAL_DESKTOP_CLIENT_ID, PkceChallenge,
-    ZephyrPassClient,
+    DEFAULT_DESKTOP_SCOPES, DESKTOP_SYNC_SCOPES, LoopbackAuthServer, OFFICIAL_DESKTOP_CLIENT_ID,
+    PkceChallenge, ZephyrPassClient, ZephyrPassError,
 };
 use zephyrvox_sdk::transport::http::HttpTransport;
 
@@ -107,11 +107,86 @@ impl ZephyrPassManager {
         }
     }
 
+    /// Returns the preferred signed-in ZephyrPass session for desktop cloud sync
+    /// (`(issuer, user_id, has_sync_scope)`), prioritizing the official default issuer.
+    pub fn primary_sync_account(&self) -> Option<(String, String, bool)> {
+        let default_key = normalize_issuer_key(client_core::model::DEFAULT_ZEPHYRPASS_ISSUER);
+        let guard = self.sessions.read().unwrap_or_else(|e| e.into_inner());
+        let chosen = guard.get(&default_key).or_else(|| guard.values().next())?;
+        let has_sync = chosen.scopes.iter().any(|s| s == "sync");
+        Some((chosen.issuer.clone(), chosen.user_id.clone(), has_sync))
+    }
+
+    /// Removes `"sync"` from the cached scope set for `issuer` when the server reports
+    /// `403 insufficient scope`, persisting and emitting an updated session list.
+    pub fn mark_sync_scope_revoked(&self, issuer: &str) {
+        let key = normalize_issuer_key(issuer);
+        let updated = {
+            let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(sess) = guard.get_mut(&key) else {
+                return;
+            };
+            let before = sess.scopes.len();
+            sess.scopes.retain(|s| s != "sync");
+            if sess.scopes.len() == before {
+                return;
+            }
+            sess.clone()
+        };
+        let _ = self.secrets.save_zephyrpass_session(&updated);
+        self.emit_sessions_changed();
+    }
+
+    /// Executes an authenticated ZephyrPass `/api/v1/*` closure against `issuer`, proactively
+    /// refreshing expired access tokens and retrying once on `401`.
+    pub async fn run_authed<T, F, Fut>(&self, issuer: &str, op: F) -> Result<T, ZephyrPassError>
+    where
+        F: Fn(ZephyrPassClient, sdk::AccessToken) -> Fut,
+        Fut: std::future::Future<Output = Result<T, ZephyrPassError>>,
+    {
+        let key = normalize_issuer_key(issuer);
+        let mut session = self
+            .get_session(&key)
+            .ok_or_else(|| ZephyrPassError::OAuth {
+                error: "invalid_grant".to_owned(),
+                description: Some("no active ZephyrPass session".to_owned()),
+            })?;
+        let client_id = session.client_id.clone();
+
+        if now_unix_ms().saturating_add(ZP_REFRESH_LEEWAY_MS) >= session.expires_at_ms {
+            session = self.refresh_session_raw(&key, &client_id).await?;
+        }
+
+        let client = self.build_client_raw(&key, &client_id)?;
+        let access_token = sdk::AccessToken::new(session.access_token.clone()).map_err(|_| {
+            ZephyrPassError::OAuth {
+                error: "invalid_grant".to_owned(),
+                description: Some("stored access token invalid".to_owned()),
+            }
+        })?;
+
+        match op(client.clone(), access_token).await {
+            Ok(val) => Ok(val),
+            Err(err) if err.is_token_expired() => {
+                let refreshed = self.refresh_session_raw(&key, &client_id).await?;
+                let next_access = sdk::AccessToken::new(refreshed.access_token).map_err(|_| {
+                    ZephyrPassError::OAuth {
+                        error: "invalid_grant".to_owned(),
+                        description: Some("refreshed access token invalid".to_owned()),
+                    }
+                })?;
+                op(client, next_access).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Executes RFC 7636 PKCE + RFC 8252 §7.3 loopback browser login against `issuer`.
     pub async fn start_login(
         &self,
         issuer: &str,
         client_id: Option<&str>,
+        include_sync_scope: bool,
     ) -> Result<ZephyrPassSessionSummary, AppError> {
         let normalized_issuer = normalize_issuer_key(issuer);
         if normalized_issuer.is_empty() {
@@ -128,8 +203,13 @@ impl ZephyrPassManager {
             .map_err(|err| zephyrpass_error_to_app_error(&err))?;
         let redirect_uri = loopback.redirect_uri();
         let pkce = PkceChallenge::generate();
+        let scopes = if include_sync_scope {
+            DESKTOP_SYNC_SCOPES
+        } else {
+            DEFAULT_DESKTOP_SCOPES
+        };
         let authorize_url = client
-            .authorize_url(&redirect_uri, DEFAULT_DESKTOP_SCOPES, &pkce)
+            .authorize_url(&redirect_uri, scopes, &pkce)
             .map_err(|err| zephyrpass_error_to_app_error(&err))?;
 
         let (cancel_tx, cancel_rx) = oneshot::channel();
@@ -291,32 +371,52 @@ impl ZephyrPassManager {
         issuer: &str,
         client_id: &str,
     ) -> Result<StoredZephyrPassSession, AppError> {
+        self.refresh_session_raw(issuer, client_id)
+            .await
+            .map_err(|err| self.map_and_handle_error(issuer, &err))
+    }
+
+    async fn refresh_session_raw(
+        &self,
+        issuer: &str,
+        client_id: &str,
+    ) -> Result<StoredZephyrPassSession, ZephyrPassError> {
         let lock = self.refresh_lock_for(issuer);
         let _guard = lock.lock().await;
 
-        let current = self.get_session(issuer).ok_or(AppError::SessionExpired)?;
+        let current = self
+            .get_session(issuer)
+            .ok_or_else(|| ZephyrPassError::OAuth {
+                error: "invalid_grant".to_owned(),
+                description: Some("session missing".to_owned()),
+            })?;
         if now_unix_ms().saturating_add(ZP_REFRESH_LEEWAY_MS) < current.expires_at_ms {
             return Ok(current);
         }
 
         let Some(raw_refresh) = current.refresh_token.clone() else {
             self.clear_session(issuer);
-            return Err(AppError::SessionExpired);
+            return Err(ZephyrPassError::OAuth {
+                error: "invalid_grant".to_owned(),
+                description: Some("missing refresh token".to_owned()),
+            });
         };
         let refresh_token = sdk::RefreshToken::new(raw_refresh).map_err(|_| {
             self.clear_session(issuer);
-            AppError::SessionExpired
+            ZephyrPassError::OAuth {
+                error: "invalid_grant".to_owned(),
+                description: Some("invalid refresh token".to_owned()),
+            }
         })?;
 
-        let client = self.build_client(issuer, client_id)?;
+        let client = self.build_client_raw(issuer, client_id)?;
         let tokens = match client.refresh_tokens(&refresh_token).await {
             Ok(tokens) => tokens,
             Err(err) => {
                 if err.is_invalid_grant() {
                     self.clear_session(issuer);
-                    return Err(AppError::SessionExpired);
                 }
-                return Err(zephyrpass_error_to_app_error(&err));
+                return Err(err);
             }
         };
 
@@ -367,20 +467,21 @@ impl ZephyrPassManager {
                 .map(|p| (!p.email.trim().is_empty()).then_some(p.email.clone()))
                 .unwrap_or(current.email),
         };
-        self.save_session(next.clone())?;
+        let _ = self.save_session(next.clone());
         Ok(next)
     }
 
-    fn map_and_handle_error(&self, issuer: &str, err: &sdk::pass::ZephyrPassError) -> AppError {
-        if err.is_invalid_grant() {
-            self.clear_session(issuer);
-            return AppError::SessionExpired;
-        }
-        zephyrpass_error_to_app_error(err)
+    fn build_client(&self, issuer: &str, client_id: &str) -> Result<ZephyrPassClient, AppError> {
+        self.build_client_raw(issuer, client_id)
+            .map_err(|err| zephyrpass_error_to_app_error(&err))
     }
 
-    fn build_client(&self, issuer: &str, client_id: &str) -> Result<ZephyrPassClient, AppError> {
-        let client = match &self.http_transport {
+    fn build_client_raw(
+        &self,
+        issuer: &str,
+        client_id: &str,
+    ) -> Result<ZephyrPassClient, ZephyrPassError> {
+        match &self.http_transport {
             Some(transport) => ZephyrPassClient::with_transport(
                 issuer,
                 client_id,
@@ -390,8 +491,15 @@ impl ZephyrPassManager {
             None => {
                 ZephyrPassClient::new(issuer, client_id, ZP_HTTP_TIMEOUT, Some(self.tokio.clone()))
             }
-        };
-        client.map_err(|err| zephyrpass_error_to_app_error(&err))
+        }
+    }
+
+    pub(crate) fn map_and_handle_error(&self, issuer: &str, err: &ZephyrPassError) -> AppError {
+        if err.is_invalid_grant() {
+            self.clear_session(issuer);
+            return AppError::SessionExpired;
+        }
+        zephyrpass_error_to_app_error(err)
     }
 
     fn get_session(&self, issuer: &str) -> Option<StoredZephyrPassSession> {
@@ -440,6 +548,7 @@ impl ZephyrPassManager {
 
 fn stored_to_summary(stored: &StoredZephyrPassSession) -> ZephyrPassSessionSummary {
     let has_services_scope = stored.scopes.iter().any(|s| s == "services");
+    let has_sync_scope = stored.scopes.iter().any(|s| s == "sync");
     ZephyrPassSessionSummary {
         issuer: stored.issuer.clone(),
         profile: ZephyrPassProfile {
@@ -451,6 +560,7 @@ fn stored_to_summary(stored: &StoredZephyrPassSession) -> ZephyrPassSessionSumma
         },
         scopes: stored.scopes.clone(),
         has_services_scope,
+        has_sync_scope,
     }
 }
 
