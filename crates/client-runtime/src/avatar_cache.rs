@@ -4,10 +4,12 @@ use crate::convert::http_error_to_app_error;
 use crate::persistence::write_bytes_atomic;
 use client_core::model::{AppError, AvatarAsset, is_valid_media_ref};
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::watch;
 use zephyrvox_sdk as sdk;
+use zephyrvox_sdk::transport::http::{HttpMethod, HttpRequest, HttpTransport};
 
 type CacheKey = (String, String);
 type InFlightResult = Option<Result<AvatarAsset, AppError>>;
@@ -43,8 +45,73 @@ impl AvatarCache {
         if !is_valid_media_ref(trimmed) {
             return Err(AppError::InvalidInput);
         }
+        self.fetch_with(server_id, trimmed, async {
+            client
+                .api()
+                .fetch_media(media_base_url, trimmed)
+                .await
+                .map(|payload| (payload.content_type, payload.bytes))
+                .map_err(|err| http_error_to_app_error(&err))
+        })
+        .await
+    }
 
-        let cache_path = self.cache_path(server_id, trimmed);
+    /// Resolves an external `http(s)://` media URL (such as a desktop ZephyrPass avatar) from disk
+    /// cache or downloads it via `transport` without requiring an active server client.
+    pub async fn fetch_external(
+        self: &Arc<Self>,
+        scope: &str,
+        media_url: &str,
+        transport: &Arc<dyn HttpTransport>,
+    ) -> Result<AvatarAsset, AppError> {
+        let trimmed = media_url.trim();
+        if !is_valid_media_ref(trimmed) {
+            return Err(AppError::InvalidInput);
+        }
+        let parsed = url::Url::parse(trimmed).map_err(|_| AppError::InvalidInput)?;
+        if !matches!(parsed.scheme(), "https" | "http") || parsed.host().is_none() {
+            return Err(AppError::InvalidInput);
+        }
+        let transport = Arc::clone(transport);
+        self.fetch_with(scope, trimmed, async move {
+            let resp = transport
+                .send(HttpRequest {
+                    method: HttpMethod::Get,
+                    url: parsed,
+                    headers: Vec::new(),
+                    body: None,
+                })
+                .await
+                .map_err(|err| http_error_to_app_error(&err))?;
+            if !(200..300).contains(&resp.status) {
+                return Err(if resp.status == 404 {
+                    AppError::NotFound
+                } else {
+                    AppError::ServerUnavailable
+                });
+            }
+            let content_type = resp
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            Ok((content_type, resp.body))
+        })
+        .await
+    }
+
+    // Shared disk-cache fast path, singleflight deduplication, and atomic disk write helper.
+    async fn fetch_with<F>(
+        self: &Arc<Self>,
+        scope: &str,
+        trimmed_ref: &str,
+        download: F,
+    ) -> Result<AvatarAsset, AppError>
+    where
+        F: Future<Output = Result<(String, bytes::Bytes), AppError>>,
+    {
+        let cache_path = self.cache_path(scope, trimmed_ref);
 
         // Fast path: check immutable disk cache on Tokio's blocking pool.
         if let Some(path) = cache_path.clone() {
@@ -56,8 +123,8 @@ impl AvatarCache {
             }
         }
 
-        // Singleflight coalescing: wait on an active download for the same `(server_id, media_ref)`.
-        let key = (server_id.to_owned(), trimmed.to_owned());
+        // Singleflight coalescing: wait on an active download for the same `(scope, trimmed_ref)`.
+        let key = (scope.to_owned(), trimmed_ref.to_owned());
         let (tx_owner, mut rx_waiter) = {
             let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing_rx) = map.get(&key) {
@@ -86,21 +153,17 @@ impl AvatarCache {
             key: key.clone(),
         };
 
-        let fetched = client
-            .api()
-            .fetch_media(media_base_url, trimmed)
-            .await
-            .map_err(|err| http_error_to_app_error(&err));
+        let fetched = download.await;
 
         let result = match fetched {
-            Ok(payload) => {
-                if payload.bytes.is_empty() {
+            Ok((content_type, bytes)) => {
+                if bytes.is_empty() {
                     Err(AppError::NotFound)
                 } else if let Some(path) = cache_path {
-                    let bytes = payload.bytes.clone();
+                    let bytes_for_write = bytes.clone();
                     let path_for_write = path.clone();
                     let write_res = tokio::task::spawn_blocking(move || {
-                        write_bytes_atomic(&path_for_write, &bytes)
+                        write_bytes_atomic(&path_for_write, &bytes_for_write)
                     })
                     .await;
                     match write_res {
@@ -112,8 +175,8 @@ impl AvatarCache {
                                 "failed to write media cache file; serving bytes from memory"
                             );
                             Ok(AvatarAsset::Bytes {
-                                content_type: payload.content_type,
-                                data: Arc::from(payload.bytes.to_vec()),
+                                content_type,
+                                data: Arc::from(bytes.to_vec()),
                             })
                         }
                         Err(err) => {
@@ -123,15 +186,15 @@ impl AvatarCache {
                                 "blocking media cache write task failed; serving bytes from memory"
                             );
                             Ok(AvatarAsset::Bytes {
-                                content_type: payload.content_type,
-                                data: Arc::from(payload.bytes.to_vec()),
+                                content_type,
+                                data: Arc::from(bytes.to_vec()),
                             })
                         }
                     }
                 } else {
                     Ok(AvatarAsset::Bytes {
-                        content_type: payload.content_type,
-                        data: Arc::from(payload.bytes.to_vec()),
+                        content_type,
+                        data: Arc::from(bytes.to_vec()),
                     })
                 }
             }
@@ -252,5 +315,49 @@ mod tests {
         assert!(ext_a.ends_with(".webp"));
         assert!(!ext_a.contains('/') && !ext_a.contains(':'));
         assert_ne!(ext_a, ext_b);
+    }
+
+    #[tokio::test]
+    async fn fetch_external_rejects_relative_refs_and_downloads_https_urls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use zephyrvox_sdk::transport::http::{BoxFuture, HttpError, HttpResponse};
+
+        struct CountingTransport(AtomicUsize);
+        impl HttpTransport for CountingTransport {
+            fn send(
+                &self,
+                _request: HttpRequest,
+            ) -> BoxFuture<'_, Result<HttpResponse, HttpError>> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![("content-type".into(), "image/png".into())],
+                        body: bytes::Bytes::from_static(&[
+                            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A,
+                        ]),
+                    })
+                })
+            }
+        }
+
+        let cache = AvatarCache::new(None);
+        let transport: Arc<dyn HttpTransport> = Arc::new(CountingTransport(AtomicUsize::new(0)));
+
+        let err = cache
+            .fetch_external("_global", "731928371.jpg", &transport)
+            .await
+            .expect_err("bare filenames must be rejected without a server");
+        assert_eq!(err, AppError::InvalidInput);
+
+        let asset = cache
+            .fetch_external("_global", "https://cdn.zephyrvox.top/u/1.png", &transport)
+            .await
+            .expect("valid external URL should succeed");
+        assert!(matches!(
+            asset,
+            AvatarAsset::Bytes { ref content_type, ref data }
+                if content_type == "image/png" && !data.is_empty()
+        ));
     }
 }

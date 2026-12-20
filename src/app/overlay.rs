@@ -209,6 +209,7 @@ impl AppStore {
         self.member_menu = None;
         self.member_menu_detail = None;
         self.server_menu = None;
+        self.zephyrpass_menu_open = false;
         self.clear_capsule_flyout_state();
         self.precondition_conflict = false;
         self.created_invite_reveal = None;
@@ -289,6 +290,7 @@ impl AppStore {
         self.member_menu = None;
         self.member_menu_detail = None;
         self.server_menu = None;
+        self.zephyrpass_menu_open = false;
         self.clear_capsule_flyout_state();
         self.precondition_conflict = false;
         cx.notify();
@@ -343,6 +345,7 @@ impl AppStore {
         if !self.desktop_audio_supported {
             return;
         }
+        self.zephyrpass_menu_open = false;
         self.capsule_flyout_close_task = None;
         self.capsule_flyout.toggle_desktop_audio();
         cx.notify();
@@ -358,6 +361,7 @@ impl AppStore {
         let (changed, schedule) = self.capsule_flyout.set_trigger_hovered(flyout, hovered);
         self.apply_flyout_schedule(schedule, cx);
         if changed {
+            self.zephyrpass_menu_open = false;
             cx.notify();
         }
     }
@@ -385,6 +389,7 @@ impl AppStore {
     /// Clears transient hover and pointer-drag keepalive flags when the window loses focus so
     /// interrupted drags never leave a hover flyout pinned open.
     pub fn on_window_deactivated(&mut self, cx: &mut Context<Self>) {
+        self.zephyrpass_trigger_hovered = false;
         let schedule = self.capsule_flyout.on_window_deactivated();
         self.apply_flyout_schedule(schedule, cx);
     }
@@ -464,6 +469,7 @@ impl AppStore {
             None
         };
         self.server_menu = None;
+        self.zephyrpass_menu_open = false;
         self.member_menu = Some(menu);
         cx.notify();
     }
@@ -485,6 +491,7 @@ impl AppStore {
     pub fn open_server_menu(&mut self, menu: ServerContextMenu, cx: &mut Context<Self>) {
         self.member_menu = None;
         self.member_menu_detail = None;
+        self.zephyrpass_menu_open = false;
         self.clear_capsule_flyout_state();
         self.server_menu = Some(menu);
         cx.notify();
@@ -493,6 +500,42 @@ impl AppStore {
     /// Dismisses any open right-click server rail context menu.
     pub fn close_server_menu(&mut self, cx: &mut Context<Self>) {
         if self.server_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Returns whether the bottom-left ZephyrPass account popover is currently open.
+    pub fn zephyrpass_menu_open(&self) -> bool {
+        self.zephyrpass_menu_open
+    }
+
+    /// Tracks whether the pointer is currently hovering the bottom-left ZephyrPass trigger tile.
+    pub fn set_zephyrpass_trigger_hovered(&mut self, hovered: bool) {
+        self.zephyrpass_trigger_hovered = hovered;
+    }
+
+    /// Returns whether the pointer is currently hovering the bottom-left ZephyrPass trigger tile.
+    pub fn is_zephyrpass_trigger_hovered(&self) -> bool {
+        self.zephyrpass_trigger_hovered
+    }
+
+    /// Toggles the bottom-left ZephyrPass account popover while closing competing popups.
+    pub fn toggle_zephyrpass_menu(&mut self, cx: &mut Context<Self>) {
+        let next = !self.zephyrpass_menu_open;
+        if next {
+            self.member_menu = None;
+            self.member_menu_detail = None;
+            self.server_menu = None;
+            self.clear_capsule_flyout_state();
+        }
+        self.zephyrpass_menu_open = next;
+        cx.notify();
+    }
+
+    /// Dismisses the bottom-left ZephyrPass account popover when open.
+    pub fn close_zephyrpass_menu(&mut self, cx: &mut Context<Self>) {
+        if self.zephyrpass_menu_open {
+            self.zephyrpass_menu_open = false;
             cx.notify();
         }
     }

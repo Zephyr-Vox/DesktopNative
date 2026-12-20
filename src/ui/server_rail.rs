@@ -4,16 +4,18 @@ use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
 };
 use crate::ui::components::{
-    HoverButtonKind, hover_button, hover_context_menu_button, hover_surface, lerp_oklab,
-    server_icon_view, server_transport_badge,
+    HoverButtonKind, IconLabel, hover_button, hover_context_menu_button, hover_surface,
+    inline_notice, lerp_oklab, server_icon_view, server_transport_badge, user_avatar,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover};
-use client_core::model::ServerConnectionState;
+use client_core::model::{
+    DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, StyledExt as _, ThemeMode, ThemeStyled as _, h_flex,
-    scroll::ScrollableElement as _, tooltip::Tooltip, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeMode, ThemeStyled as _,
+    h_flex, scroll::ScrollableElement as _, spinner::Spinner, tooltip::Tooltip, v_flex,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -24,6 +26,9 @@ use rust_i18n::t;
 
 /// Uniform square tile dimension (`38x38px`) shared by server switcher items and bottom rail tools.
 const RAIL_TILE_SIZE: gpui_kit::Pixels = px(38.);
+
+/// Width of the bottom-left ZephyrPass account popover.
+const ZEPHYRPASS_POPOVER_WIDTH: gpui_kit::Pixels = px(256.);
 
 /// Renders the fixed 56px server switcher rail on the far left of the window.
 pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
@@ -240,6 +245,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             })
                     })
                 })
+                .child(render_zephyrpass_rail_slot(store, cx))
                 .child({
                     let store = store.clone();
                     let target_tab = if has_ready_update {
@@ -522,4 +528,517 @@ pub fn render_server_context_menu(
     )
     .with_priority(1)
     .into_any_element()
+}
+
+// Orders signed-in desktop ZephyrPass sessions with the official default issuer first.
+fn ordered_zephyrpass_sessions(
+    sessions: &[ZephyrPassSessionSummary],
+) -> Vec<ZephyrPassSessionSummary> {
+    let default_key = DEFAULT_ZEPHYRPASS_ISSUER.trim_end_matches('/');
+    let mut ordered = sessions.to_vec();
+    ordered.sort_by_key(|sess| {
+        let is_default = sess.issuer.trim().trim_end_matches('/') == default_key;
+        (!is_default, sess.issuer.clone())
+    });
+    ordered
+}
+
+// Extracts a compact host/path label from a ZephyrPass issuer URL for secondary popover subtitles.
+fn display_issuer_host(issuer: &str) -> String {
+    let trimmed = issuer.trim().trim_end_matches('/');
+    trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed)
+        .to_owned()
+}
+
+// Renders the bottom-left global ZephyrPass account entry and its right-opening popover menu.
+fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoElement + use<> {
+    let state = store.read(cx);
+    let sessions = ordered_zephyrpass_sessions(state.zephyrpass_sessions());
+    let primary_session = sessions.first().cloned();
+    let menu_open = state.zephyrpass_menu_open();
+    let pending_login = state.pending_zephyrpass_login_issuer().is_some();
+
+    let (avatar_image, badge_color, tooltip_text) = if let Some(ref sess) = primary_session {
+        let image = state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
+        let badge = if pending_login || !sess.has_services_scope {
+            Some(cx.theme().warning)
+        } else {
+            Some(cx.theme().success)
+        };
+        let tip = format!("{} (@{})", sess.profile.nickname, sess.profile.username);
+        (image, badge, tip)
+    } else {
+        let badge = pending_login.then_some(cx.theme().primary);
+        let tip = t!("app.rail.zephyrpass_account").to_string();
+        (None, badge, tip)
+    };
+
+    let trigger_kind = if menu_open {
+        HoverButtonKind::Secondary
+    } else {
+        HoverButtonKind::RailTool
+    };
+    let store_hover = store.clone();
+    let store_click = store.clone();
+    let store_out = store.clone();
+    let trigger_avatar = primary_session.as_ref().map(|sess| {
+        user_avatar(
+            &sess.profile.nickname,
+            avatar_image,
+            Size::Size(px(24.)),
+            cx,
+        )
+        .into_any_element()
+    });
+
+    div()
+        .id("rail-zephyrpass-slot")
+        .relative()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .id("rail-zephyrpass-trigger-wrap")
+                .relative()
+                .size(RAIL_TILE_SIZE)
+                .on_hover(move |hovered, _, cx| {
+                    with_store(&store_hover, cx, |s, _| {
+                        s.set_zephyrpass_trigger_hovered(*hovered);
+                    });
+                })
+                .child(hover_button(
+                    "rail-zephyrpass-account",
+                    trigger_kind,
+                    move |btn| {
+                        let btn = btn
+                            .size(RAIL_TILE_SIZE)
+                            .rounded_lg()
+                            .when(!menu_open, |b| b.tooltip(tooltip_text))
+                            .on_click(move |_, _, cx| {
+                                with_store(&store_click, cx, |s, cx| {
+                                    s.toggle_zephyrpass_menu(cx);
+                                });
+                            });
+                        if let Some(avatar) = trigger_avatar {
+                            btn.p_0().child(avatar)
+                        } else {
+                            btn.icon(Icon::new(IconName::CircleUser).size(px(18.)))
+                        }
+                    },
+                ))
+                .when_some(badge_color, |this, color| {
+                    let is_signed_in = primary_session.is_some();
+                    this.child(
+                        div()
+                            .absolute()
+                            .map(|d| {
+                                if is_signed_in {
+                                    d.bottom(px(4.))
+                                } else {
+                                    d.top(px(4.))
+                                }
+                            })
+                            .right(px(4.))
+                            .size(px(9.))
+                            .rounded_full()
+                            .bg(color)
+                            .border_2()
+                            .border_color(cx.theme().title_bar),
+                    )
+                }),
+        )
+        .when(menu_open, |slot| {
+            slot.child(
+                div().absolute().bottom_0().right_0().child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::BottomLeft)
+                            .snap_to_window_with_margin(px(8.))
+                            .child(
+                                div()
+                                    .id("rail-zephyrpass-popover-wrap")
+                                    .pl_2()
+                                    .occlude()
+                                    .on_mouse_down_out(move |_, _, cx| {
+                                        if store_out.read(cx).is_zephyrpass_trigger_hovered() {
+                                            return;
+                                        }
+                                        with_store(&store_out, cx, |s, cx| {
+                                            s.close_zephyrpass_menu(cx);
+                                        });
+                                    })
+                                    .child(render_zephyrpass_account_popover(store, cx)),
+                            ),
+                    )
+                    .with_priority(1),
+                ),
+            )
+        })
+}
+
+// Renders the right-anchored global ZephyrPass account popover (waiting, signed-out, or sessions).
+fn render_zephyrpass_account_popover(
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let state = store.read(cx);
+    let sessions = ordered_zephyrpass_sessions(state.zephyrpass_sessions());
+    let pending_login_issuer = state.pending_zephyrpass_login_issuer().map(str::to_owned);
+    let default_key = DEFAULT_ZEPHYRPASS_ISSUER.trim_end_matches('/');
+    let has_default_session = sessions
+        .iter()
+        .any(|s| s.issuer.trim().trim_end_matches('/') == default_key);
+
+    if let Some(issuer) = pending_login_issuer {
+        let store_cancel = store.clone();
+        return v_flex()
+            .id("rail-zephyrpass-popover")
+            .w(ZEPHYRPASS_POPOVER_WIDTH)
+            .popover_style(cx)
+            .p_3()
+            .gap_2p5()
+            .child(
+                IconLabel::new(IconName::CircleUser, t!("app.onboarding.zephyrpass_brand"))
+                    .small()
+                    .font_semibold()
+                    .no_truncate(),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Spinner::new().small().color(cx.theme().primary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("app.onboarding.zephyrpass_waiting_browser")),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .pt_2p5()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(hover_context_menu_button(
+                        "rail-zp-cancel-login",
+                        HoverButtonKind::Ghost,
+                        IconName::X,
+                        t!("app.common.cancel"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, _, cx| {
+                                let iss = issuer.clone();
+                                with_store(&store_cancel, cx, |s, cx| {
+                                    s.cancel_zephyrpass_login(&iss, cx);
+                                });
+                            })
+                        },
+                    )),
+            )
+            .into_any_element();
+    }
+
+    if sessions.is_empty() {
+        let store_login = store.clone();
+        return v_flex()
+            .id("rail-zephyrpass-popover")
+            .w(ZEPHYRPASS_POPOVER_WIDTH)
+            .popover_style(cx)
+            .p_3()
+            .gap_2p5()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        div()
+                            .size(px(32.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(cx.theme().secondary)
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::CircleUser)
+                                    .size(px(16.))
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .line_height(px(20.))
+                                    .truncate()
+                                    .text_sm()
+                                    .font_semibold()
+                                    .child(t!("app.onboarding.zephyrpass_brand")),
+                            )
+                            .child(
+                                div()
+                                    .line_height(px(16.))
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t!("app.rail.zephyrpass_not_signed_in")),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .pt_2p5()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(hover_context_menu_button(
+                        "rail-zp-sign-in",
+                        HoverButtonKind::Ghost,
+                        IconName::KeyRound,
+                        t!("app.onboarding.sign_in_with_zephyrpass"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, window, cx| {
+                                with_store(&store_login, cx, |s, cx| {
+                                    s.start_zephyrpass_login(
+                                        DEFAULT_ZEPHYRPASS_ISSUER.to_owned(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })
+                        },
+                    )),
+            )
+            .into_any_element();
+    }
+
+    let multi_session = sessions.len() > 1;
+    let store_default_login = store.clone();
+    v_flex()
+        .id("rail-zephyrpass-popover")
+        .w(ZEPHYRPASS_POPOVER_WIDTH)
+        .popover_style(cx)
+        .p_3()
+        .gap_2p5()
+        .children(sessions.into_iter().enumerate().map(|(idx, sess)| {
+            let issuer = sess.issuer.clone();
+            let issuer_key = issuer.trim().trim_end_matches('/').to_owned();
+            let show_issuer = multi_session || issuer_key != default_key;
+            let logging_out = state.is_pending(&PendingOp::ZephyrPassLogout(issuer_key));
+            let avatar_image = state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
+            let missing_scope = !sess.has_services_scope;
+
+            let store_reauth = store.clone();
+            let store_manage = store.clone();
+            let store_logout = store.clone();
+            let issuer_reauth = issuer.clone();
+            let issuer_manage = issuer.clone();
+            let issuer_logout = issuer;
+
+            v_flex()
+                .gap_2p5()
+                .when(idx > 0, |col| {
+                    col.pt_2p5().border_t_1().border_color(cx.theme().border)
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(user_avatar(
+                            &sess.profile.nickname,
+                            avatar_image,
+                            Size::Size(px(32.)),
+                            cx,
+                        ))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(px(20.))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(sess.profile.nickname),
+                                )
+                                .child(
+                                    div()
+                                        .line_height(px(16.))
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(format!("@{}", sess.profile.username)),
+                                )
+                                .when(show_issuer, |col| {
+                                    col.child(
+                                        div()
+                                            .line_height(px(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(display_issuer_host(&issuer_manage)),
+                                    )
+                                }),
+                        ),
+                )
+                .when(missing_scope, |col| {
+                    col.child(inline_notice(
+                        IconName::TriangleAlert,
+                        cx.theme().warning,
+                        t!("app.error.zephyrpass_insufficient_scope"),
+                    ))
+                })
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .pt_2p5()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .when(missing_scope, |list| {
+                            list.child(hover_context_menu_button(
+                                ("rail-zp-reauth", idx),
+                                HoverButtonKind::Ghost,
+                                IconName::KeyRound,
+                                t!("app.onboarding.zephyrpass_reauthorize"),
+                                false,
+                                move |btn| {
+                                    btn.on_click(move |_, window, cx| {
+                                        let iss = issuer_reauth.clone();
+                                        with_store(&store_reauth, cx, |s, cx| {
+                                            s.start_zephyrpass_login(iss, window, cx);
+                                        });
+                                    })
+                                },
+                            ))
+                        })
+                        .child(hover_context_menu_button(
+                            ("rail-zp-manage", idx),
+                            HoverButtonKind::Ghost,
+                            IconName::Globe,
+                            t!("app.account_settings.manage_on_zephyrpass"),
+                            false,
+                            move |btn| {
+                                btn.on_click(move |_, window, cx| {
+                                    let target = issuer_manage.clone();
+                                    with_store(&store_manage, cx, |s, cx| {
+                                        s.close_zephyrpass_menu(cx);
+                                        s.open_external_url(&target, window, cx);
+                                    });
+                                })
+                            },
+                        ))
+                        .child(hover_context_menu_button(
+                            ("rail-zp-signout", idx),
+                            HoverButtonKind::Ghost,
+                            IconName::LogOut,
+                            t!("app.account_settings.sign_out_zephyrpass"),
+                            logging_out,
+                            move |btn| {
+                                btn.on_click(move |_, window, cx| {
+                                    let iss = issuer_logout.clone();
+                                    with_store(&store_logout, cx, |s, cx| {
+                                        s.logout_zephyrpass(iss, window, cx);
+                                    });
+                                })
+                            },
+                        )),
+                )
+        }))
+        .when(!has_default_session, |col| {
+            col.child(
+                v_flex()
+                    .gap_0p5()
+                    .pt_2p5()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(hover_context_menu_button(
+                        "rail-zp-sign-in-default",
+                        HoverButtonKind::Ghost,
+                        IconName::KeyRound,
+                        t!("app.onboarding.sign_in_with_zephyrpass"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, window, cx| {
+                                with_store(&store_default_login, cx, |s, cx| {
+                                    s.start_zephyrpass_login(
+                                        DEFAULT_ZEPHYRPASS_ISSUER.to_owned(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            })
+                        },
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_core::model::ZephyrPassProfile;
+
+    fn mock_session(issuer: &str) -> ZephyrPassSessionSummary {
+        ZephyrPassSessionSummary {
+            issuer: issuer.to_owned(),
+            profile: ZephyrPassProfile {
+                user_id: "usr_1".to_owned(),
+                username: "alice".to_owned(),
+                nickname: "Alice".to_owned(),
+                avatar_url: None,
+                email: None,
+            },
+            scopes: vec!["profile".to_owned(), "services".to_owned()],
+            has_services_scope: true,
+        }
+    }
+
+    #[test]
+    fn ordered_zephyrpass_sessions_prioritizes_official_default_issuer() {
+        let ordered = ordered_zephyrpass_sessions(&[
+            mock_session("https://auth.example.com"),
+            mock_session("https://pass.zephyrvox.top/"),
+            mock_session("https://accounts.beta.test"),
+        ]);
+        let issuers: Vec<&str> = ordered.iter().map(|s| s.issuer.as_str()).collect();
+        assert_eq!(
+            issuers,
+            vec![
+                "https://pass.zephyrvox.top/",
+                "https://accounts.beta.test",
+                "https://auth.example.com",
+            ]
+        );
+    }
+
+    #[test]
+    fn display_issuer_host_strips_scheme_and_trailing_slashes() {
+        assert_eq!(
+            display_issuer_host("https://pass.zephyrvox.top/"),
+            "pass.zephyrvox.top"
+        );
+        assert_eq!(
+            display_issuer_host("http://127.0.0.1:8080/auth/"),
+            "127.0.0.1:8080/auth"
+        );
+    }
 }

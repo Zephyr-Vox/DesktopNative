@@ -7,6 +7,10 @@ use std::sync::Arc;
 /// Default public URL base path for server-hosted media objects (user avatars & server icons).
 pub const DEFAULT_MEDIA_BASE_URL: &str = "/api/v2/media";
 
+/// Synthetic cache scope passed to `ClientRuntime::fetch_media` for server-independent external
+/// media URLs (such as desktop ZephyrPass user avatars).
+pub const GLOBAL_MEDIA_SCOPE: &str = "_global";
+
 /// Client-side upper bound on avatar and server icon uploads (`10 MiB`), matching `CommunityServer`.
 pub const MAX_AVATAR_UPLOAD_BYTES: usize = 10 * 1024 * 1024;
 

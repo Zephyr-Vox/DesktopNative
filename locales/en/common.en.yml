@@ -54,6 +54,8 @@ app:
     visibility_revoked: "Access to this channel was removed."
   rail:
     add_server: "Add Server"
+    zephyrpass_account: "ZephyrPass"
+    zephyrpass_not_signed_in: "Not signed in"
     app_settings: "App Settings"
     debug_panel: "UI Debug Panel (F12)"
   title_bar:

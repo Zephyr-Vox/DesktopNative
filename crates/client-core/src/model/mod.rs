@@ -11,7 +11,7 @@ pub mod state;
 pub mod types;
 
 pub use avatar::{
-    AvatarAsset, AvatarImageFormat, AvatarUploadInput, DEFAULT_MEDIA_BASE_URL,
+    AvatarAsset, AvatarImageFormat, AvatarUploadInput, DEFAULT_MEDIA_BASE_URL, GLOBAL_MEDIA_SCOPE,
     MAX_AVATAR_UPLOAD_BYTES, is_valid_media_ref,
 };
 pub use id::SnowflakeId;

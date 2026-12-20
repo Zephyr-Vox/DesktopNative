@@ -4,7 +4,7 @@ use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
     HoverButtonKind, IconLabel, accent_tag, hover_button, hover_labeled_button, inline_notice,
-    render_server_card_preview, secondary_tag, stacked_field, warning_tag,
+    render_server_card_preview, secondary_tag, stacked_field, user_avatar, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
@@ -352,8 +352,7 @@ impl OnboardingView {
     // Renders the centered Add Server card supporting ServerCard paste or manual input.
     fn render_add_server(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.store.read(cx).is_pending(&PendingOp::AddServer);
-        let can_cancel = !self.store.read(cx).servers().is_empty()
-            && self.store.read(cx).active_overlay() == ActiveOverlay::AddServer;
+        let can_cancel = self.store.read(cx).active_overlay() == ActiveOverlay::AddServer;
         let parsed_preview = if !self.add_manual_mode {
             let raw = self.card_url_input.read(cx).value();
             if raw.trim().is_empty() {
@@ -954,6 +953,8 @@ impl OnboardingView {
             let store_logout = self.store.clone();
             let store_reauth = self.store.clone();
             let missing_scope = !session.has_services_scope;
+            let zp_avatar =
+                store_ref.zephyrpass_avatar_source(session.profile.avatar_url.as_deref());
 
             return v_flex()
                 .w_full()
@@ -966,35 +967,55 @@ impl OnboardingView {
                             .justify_between()
                             .gap_2()
                             .child(
-                                v_flex()
+                                h_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .gap_0p5()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(user_avatar(
+                                        &session.profile.nickname,
+                                        zp_avatar,
+                                        Size::Size(px(32.)),
+                                        cx,
+                                    ))
                                     .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
+                                        v_flex()
+                                            .flex_1()
                                             .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .child(
+                                                                session.profile.nickname.clone(),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        accent_tag(t!(
+                                                            "app.onboarding.zephyrpass_brand"
+                                                        ))
+                                                        .flex_shrink_0(),
+                                                    ),
+                                            )
                                             .child(
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child(session.profile.nickname.clone()),
-                                            )
-                                            .child(
-                                                accent_tag(t!("app.onboarding.zephyrpass_brand"))
-                                                    .flex_shrink_0(),
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(format!(
+                                                        "@{}",
+                                                        session.profile.username
+                                                    )),
                                             ),
-                                    )
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("@{}", session.profile.username)),
                                     ),
                             )
                             .child(
@@ -1352,7 +1373,11 @@ impl Render for OnboardingView {
                 _ => self.render_auth_card(&profile, cx).into_any_element(),
             }
         } else {
-            self.render_add_server(cx).into_any_element()
+            return div()
+                .flex_1()
+                .h_full()
+                .bg(cx.theme().background)
+                .into_any_element();
         };
 
         div()
@@ -1364,5 +1389,6 @@ impl Render for OnboardingView {
             .justify_center()
             .bg(cx.theme().background)
             .child(card)
+            .into_any_element()
     }
 }

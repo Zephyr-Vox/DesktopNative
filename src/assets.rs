@@ -14,6 +14,7 @@ gpui_kit::assets::icon_assets!(
         AppWindow,
         AudioLines,
         Bug,
+        CircleUser,
         Crown,
         Disc,
         Download,

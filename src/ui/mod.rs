@@ -232,12 +232,14 @@ impl Render for RootView {
                 let current = this.store.read(cx).active_overlay();
                 if this.store.read(cx).member_menu().is_some()
                     || this.store.read(cx).server_menu().is_some()
+                    || this.store.read(cx).zephyrpass_menu_open()
                     || this.store.read(cx).capsule_flyout().is_some()
                 {
                     let store = this.store.clone();
                     with_store(&store, cx, |s, cx| {
                         s.close_member_menu(cx);
                         s.close_server_menu(cx);
+                        s.close_zephyrpass_menu(cx);
                         s.close_capsule_flyout(cx);
                     });
                 } else if current != ActiveOverlay::None {
@@ -355,6 +357,12 @@ impl Render for RootView {
                                         })
                                         .into_any_element()
                                 }
+                                (None, _) => div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .bg(cx.theme().background)
+                                    .into_any_element(),
                                 _ => self.onboarding.clone().into_any_element(),
                             };
 

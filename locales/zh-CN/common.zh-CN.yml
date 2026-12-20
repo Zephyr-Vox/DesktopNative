@@ -54,6 +54,8 @@ app:
     visibility_revoked: "此频道的访问权限已被移除"
   rail:
     add_server: "添加服务器"
+    zephyrpass_account: "ZephyrPass 通行证"
+    zephyrpass_not_signed_in: "未登录"
     app_settings: "应用设置"
     debug_panel: "UI 调试面板 (F12)"
   title_bar:

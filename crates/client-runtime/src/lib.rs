@@ -172,6 +172,7 @@ impl SdkRuntime {
             zephyrpass,
             updater,
             http_transport: config.http_transport,
+            lazy_external_http_transport: StdMutex::new(None),
             ws_connector: config.ws_connector,
             event_tx,
             telemetry_tx,

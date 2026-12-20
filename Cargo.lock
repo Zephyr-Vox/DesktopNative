@@ -1128,6 +1128,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "url",
  "velopack",
  "zephyrvox-sdk",
  "zephyrvox-testkit",

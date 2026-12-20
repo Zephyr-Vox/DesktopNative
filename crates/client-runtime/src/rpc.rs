@@ -18,9 +18,9 @@ use client_core::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
     AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CreateChannelInput,
     CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite, DesktopAudioSourceEntry,
-    Invite, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding,
-    ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot,
-    SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
+    GLOBAL_MEDIA_SCOPE, Invite, Mute, MuteKind, Permission, PermissionConfigView, PresenceStatus,
+    Role, RoleBinding, ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile,
+    ServerSnapshot, SnowflakeId, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
     ZephyrPassSessionSummary,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
@@ -1184,6 +1184,13 @@ impl ClientRuntime for SdkRuntime {
     ) -> BoxFuture<'_, Result<AvatarAsset, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
+            if server_id == GLOBAL_MEDIA_SCOPE {
+                let transport = shared.external_http_transport()?;
+                return shared
+                    .avatar_cache
+                    .fetch_external(&server_id, &media_ref, &transport)
+                    .await;
+            }
             let (slot, client) = client_for(&shared, &server_id)?;
             let media_base_url = slot
                 .state

@@ -154,6 +154,8 @@ pub struct AppStore {
     pub(super) member_menu: Option<MemberContextMenu>,
     pub(super) member_menu_detail: Option<UserDetail>,
     pub(super) server_menu: Option<ServerContextMenu>,
+    pub(super) zephyrpass_menu_open: bool,
+    pub(super) zephyrpass_trigger_hovered: bool,
     pub(in crate::app) capsule_flyout: CapsuleFlyoutState,
     pub(super) capsule_flyout_close_task: Option<Task<()>>,
     pub(super) debug_panel_open: bool,
@@ -298,6 +300,8 @@ impl AppStore {
             member_menu: None,
             member_menu_detail: None,
             server_menu: None,
+            zephyrpass_menu_open: false,
+            zephyrpass_trigger_hovered: false,
             capsule_flyout: CapsuleFlyoutState::default(),
             capsule_flyout_close_task: None,
             debug_panel_open: false,
@@ -354,6 +358,7 @@ impl AppStore {
             }
         }
         store.prefetch_server_icons(cx);
+        store.prefetch_zephyrpass_avatars(cx);
         store.prefetch_snapshot_avatars(cx);
         if store
             .snapshot
@@ -602,6 +607,7 @@ impl AppStore {
             }
             RuntimeEvent::ZephyrPassSessionsChanged(sessions) => {
                 self.zephyrpass_sessions = sessions;
+                self.prefetch_zephyrpass_avatars(cx);
                 cx.notify();
             }
             RuntimeEvent::InputDevicesChanged(devices) => self.set_input_devices(devices, cx),
@@ -782,6 +788,12 @@ impl AppStore {
         self.media_source(&self.active_server_id, filename)
     }
 
+    /// Returns the cached GPUI [`ImageSource`] for a server-independent external ZephyrPass avatar
+    /// URL without issuing any side effects during `render()`.
+    pub fn zephyrpass_avatar_source(&self, avatar_url: Option<&str>) -> Option<ImageSource> {
+        self.media_source(GLOBAL_MEDIA_SCOPE, avatar_url)
+    }
+
     // Schedules a deduplicated background fetch for `(server_id, media_ref)` if not yet cached.
     pub(super) fn prefetch_avatar(
         &mut self,
@@ -815,6 +827,18 @@ impl AppStore {
             .collect();
         for (sid, icon) in icons {
             self.prefetch_avatar(&sid, &icon, cx);
+        }
+    }
+
+    // Prefetches external avatar URLs for all signed-in desktop ZephyrPass sessions.
+    pub(super) fn prefetch_zephyrpass_avatars(&mut self, cx: &mut Context<Self>) {
+        let urls: Vec<String> = self
+            .zephyrpass_sessions
+            .iter()
+            .filter_map(|sess| sess.profile.avatar_url.clone())
+            .collect();
+        for url in urls {
+            self.prefetch_avatar(GLOBAL_MEDIA_SCOPE, &url, cx);
         }
     }
 
@@ -1458,6 +1482,14 @@ impl AppStore {
     /// Reports whether `server_id` recently requested an invite code during ZephyrPass join.
     pub fn zephyrpass_invite_needed_for(&self, server_id: &str) -> bool {
         self.zephyrpass_invite_needed_server.as_deref() == Some(server_id)
+    }
+
+    /// Returns the issuer URL of an in-flight interactive browser ZephyrPass sign-in, if any.
+    pub fn pending_zephyrpass_login_issuer(&self) -> Option<&str> {
+        self.in_flight.iter().find_map(|op| match op {
+            PendingOp::ZephyrPassLogin(issuer) => Some(issuer.as_str()),
+            _ => None,
+        })
     }
 
     /// Returns the simulated round-trip network latency in milliseconds (`0` when unavailable).

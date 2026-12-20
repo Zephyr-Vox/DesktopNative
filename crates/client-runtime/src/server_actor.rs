@@ -30,7 +30,7 @@ use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use zephyrvox_sdk as sdk;
-use zephyrvox_sdk::transport::http::HttpTransport;
+use zephyrvox_sdk::transport::http::{HttpTransport, ReqwestTransport};
 use zephyrvox_sdk::transport::realtime::WebSocketConnector;
 
 /// Shared state coordinated across [`crate::SdkRuntime`], per-server pumps, and platform bridges.
@@ -55,6 +55,8 @@ pub struct RuntimeShared {
     pub(crate) updater: Arc<UpdaterController>,
     /// Optional injected HTTP transport override (used by `zephyrvox-testkit` tests).
     pub http_transport: Option<Arc<dyn HttpTransport>>,
+    /// Lazily initialized standard WebPKI HTTP transport for server-independent external media.
+    pub lazy_external_http_transport: StdMutex<Option<Arc<dyn HttpTransport>>>,
     /// Optional injected WebSocket connector override (used by `zephyrvox-testkit` tests).
     pub ws_connector: Option<Arc<dyn WebSocketConnector>>,
     /// Reliable ordered event channel feeding the GPUI foreground actor.
@@ -290,6 +292,27 @@ impl RuntimeShared {
             cfg = cfg.with_ws_connector(Arc::clone(connector));
         }
         sdk::Client::new(cfg).map_err(|err| sdk_error_to_app_error(&err))
+    }
+
+    /// Returns a shared WebPKI [`HttpTransport`] (or test override) for server-independent
+    /// external media fetches such as desktop ZephyrPass avatars.
+    pub fn external_http_transport(&self) -> Result<Arc<dyn HttpTransport>, AppError> {
+        if let Some(injected) = &self.http_transport {
+            return Ok(Arc::clone(injected));
+        }
+        let mut guard = self
+            .lazy_external_http_transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let built: Arc<dyn HttpTransport> = Arc::new(
+            ReqwestTransport::webpki(Duration::from_secs(15))
+                .map_err(|err| AppError::Internal(err.to_string()))?,
+        );
+        *guard = Some(Arc::clone(&built));
+        Ok(built)
     }
 
     /// Looks up a live [`ServerSlot`] by local `server_id`.

@@ -48,6 +48,9 @@ pub enum AuthSource {
     ZephyrPass,
 }
 
+/// Official ZephyrPass identity provider issuer URL used by global desktop sign-in controls.
+pub const DEFAULT_ZEPHYRPASS_ISSUER: &str = "https://pass.zephyrvox.top";
+
 /// ZephyrPass federation metadata advertised by `GET /api/v2/metadata`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ZephyrPassMetadata {
