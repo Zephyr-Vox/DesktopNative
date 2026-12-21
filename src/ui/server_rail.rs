@@ -24,37 +24,31 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-/// Square server tile dimension (`40x40px` at 100%); paired with the concentric `2px` gap and
-/// `2px` ring stroke (`48x48px` outer slot), leaving symmetric `~8px` horizontal margins inside
-/// the `64px` rail.
-const RAIL_SERVER_TILE_SIZE: Rems = ui_rem(40.);
+/// Uniform square core tile dimension (`40x40px` at 100%) shared by server icons, the Add Server
+/// button, and bottom rail tool hitboxes.
+///
+/// Server tiles add a concentric `2px` gap + `2px` stroke (`48x48px` outer ring, `~8px` horizontal
+/// inset inside the `64px` rail), while `40x40px` bottom tools with `8px` bottom padding center
+/// the Settings button (`28px` from bottom) directly on the `56px` self-user bar midline.
+const RAIL_TILE_SIZE: Rems = ui_rem(40.);
 
-/// Icon glyph size (`20px` at 100%) inside the `40x40px` Add Server button (`1:2` proportion).
+/// Icon glyph size (`20px` at 100%) inside the `40x40px` Add Server button (`Plus` has a `14/24`
+/// ink span, so `20px` balances visually against `18px` dense icons).
 const RAIL_ADD_ICON_SIZE: Rems = ui_rem(20.);
 
-/// Square hitbox dimension (`44x44px` at 100%) for bottom rail tool buttons, leaving symmetric
-/// `~10px` horizontal margins inside the `64px` rail.
-const RAIL_TOOL_SIZE: Rems = ui_rem(44.);
+/// Icon glyph size (`18px` at 100%) inside `40x40px` bottom rail tool buttons.
+const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(18.);
 
-/// Icon glyph size (`22px` at 100%) inside `44x44px` bottom rail tool buttons (`1:2` proportion).
-const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(22.);
+/// Circular ZephyrPass avatar diameter (`30px` at 100%) inside its `40x40px` rail tool button,
+/// staying visually subordinate to the adjacent `32px` self-user bar avatar.
+const RAIL_AVATAR_SIZE_PX: f32 = 30.;
 
-/// Circular ZephyrPass avatar diameter (`34px` at 100%) inside its `44x44px` rail tool button.
-const RAIL_AVATAR_SIZE_PX: f32 = 34.;
+/// Unified vertical edge padding (`8px` at 100%) for both the scrollable server list and the
+/// bottom tool strip, matching the `~8px` horizontal inset of `48x48px` outer server rings.
+const RAIL_EDGE_PADDING: Rems = ui_rem(8.);
 
-/// Vertical edge padding (`8px` at 100%) for the scrollable server list, matching the `~8px`
-/// horizontal inset of `48x48px` outer server rings.
-const RAIL_TOP_PADDING: Rems = ui_rem(8.);
-
-/// Vertical edge padding (`10px` at 100%) above and below the bottom tool strip, matching the
-/// `~10px` horizontal inset of `44x44px` bottom tool buttons.
-const RAIL_BOTTOM_PADDING: Rems = ui_rem(10.);
-
-/// Vertical gap (`4px` at 100%) between `48x48px` server ring slots (`12px` core-to-core).
-const RAIL_SERVER_GAP: Rems = ui_rem(4.);
-
-/// Vertical gap (`6px` at 100%) between `44x44px` bottom rail tool buttons.
-const RAIL_TOOL_GAP: Rems = ui_rem(6.);
+/// Unified vertical gap (`4px` at 100%) between rail slots across both sections.
+const RAIL_ITEM_GAP: Rems = ui_rem(4.);
 
 /// Width of the bottom-left ZephyrPass account popover (`256px` at 100%).
 const ZEPHYRPASS_POPOVER_WIDTH: Rems = ui_rem(256.);
@@ -101,9 +95,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .child(
                     v_flex()
                         .w_full()
-                        .py(RAIL_TOP_PADDING)
+                        .py(RAIL_EDGE_PADDING)
                         .items_center()
-                        .gap(RAIL_SERVER_GAP)
+                        .gap(RAIL_ITEM_GAP)
                         .children(servers.into_iter().enumerate().map(|(idx, srv)| {
                             let is_active = srv.id == active_id;
                             let badge_color = match srv.connection {
@@ -203,12 +197,12 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                             .child(
                                                 div()
                                                     .relative()
-                                                    .size(RAIL_SERVER_TILE_SIZE)
+                                                    .size(RAIL_TILE_SIZE)
                                                     .rounded_lg()
                                                     .child(server_icon_view(
                                                         &display_name_tile,
                                                         icon_image.clone(),
-                                                        RAIL_SERVER_TILE_SIZE
+                                                        RAIL_TILE_SIZE
                                                             .to_pixels(cx.theme().font_size),
                                                         bg,
                                                         fg,
@@ -256,7 +250,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                             "rail-add-server",
                                             HoverButtonKind::Outline,
                                             move |btn| {
-                                                btn.size(RAIL_SERVER_TILE_SIZE)
+                                                btn.size(RAIL_TILE_SIZE)
                                                     .p_0()
                                                     .rounded_lg()
                                                     .tooltip(t!("app.rail.add_server"))
@@ -283,8 +277,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .w_full()
                 .flex_shrink_0()
                 .items_center()
-                .py(RAIL_BOTTOM_PADDING)
-                .gap(RAIL_TOOL_GAP)
+                .py(RAIL_EDGE_PADDING)
+                .gap(RAIL_ITEM_GAP)
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .map(|this| {
@@ -300,7 +294,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                     HoverButtonKind::RailTool
                                 },
                                 move |btn| {
-                                    btn.size(RAIL_TOOL_SIZE)
+                                    btn.size(RAIL_TILE_SIZE)
                                         .p_0()
                                         .rounded_lg()
                                         .tooltip(t!("app.rail.debug_panel"))
@@ -322,7 +316,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .child({
                     let store = store.clone();
                     hover_button("rail-theme-toggle", HoverButtonKind::RailTool, move |btn| {
-                        btn.size(RAIL_TOOL_SIZE)
+                        btn.size(RAIL_TILE_SIZE)
                             .p_0()
                             .rounded_lg()
                             .tooltip(t!("app.title_bar.toggle_theme"))
@@ -344,12 +338,12 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                     };
                     div()
                         .relative()
-                        .size(RAIL_TOOL_SIZE)
+                        .size(RAIL_TILE_SIZE)
                         .child(hover_button(
                             "rail-app-settings",
                             HoverButtonKind::RailTool,
                             move |btn| {
-                                btn.size(RAIL_TOOL_SIZE)
+                                btn.size(RAIL_TILE_SIZE)
                                     .p_0()
                                     .rounded_lg()
                                     .tooltip(t!("app.rail.app_settings"))
@@ -368,8 +362,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                             this.child(
                                 div()
                                     .absolute()
-                                    .top(ui_rem(6.))
-                                    .right(ui_rem(6.))
+                                    .top(ui_rem(5.))
+                                    .right(ui_rem(5.))
                                     .size(ui_rem(9.))
                                     .rounded_full()
                                     .bg(cx.theme().primary)
@@ -701,7 +695,7 @@ fn render_zephyrpass_rail_slot(
             div()
                 .id("rail-zephyrpass-trigger-wrap")
                 .relative()
-                .size(RAIL_TOOL_SIZE)
+                .size(RAIL_TILE_SIZE)
                 .on_hover(move |hovered, _, cx| {
                     with_store(&store_hover, cx, |s, _| {
                         s.set_zephyrpass_trigger_hovered(*hovered);
@@ -712,7 +706,7 @@ fn render_zephyrpass_rail_slot(
                     trigger_kind,
                     move |btn| {
                         let btn = btn
-                            .size(RAIL_TOOL_SIZE)
+                            .size(RAIL_TILE_SIZE)
                             .p_0()
                             .rounded_lg()
                             .when(!menu_open, |b| b.tooltip(tooltip_text))
@@ -735,9 +729,9 @@ fn render_zephyrpass_rail_slot(
                             .absolute()
                             .map(|d| {
                                 if is_signed_in {
-                                    d.bottom(ui_rem(4.)).right(ui_rem(4.)).size(ui_rem(10.))
+                                    d.bottom(ui_rem(3.)).right(ui_rem(3.)).size(ui_rem(10.))
                                 } else {
-                                    d.top(ui_rem(6.)).right(ui_rem(6.)).size(ui_rem(9.))
+                                    d.top(ui_rem(5.)).right(ui_rem(5.)).size(ui_rem(9.))
                                 }
                             })
                             .rounded_full()
