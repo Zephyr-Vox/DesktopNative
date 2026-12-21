@@ -225,6 +225,11 @@ pub fn sdk_user_presence_to_summary(user: &sdk::UserPresence) -> core::UserSumma
         nickname: user.nickname.clone(),
         avatar: user.avatar.clone(),
         avatar_hash: user.avatar_hash.clone(),
+        server_role_keys: user
+            .server_role_keys
+            .iter()
+            .map(|r| r.as_str().to_owned())
+            .collect(),
         presence: sdk_presence_to_core(&user.presence),
     }
 }

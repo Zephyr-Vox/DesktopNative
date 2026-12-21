@@ -1754,15 +1754,7 @@ impl AppStore {
         snap: &'a ServerSnapshot,
         user_id: SnowflakeId,
     ) -> Option<&'a Role> {
-        let role_keys: &[String] = if user_id == snap.self_state.id {
-            &snap.self_state.server_role_keys
-        } else {
-            &self.cached_user_detail(user_id)?.roles
-        };
-        role_keys
-            .iter()
-            .filter_map(|key| snap.roles.iter().find(|r| r.key == *key))
-            .max_by_key(|role| role.rank)
+        snap.user_primary_role(user_id)
     }
 
     /// Returns cached detailed member metadata for `user_id` without issuing any runtime read

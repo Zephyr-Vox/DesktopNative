@@ -237,6 +237,22 @@ impl ServerSnapshot {
         self.users.iter().find(|user| user.id == user_id)
     }
 
+    /// Resolves the highest-rank server-scope role held by `user_id` from public snapshot data.
+    ///
+    /// Available to every authenticated member (including regular `member` accounts without
+    /// `user.read`) because server-level role keys are projected directly on `UserSummary`.
+    pub fn user_primary_role(&self, user_id: SnowflakeId) -> Option<&Role> {
+        let role_keys: &[String] = if user_id == self.self_state.id {
+            &self.self_state.server_role_keys
+        } else {
+            &self.user_by_id(user_id)?.server_role_keys
+        };
+        role_keys
+            .iter()
+            .filter_map(|key| self.roles.iter().find(|r| r.key == *key))
+            .max_by_key(|role| role.rank)
+    }
+
     /// Returns active voice memberships inside `channel_id` ordered by `(joined_at ASC, user_id ASC)`.
     pub fn members_in_channel(&self, channel_id: SnowflakeId) -> Vec<&VoiceMembership> {
         let mut members: Vec<&VoiceMembership> = self
@@ -405,6 +421,7 @@ mod tests {
                     nickname: "Alice".into(),
                     avatar: None,
                     avatar_hash: None,
+                    server_role_keys: vec!["owner".into()],
                     presence: UserPresence {
                         status: PresenceStatus::Online,
                         activity: None,
@@ -416,6 +433,7 @@ mod tests {
                     nickname: "Bob".into(),
                     avatar: None,
                     avatar_hash: None,
+                    server_role_keys: vec!["member".into()],
                     presence: UserPresence {
                         status: PresenceStatus::Online,
                         activity: None,
@@ -572,6 +590,44 @@ mod tests {
         assert_eq!(
             mutes_c200.iter().map(|m| m.id).collect::<Vec<_>>(),
             vec![SnowflakeId::new(1), SnowflakeId::new(3)]
+        );
+    }
+
+    #[test]
+    fn regular_member_resolves_higher_rank_role_tags_from_public_snapshot() {
+        let mut snap = sample_snapshot();
+        snap.self_state.id = SnowflakeId::new(2);
+        snap.self_state.server_role_keys = vec!["member".into()];
+        snap.roles = vec![
+            Role {
+                key: "owner".into(),
+                display_name: "Founder".into(),
+                rank: 1_000_000,
+                builtin: true,
+                immutable: true,
+                version: 2,
+                etag: String::new(),
+            },
+            Role {
+                key: "member".into(),
+                display_name: "Member".into(),
+                rank: 100,
+                builtin: true,
+                immutable: false,
+                version: 1,
+                etag: String::new(),
+            },
+        ];
+
+        assert_eq!(
+            snap.user_primary_role(SnowflakeId::new(1))
+                .map(|r| (r.key.as_str(), r.display_name.as_str())),
+            Some(("owner", "Founder"))
+        );
+        assert_eq!(
+            snap.user_primary_role(SnowflakeId::new(2))
+                .map(|r| (r.key.as_str(), r.display_name.as_str())),
+            Some(("member", "Member"))
         );
     }
 }

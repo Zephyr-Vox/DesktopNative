@@ -353,6 +353,7 @@ impl MockServer {
                     nickname: u.nickname.clone(),
                     avatar: u.avatar.clone(),
                     avatar_hash: u.avatar_hash.clone(),
+                    server_role_keys: u.roles.clone(),
                     presence: projected,
                 }
             })

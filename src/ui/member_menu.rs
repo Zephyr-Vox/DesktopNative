@@ -2,8 +2,9 @@
 
 use crate::app::{AppStore, MemberContextMenu, PendingOp, with_store};
 use crate::ui::components::{
-    HoverButtonKind, IconLabel, SpeakingRing, avatar_with_status, format_activity_text,
-    hover_button, hover_context_menu_button, presence_label, volume_slider_header_with_action,
+    HoverButtonKind, IconLabel, SpeakingRing, avatar_with_status, compact_role_tag,
+    format_activity_text, hover_button, hover_context_menu_button, presence_label,
+    volume_slider_header_with_action,
 };
 use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
@@ -346,9 +347,15 @@ pub fn render_member_context_menu(
     };
     let target_detail_unknown = can_read_users && target_detail.is_none();
     let member_busy = store.read(cx).is_pending(&PendingOp::MemberAction(uid));
-    let target_is_owner = target_detail
-        .as_ref()
-        .is_some_and(|u| u.roles.iter().any(|r| r == "owner"));
+    let target_is_owner = snap
+        .user_by_id(uid)
+        .is_some_and(|u| u.server_role_keys.iter().any(|r| r == "owner"))
+        || target_detail
+            .as_ref()
+            .is_some_and(|u| u.roles.iter().any(|r| r == "owner"));
+    let primary_role = snap
+        .user_primary_role(uid)
+        .map(|role| (role.key.clone(), role.display_name.clone()));
     let target_is_banned = target_detail.as_ref().is_some_and(|u| u.banned);
 
     let target_is_zephyrpass = target_detail
@@ -445,12 +452,29 @@ pub fn render_member_context_menu(
                                     .flex_1()
                                     .min_w_0()
                                     .child(
-                                        div()
-                                            .line_height(px(20.))
-                                            .truncate()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .child(nick),
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(20.))
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(nick),
+                                            )
+                                            .when_some(
+                                                primary_role.clone(),
+                                                |row, (role_key, role_name)| {
+                                                    row.child(
+                                                        compact_role_tag(&role_key, role_name)
+                                                            .flex_shrink_0(),
+                                                    )
+                                                },
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -481,12 +505,29 @@ pub fn render_member_context_menu(
                                     .flex_1()
                                     .min_w_0()
                                     .child(
-                                        div()
-                                            .line_height(px(20.))
-                                            .truncate()
-                                            .text_sm()
-                                            .font_semibold()
-                                            .child(nick),
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .line_height(px(20.))
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .font_semibold()
+                                                    .child(nick),
+                                            )
+                                            .when_some(
+                                                primary_role.clone(),
+                                                |row, (role_key, role_name)| {
+                                                    row.child(
+                                                        compact_role_tag(&role_key, role_name)
+                                                            .flex_shrink_0(),
+                                                    )
+                                                },
+                                            ),
                                     )
                                     .child(
                                         div()

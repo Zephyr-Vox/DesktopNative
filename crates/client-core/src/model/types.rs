@@ -309,6 +309,9 @@ pub struct UserSummary {
     /// Optional SHA-256 hex digest of the avatar image.
     #[serde(default)]
     pub avatar_hash: Option<String>,
+    /// Server-scope role keys bound to this user (sorted, visible to all members for role tags).
+    #[serde(default)]
+    pub server_role_keys: Vec<String>,
     /// Privacy-projected server presence.
     pub presence: UserPresence,
 }
