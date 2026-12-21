@@ -5,6 +5,7 @@
 
 pub mod avatar;
 pub mod id;
+pub mod recording;
 pub mod server_card;
 pub mod settings;
 pub mod state;
@@ -16,6 +17,16 @@ pub use avatar::{
     MAX_AVATAR_UPLOAD_BYTES, is_valid_media_ref,
 };
 pub use id::SnowflakeId;
+pub use recording::{
+    ClearRecordingsReport, DEFAULT_PRE_RECORD_SECS, DEFAULT_RECORDING_BITRATE_KBPS,
+    DEFAULT_RECORDING_DURATION_SECS, DEFAULT_RECORDING_STORAGE_MB, MAX_PRE_RECORD_SECS,
+    MAX_RECORDING_BITRATE_KBPS, MAX_RECORDING_DURATION_SECS, MAX_RECORDING_STORAGE_MB,
+    MIN_PRE_RECORD_SECS, MIN_RECORDING_BITRATE_KBPS, MIN_RECORDING_DURATION_SECS,
+    MIN_RECORDING_STORAGE_MB, PRE_RECORD_SECS_OPTIONS, RECORDING_BITRATE_OPTIONS_KBPS,
+    RECORDING_DURATION_OPTIONS_SECS, RECORDING_STORAGE_OPTIONS_MB, RecordingFinishedReport,
+    RecordingPhase, RecordingSettings, RecordingStatus, RecordingStopReason, RecordingStorageStats,
+    format_recording_duration,
+};
 pub use server_card::{
     DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, SCHEME_PLAIN, SCHEME_TLS, SERVER_CARD_VERSION,
     ServerCard, ServerCardError, is_valid_server_id, normalize_base_path, normalize_fingerprint,

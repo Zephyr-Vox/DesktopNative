@@ -285,6 +285,7 @@ impl AppStore {
         }
         if matches!(overlay, ActiveOverlay::AppSettings(_)) {
             self.refresh_log_stats(cx);
+            self.refresh_recording_stats(cx);
         }
         self.active_overlay = overlay;
         self.member_menu = None;

@@ -2,9 +2,9 @@
 
 use crate::audio_engine::cues::LazyCueBank;
 use crate::audio_engine::mapping::{
-    DEFAULT_MAX_PAYLOAD_BYTES, map_device_id, map_settings, parse_desktop_capture_target,
-    percent_to_gain, ptime_ms_for, source_key_for, stream_kind_for, stream_type_for,
-    user_id_from_voice_source_key,
+    DEFAULT_MAX_PAYLOAD_BYTES, map_device_id, map_recorder_config, map_recording_finished,
+    map_recording_status, map_settings, parse_desktop_capture_target, percent_to_gain,
+    ptime_ms_for, source_key_for, stream_kind_for, stream_type_for, user_id_from_voice_source_key,
 };
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
@@ -14,8 +14,10 @@ use audiokit_engine::{
 };
 use bytes::Bytes;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, LocalUserAudio, SnowflakeId, SoundCue,
+    LocalAudioSettings, LocalInputMode, LocalUserAudio, RecordingSettings, RecordingStatus,
+    SnowflakeId, SoundCue,
 };
+use std::path::PathBuf;
 // Neural noise suppression is temporarily disabled.
 // use client_core::model::LocalAiNoiseSuppressionMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -312,6 +314,34 @@ impl EngineEventSink for AudioKitSink {
                     %detail,
                     "AudioKit recoverable pipeline error"
                 );
+            }
+            EngineEvent::RecordingStatusChanged(status) => {
+                if let Some(cb) = cb {
+                    cb.on_recording_status_changed(map_recording_status(status));
+                }
+            }
+            EngineEvent::RecordingFinished(report) => {
+                tracing::info!(
+                    target: "client_runtime::audio",
+                    path = %report.file_path.display(),
+                    duration_ms = report.duration_ms,
+                    bytes = report.bytes_written,
+                    reason = ?report.stop_reason,
+                    "local voice recording finalized"
+                );
+                if let Some(cb) = cb {
+                    cb.on_recording_finished(map_recording_finished(report));
+                }
+            }
+            EngineEvent::RecordingError(message) => {
+                tracing::warn!(
+                    target: "client_runtime::audio",
+                    %message,
+                    "local voice recording error"
+                );
+                if let Some(cb) = cb {
+                    cb.on_recording_error(message);
+                }
             }
         }
     }
@@ -788,6 +818,41 @@ impl AudioEngine for AudioKitEngine {
                 gain: 1.0,
             });
         }
+    }
+
+    fn apply_recording_settings(&self, settings: RecordingSettings, default_dir: PathBuf) {
+        let cfg = map_recorder_config(&settings, &default_dir);
+        self.send_cmd(EngineCommand::UpdateRecorderConfig(cfg));
+    }
+
+    fn start_recording(
+        &self,
+        server_name: String,
+        channel_name: String,
+        timestamp_label: Option<String>,
+    ) {
+        self.send_cmd(EngineCommand::StartRecording {
+            server_name,
+            channel_name,
+            timestamp_label,
+        });
+    }
+
+    fn stop_recording(&self) {
+        self.send_cmd(EngineCommand::StopRecording);
+    }
+
+    fn reset_recorder_for_channel_switch(&self) {
+        self.send_cmd(EngineCommand::ResetRecorderChannel);
+    }
+
+    fn recording_status(&self) -> RecordingStatus {
+        self.engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|engine| map_recording_status(engine.recording_status()))
+            .unwrap_or_default()
     }
 
     fn shutdown(&self) {

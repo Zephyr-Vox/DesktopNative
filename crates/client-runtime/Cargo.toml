@@ -13,6 +13,7 @@ audiokit-processing-sonora.workspace = true
 bytes.workspace = true
 client-core.workspace = true
 client-platform.workspace = true
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

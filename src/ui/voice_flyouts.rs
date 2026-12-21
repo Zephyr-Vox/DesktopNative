@@ -14,7 +14,8 @@ use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
 use client_core::model::{
     DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode, LocalInputMode,
     LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT,
-    VoiceStats, filter_fallback_desktop_windows, resolve_quick_source_window,
+    RecordingPhase, VoiceStats, filter_fallback_desktop_windows, format_recording_duration,
+    resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -1112,6 +1113,177 @@ fn render_more_audio_settings_row(
                     .child(t!("app.voice.more_audio_settings")),
             )
     })
+}
+
+/// Renders the local voice recording hover flyout: live recording/pre-record status indicator,
+/// pre-record toggle, per-channel auto-record toggle, recording settings jump, and folder shortcut.
+pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
+    let state = store.read(cx);
+    let rec = state.recording_settings().clone();
+    let status = state.recording_status().clone();
+    let auto_record = state.is_auto_record_current_channel();
+
+    let status_row = match status.phase {
+        RecordingPhase::Recording { elapsed_ms, .. } => Some((
+            cx.theme().danger,
+            t!(
+                "app.voice.recording_status_live",
+                duration = format_recording_duration(elapsed_ms),
+                kbps = status.bitrate_kbps
+            )
+            .to_string(),
+        )),
+        RecordingPhase::PreRecording { buffered_secs } => Some((
+            cx.theme().primary,
+            t!(
+                "app.voice.recording_status_prerecord",
+                buffered = buffered_secs,
+                max = rec.pre_record_secs
+            )
+            .to_string(),
+        )),
+        RecordingPhase::Idle => None,
+    };
+
+    v_flex()
+        .id("capsule-record-flyout")
+        .w(POPOVER_WIDTH)
+        .popover_style(cx)
+        .p_3()
+        .gap_2()
+        .when_some(status_row, |col, (dot_color, label)| {
+            col.child(
+                h_flex()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .bg(cx.theme().secondary)
+                    .child(status_dot(dot_color, px(7.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .line_height(px(16.))
+                            .truncate()
+                            .text_xs()
+                            .font_medium()
+                            .font_features(tabular_numerals())
+                            .child(label),
+                    ),
+            )
+        })
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(render_audio_proc_switch_row(
+                    "flyout-pre-record-switch",
+                    t!("app.voice.pre_record_toggle", secs = rec.pre_record_secs).to_string(),
+                    rec.pre_record_enabled,
+                    {
+                        let store = store.clone();
+                        move |checked, _, cx| {
+                            let enabled = *checked;
+                            with_store(&store, cx, |s, cx| {
+                                s.update_recording_settings(|r| r.pre_record_enabled = enabled, cx);
+                            });
+                        }
+                    },
+                ))
+                .child(render_audio_proc_switch_row(
+                    "flyout-auto-record-channel-switch",
+                    t!("app.voice.auto_record_channel"),
+                    auto_record,
+                    {
+                        let store = store.clone();
+                        move |checked, _, cx| {
+                            let enabled = *checked;
+                            with_store(&store, cx, |s, cx| {
+                                s.set_auto_record_current_channel(enabled, cx);
+                            });
+                        }
+                    },
+                )),
+        )
+        .child(flyout_divider(cx))
+        .child(
+            v_flex()
+                .gap_0p5()
+                .child(hover_surface("record-more-settings", {
+                    let store = store.clone();
+                    move |t, cx| {
+                        let store = store.clone();
+                        h_flex()
+                            .id("record-more-settings")
+                            .w_full()
+                            .h_8()
+                            .px_2()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(lerp_oklab(
+                                cx.theme().transparent,
+                                cx.theme().sidebar_accent,
+                                t,
+                            ))
+                            .on_click(move |_, _, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.close_capsule_flyout(cx);
+                                    s.set_overlay(
+                                        ActiveOverlay::AppSettings(AppSettingsTab::Recording),
+                                        cx,
+                                    );
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(px(16.))
+                                    .truncate()
+                                    .text_xs()
+                                    .child(t!("app.voice.more_recording_settings")),
+                            )
+                    }
+                }))
+                .child(hover_surface("record-open-folder", {
+                    let store = store.clone();
+                    move |t, cx| {
+                        let store = store.clone();
+                        h_flex()
+                            .id("record-open-folder")
+                            .w_full()
+                            .h_8()
+                            .px_2()
+                            .items_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .bg(lerp_oklab(
+                                cx.theme().transparent,
+                                cx.theme().sidebar_accent,
+                                t,
+                            ))
+                            .on_click(move |_, window, cx| {
+                                with_store(&store, cx, |s, cx| {
+                                    s.close_capsule_flyout(cx);
+                                    s.open_recordings_folder(window, cx);
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_height(px(16.))
+                                    .truncate()
+                                    .text_xs()
+                                    .child(t!("app.voice.open_recordings_folder")),
+                            )
+                    }
+                })),
+        )
+        .into_any_element()
 }
 
 /// Renders the audio enhancement hover flyout: AI noise cancellation featured block,

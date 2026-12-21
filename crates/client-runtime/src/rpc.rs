@@ -16,13 +16,13 @@ use crate::server_actor::{
 use bytes::Bytes;
 use client_core::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
-    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings, CloudSyncStatus,
-    CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput, CreatedInvite,
-    DesktopAudioSourceEntry, GLOBAL_MEDIA_SCOPE, Invite, Mute, MuteKind, Permission,
-    PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef, ServerCard,
-    ServerConnectionState, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId,
-    SyncedSettingsPayload, UpdateChannelInput, UpdateGroupInput, UserDetail, VoiceStats,
-    ZephyrPassSessionSummary,
+    AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClearRecordingsReport, ClientSettings,
+    CloudSyncStatus, CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput,
+    CreatedInvite, DesktopAudioSourceEntry, GLOBAL_MEDIA_SCOPE, Invite, Mute, MuteKind, Permission,
+    PermissionConfigView, PresenceStatus, RecordingStatus, RecordingStorageStats, Role,
+    RoleBinding, ScopeRef, ServerCard, ServerConnectionState, ServerMetrics, ServerProfile,
+    ServerSnapshot, SnowflakeId, SyncedSettingsPayload, UpdateChannelInput, UpdateGroupInput,
+    UserDetail, VoiceStats, ZephyrPassSessionSummary,
 };
 use client_core::runtime::{BoxFuture, ClientRuntime, LocalAudioCommand, RuntimeEvent};
 use std::collections::{BTreeMap, BTreeSet};
@@ -303,6 +303,60 @@ impl ClientRuntime for SdkRuntime {
         self.shared.cloud_sync.status()
     }
 
+    fn initial_recording_status(&self) -> RecordingStatus {
+        self.shared.audio.recording_status()
+    }
+
+    fn default_recordings_dir(&self) -> String {
+        self.shared
+            .default_recordings_dir
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
+        let dir = self.shared.effective_recordings_dir();
+        on_tokio(&self.shared, async move {
+            tokio::task::spawn_blocking(move || {
+                let stats = audiokit_engine::scan_recording_storage(&dir);
+                Ok(RecordingStorageStats {
+                    file_count: stats.file_count,
+                    total_bytes: stats.total_bytes,
+                })
+            })
+            .await
+            .map_err(|err| AppError::Internal(err.to_string()))?
+        })
+    }
+
+    fn clear_recordings(&self) -> BoxFuture<'_, Result<ClearRecordingsReport, AppError>> {
+        let dir = self.shared.effective_recordings_dir();
+        let active_file = self
+            .shared
+            .audio
+            .recording_status()
+            .active_file
+            .map(std::path::PathBuf::from);
+        on_tokio(&self.shared, async move {
+            tokio::task::spawn_blocking(move || {
+                let (deleted_files, freed_bytes) =
+                    audiokit_engine::clear_managed_recordings(&dir, active_file.as_deref())
+                        .map_err(AppError::Internal)?;
+                let rem = audiokit_engine::scan_recording_storage(&dir);
+                Ok(ClearRecordingsReport {
+                    deleted_files,
+                    freed_bytes,
+                    remaining: RecordingStorageStats {
+                        file_count: rem.file_count,
+                        total_bytes: rem.total_bytes,
+                    },
+                })
+            })
+            .await
+            .map_err(|err| AppError::Internal(err.to_string()))?
+        })
+    }
+
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints
     // -----------------------------------------------------------------------
@@ -355,6 +409,21 @@ impl ClientRuntime for SdkRuntime {
             LocalAudioCommand::PlaySoundCue(cue) => {
                 self.shared.audio.play_cue(cue);
             }
+            LocalAudioCommand::UpdateRecordingSettings(recording) => {
+                self.shared.audio.apply_recording_settings(
+                    recording,
+                    self.shared.default_recordings_dir.clone(),
+                );
+            }
+            LocalAudioCommand::StartRecording {
+                server_id,
+                channel_id,
+            } => {
+                self.shared.start_recording_for(&server_id, channel_id);
+            }
+            LocalAudioCommand::StopRecording => {
+                self.shared.audio.stop_recording();
+            }
         }
     }
 
@@ -364,7 +433,15 @@ impl ClientRuntime for SdkRuntime {
         let next_portable = SyncedSettingsPayload::from_client_settings(&settings);
         let sync_disabled = previous.cloud_sync.enabled && !settings.cloud_sync.enabled;
         let portable_changed = prev_portable != next_portable;
+        let recording_changed = previous.recording != settings.recording;
+        let next_recording = settings.recording.clone();
         self.shared.settings.update(settings);
+        if recording_changed {
+            self.shared.audio.apply_recording_settings(
+                next_recording,
+                self.shared.default_recordings_dir.clone(),
+            );
+        }
         if sync_disabled {
             self.shared.cloud_sync.on_sync_disabled(&self.shared);
         } else if portable_changed {

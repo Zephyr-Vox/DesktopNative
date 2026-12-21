@@ -2,15 +2,19 @@
 
 use audiokit::{PacketDuration, SourceId, SourceKey, StreamId, StreamKind};
 use audiokit_engine::{
-    AiNoiseSuppressionMode, DesktopCaptureTarget, EngineAudioSettings, InputMode, VoiceDspSettings,
-    config::MAX_LOCAL_GAIN,
+    AiNoiseSuppressionMode, DesktopCaptureTarget, EngineAudioSettings, InputMode, RecorderConfig,
+    RecordingFinished as KitRecordingFinished, RecordingPhase as KitRecordingPhase,
+    RecordingStatus as KitRecordingStatus, RecordingStopReason as KitRecordingStopReason,
+    VoiceDspSettings, config::MAX_LOCAL_GAIN,
 };
 use audiokit_processing_sonora::NoiseSuppressionMode;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel, SYSTEM_DEFAULT_DEVICE_ID,
-    SYSTEM_LOOPBACK_SOURCE_ID, SnowflakeId, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS,
-    normalize_vad_threshold_dbfs,
+    LocalAudioSettings, LocalInputMode, LocalNoiseSuppressionLevel, RecordingFinishedReport,
+    RecordingPhase, RecordingSettings, RecordingStatus, RecordingStopReason,
+    SYSTEM_DEFAULT_DEVICE_ID, SYSTEM_LOOPBACK_SOURCE_ID, SnowflakeId, VAD_METER_MAX_DBFS,
+    VAD_METER_MIN_DBFS, normalize_vad_threshold_dbfs,
 };
+use std::path::{Path, PathBuf};
 // Neural noise suppression is temporarily disabled.
 // use client_core::model::LocalAiNoiseSuppressionMode;
 use zephyrvox_sdk::StreamTypeId;
@@ -225,6 +229,69 @@ pub const fn ptime_ms_for(duration: PacketDuration) -> u8 {
         PacketDuration::Ms20 => 20,
         PacketDuration::Ms40 => 40,
         PacketDuration::Ms60 => 60,
+    }
+}
+
+/// Translates client-local [`RecordingSettings`] and fallback directory into AudioKit's [`RecorderConfig`].
+pub fn map_recorder_config(settings: &RecordingSettings, default_dir: &Path) -> RecorderConfig {
+    let output_dir = settings
+        .save_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default_dir.to_path_buf());
+    RecorderConfig {
+        output_dir,
+        pre_record_enabled: settings.pre_record_enabled,
+        pre_record_secs: settings.pre_record_secs,
+        bitrate_kbps: settings.bitrate_kbps,
+        max_duration_secs: settings.max_duration_secs,
+        max_storage_bytes: settings.max_storage_bytes(),
+        include_desktop_audio: settings.include_desktop_audio,
+    }
+}
+
+/// Converts AudioKit's live [`KitRecordingStatus`] into `client-core`'s UI-facing [`RecordingStatus`].
+pub fn map_recording_status(status: KitRecordingStatus) -> RecordingStatus {
+    let phase = match status.phase {
+        KitRecordingPhase::Idle => RecordingPhase::Idle,
+        KitRecordingPhase::PreRecording { buffered_secs } => {
+            RecordingPhase::PreRecording { buffered_secs }
+        }
+        KitRecordingPhase::Recording {
+            elapsed_ms,
+            bytes_written,
+            pre_recorded_secs,
+        } => RecordingPhase::Recording {
+            elapsed_ms,
+            bytes_written,
+            pre_recorded_secs,
+        },
+    };
+    RecordingStatus {
+        phase,
+        active_file: status.active_file.map(|p| p.to_string_lossy().into_owned()),
+        include_desktop_audio: status.include_desktop_audio,
+        bitrate_kbps: status.bitrate_kbps,
+    }
+}
+
+/// Converts AudioKit's [`KitRecordingFinished`] into `client-core`'s [`RecordingFinishedReport`].
+pub fn map_recording_finished(report: KitRecordingFinished) -> RecordingFinishedReport {
+    let stop_reason = match report.stop_reason {
+        KitRecordingStopReason::Manual => RecordingStopReason::Manual,
+        KitRecordingStopReason::ChannelLeft => RecordingStopReason::ChannelLeft,
+        KitRecordingStopReason::MaxDurationReached => RecordingStopReason::MaxDurationReached,
+        KitRecordingStopReason::StorageLimitReached => RecordingStopReason::StorageLimitReached,
+        KitRecordingStopReason::IoError(msg) => RecordingStopReason::IoError(msg),
+    };
+    RecordingFinishedReport {
+        file_path: report.file_path.to_string_lossy().into_owned(),
+        duration_ms: report.duration_ms,
+        bytes_written: report.bytes_written,
+        pre_recorded_secs: report.pre_recorded_secs,
+        stop_reason,
     }
 }
 

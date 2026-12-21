@@ -61,6 +61,8 @@ pub enum AppSettingsTab {
     Appearance,
     /// Client-local audio devices, voice capture, frame duration, and audio processing.
     Audio,
+    /// Client-local Opus voice channel recording parameters, pre-record buffer, and storage quota.
+    Recording,
     /// Global ZephyrPass account management and cross-device cloud sync settings.
     ZephyrPass,
     /// Client-local diagnostic logging verbosity, log archive export, and log cleanup.
@@ -126,12 +128,23 @@ pub enum CapsuleFlyout {
     Mic,
     /// Speaker/headphone output device selector, settings shortcut, and playback volume slider.
     Speaker,
+    /// Local voice recording quick toggles (pre-record, auto-record channel, folder, settings).
+    Record,
     /// Desktop audio source picker, cascading window list submenu, and capture volume slider.
     DesktopAudio,
     /// Audio enhancement quick toggles (AI noise cancellation, echo cancellation, AGC, NS).
     AudioProcessing,
     /// Live `voice.stats` telemetry diagnostic preview card.
     Signal,
+}
+
+/// Non-blocking recording lifecycle toast queued from runtime events for the active window.
+#[derive(Debug, Clone)]
+pub enum RecordingNotice {
+    /// A recording finalized and saved to disk.
+    Saved(RecordingFinishedReport),
+    /// A recoverable recording error occurred.
+    Error(String),
 }
 
 /// Central GPUI ViewModel entity holding synchronized immutable snapshots and UI shell state.
@@ -172,6 +185,11 @@ pub struct AppStore {
     pub(super) close_dialog_open: bool,
     pub(super) active_hotkey_recorder: Option<EntityId>,
     pub(super) local_audio: LocalAudioSettings,
+    pub(super) recording: RecordingSettings,
+    pub(super) recording_status: RecordingStatus,
+    pub(super) recording_stats: RecordingStorageStats,
+    pub(super) default_recordings_dir: String,
+    pub(super) pending_recording_notices: VecDeque<RecordingNotice>,
     pub(super) input_devices: Vec<AudioDeviceEntry>,
     pub(super) output_devices: Vec<AudioDeviceEntry>,
     pub(super) desktop_audio_sources: Vec<DesktopAudioSourceEntry>,
@@ -251,6 +269,8 @@ impl AppStore {
         let update_state = runtime.update_state();
         let zephyrpass_sessions = runtime.initial_zephyrpass_sessions();
         let cloud_sync_status = runtime.initial_cloud_sync_status();
+        let recording_status = runtime.initial_recording_status();
+        let default_recordings_dir = runtime.default_recordings_dir();
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
         let mut events_rx = channels.events;
@@ -321,6 +341,11 @@ impl AppStore {
             close_dialog_open: false,
             active_hotkey_recorder: None,
             local_audio: settings.audio,
+            recording: settings.recording,
+            recording_status,
+            recording_stats: RecordingStorageStats::default(),
+            default_recordings_dir,
+            pending_recording_notices: VecDeque::new(),
             input_devices,
             output_devices,
             desktop_audio_sources,
@@ -353,6 +378,11 @@ impl AppStore {
         store.sync_hotkey_bindings();
         store.runtime.send_audio_command(
             client_core::runtime::LocalAudioCommand::UpdateAudioSettings(store.local_audio.clone()),
+        );
+        store.runtime.send_audio_command(
+            client_core::runtime::LocalAudioCommand::UpdateRecordingSettings(
+                store.recording.clone(),
+            ),
         );
         if let Some(active_mix) = store.user_audio.get(&store.active_server_id) {
             for (&user_id, &audio) in active_mix {
@@ -686,6 +716,27 @@ impl AppStore {
                     cx.notify();
                 }
             }
+            RuntimeEvent::RecordingStatusChanged(status) => {
+                if self.recording_status != status {
+                    self.recording_status = status;
+                    cx.notify();
+                }
+            }
+            RuntimeEvent::RecordingFinished(report) => {
+                if self.pending_recording_notices.len() < 8 {
+                    self.pending_recording_notices
+                        .push_back(RecordingNotice::Saved(report));
+                }
+                self.refresh_recording_stats(cx);
+                cx.notify();
+            }
+            RuntimeEvent::RecordingFailed(detail) => {
+                if self.pending_recording_notices.len() < 8 {
+                    self.pending_recording_notices
+                        .push_back(RecordingNotice::Error(detail));
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -778,6 +829,7 @@ impl AppStore {
             update_source: self.update_source,
             cloud_sync: self.cloud_sync.clone(),
             audio: self.local_audio.clone(),
+            recording: self.recording.clone(),
             user_audio: self.user_audio.clone(),
         };
         settings.sanitize();
@@ -797,6 +849,11 @@ impl AppStore {
     /// Drains queued background runtime errors so the active window can surface toast notifications.
     pub fn drain_background_errors(&mut self) -> Vec<AppError> {
         self.pending_background_errors.drain(..).collect()
+    }
+
+    /// Drains queued local recording completion/error notices for toast notifications.
+    pub fn drain_recording_notices(&mut self) -> Vec<RecordingNotice> {
+        self.pending_recording_notices.drain(..).collect()
     }
 
     /// Returns the cached GPUI [`ImageSource`] for a media reference on `server_id`,
@@ -957,6 +1014,7 @@ impl AppStore {
                 op,
                 PendingOp::ExportLogs
                     | PendingOp::ClearLogs
+                    | PendingOp::ClearRecordings
                     | PendingOp::ZephyrPassLogin(_)
                     | PendingOp::ZephyrPassLogout(_)
                     | PendingOp::CloudSyncNow

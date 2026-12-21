@@ -1,17 +1,20 @@
 //! Voice channel lifecycle, local audio controls, and dynamic device hot-plug state on [`AppStore`].
 
 use crate::app::{AppStore, PendingOp};
+use crate::logging;
 use client_core::model::{
     AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAiNoiseSuppressionMode,
-    LocalAudioSettings, LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, SYSTEM_DEFAULT_DEVICE_ID,
-    ServerSnapshot, SnowflakeId, SoundCue, VoiceConnectionStage, desktop_executable_matches,
-    normalize_quick_source_executable,
+    LocalAudioSettings, LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, RecordingSettings,
+    RecordingStatus, RecordingStorageStats, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
+    SoundCue, VoiceConnectionStage, desktop_executable_matches, normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
-use gpui_kit::{Context, EntityId, Window};
+use gpui_kit::component::{WindowExt as _, notification::Notification};
+use gpui_kit::{Context, EntityId, PathPromptOptions, Window};
 use rust_i18n::t;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 impl AppStore {
     /// Replaces the enumerated input device list (for AudioKit hot-plug updates) and falls back
@@ -467,6 +470,264 @@ impl AppStore {
                 }
             },
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Local Voice Channel Recording State & Actions
+    // -----------------------------------------------------------------------
+
+    /// Returns persisted device-local recording settings.
+    pub fn recording_settings(&self) -> &RecordingSettings {
+        &self.recording
+    }
+
+    /// Returns live recorder status (idle, pre-recording buffer, or active recording timer).
+    pub fn recording_status(&self) -> &RecordingStatus {
+        &self.recording_status
+    }
+
+    /// Returns cached disk usage statistics for app-managed `.opus` recordings.
+    pub fn recording_storage_stats(&self) -> RecordingStorageStats {
+        self.recording_stats
+    }
+
+    /// Returns the default client-local recordings directory (`data_dir/recordings`).
+    pub fn default_recordings_dir(&self) -> &str {
+        &self.default_recordings_dir
+    }
+
+    /// Returns the currently active save directory (custom path or default `data_dir/recordings`).
+    pub fn effective_recordings_dir(&self) -> &str {
+        self.recording
+            .save_dir
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.default_recordings_dir)
+    }
+
+    /// Returns `true` when the currently held local voice channel has auto-record enabled.
+    pub fn is_auto_record_current_channel(&self) -> bool {
+        let Some(channel_id) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id())
+        else {
+            return false;
+        };
+        self.recording
+            .is_auto_record_channel(&self.active_server_id, channel_id)
+    }
+
+    /// Toggles local voice channel recording on or off for the currently held voice channel.
+    pub fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        if self.recording_status.is_recording() {
+            self.runtime
+                .send_audio_command(LocalAudioCommand::StopRecording);
+            cx.notify();
+            return;
+        }
+        let Some(channel_id) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id())
+        else {
+            return;
+        };
+        let server_id = self.active_server_id.clone();
+        self.runtime
+            .send_audio_command(LocalAudioCommand::StartRecording {
+                server_id,
+                channel_id,
+            });
+        cx.notify();
+    }
+
+    /// Mutates device-local recording settings, pushes them to the recorder worker, and persists.
+    pub fn update_recording_settings(
+        &mut self,
+        f: impl FnOnce(&mut RecordingSettings),
+        cx: &mut Context<Self>,
+    ) {
+        let prev_dir = self.recording.save_dir.clone();
+        f(&mut self.recording);
+        self.recording.sanitize();
+        self.runtime
+            .send_audio_command(LocalAudioCommand::UpdateRecordingSettings(
+                self.recording.clone(),
+            ));
+        self.persist_settings();
+        if self.recording.save_dir != prev_dir {
+            self.refresh_recording_stats(cx);
+        }
+        cx.notify();
+    }
+
+    /// Toggles automatic recording on entering the currently held voice channel.
+    pub fn set_auto_record_current_channel(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(channel_id) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snap| snap.local_voice_channel_id())
+        else {
+            return;
+        };
+        let server_id = self.active_server_id.clone();
+        self.update_recording_settings(
+            |rec| rec.set_auto_record_channel(&server_id, channel_id, enabled),
+            cx,
+        );
+    }
+
+    /// Refreshes cached disk usage statistics for the active recordings directory in the background.
+    pub fn refresh_recording_stats(&mut self, cx: &mut Context<Self>) {
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |weak, cx| {
+            let Ok(stats) = runtime.recording_storage_stats().await else {
+                return;
+            };
+            let _ = weak.update(cx, |this, cx| {
+                if this.recording_stats != stats {
+                    this.recording_stats = stats;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a native OS folder picker to choose a custom recording save directory.
+    pub fn pick_recordings_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t!("app.personal_settings.rec_choose_folder").into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let paths = match receiver.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(err)) => {
+                    let msg = err.to_string();
+                    let _ = weak.update_in(cx, |_this, window, cx| {
+                        window.push_notification(Notification::error(msg), cx);
+                    });
+                    return;
+                }
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let selected = path.to_string_lossy().into_owned();
+            let _ = weak.update(cx, |this, cx| {
+                this.update_recording_settings(|rec| rec.save_dir = Some(selected), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Resets the recording save directory back to the default `data_dir/recordings`.
+    pub fn reset_recordings_folder(&mut self, cx: &mut Context<Self>) {
+        if self.recording.save_dir.is_some() {
+            self.update_recording_settings(|rec| rec.save_dir = None, cx);
+        }
+    }
+
+    /// Opens the active recordings directory in the OS file manager on a background thread.
+    pub fn open_recordings_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.effective_recordings_dir().trim().to_owned();
+        if raw.is_empty() {
+            window.push_notification(
+                Notification::error(t!("app.personal_settings.rec_dir_unavailable").to_string()),
+                cx,
+            );
+            return;
+        }
+        let dir = PathBuf::from(raw);
+        cx.spawn_in(window, async move |weak, cx| {
+            let open_dir = dir.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::create_dir_all(&open_dir)
+                        .map_err(|err| format!("create recordings directory: {err}"))?;
+                    client_platform::open_path(&open_dir).map_err(|err| err.to_string())
+                })
+                .await;
+            if let Err(err) = result {
+                tracing::warn!(
+                    target: "desktop_native::recording",
+                    path = %dir.display(),
+                    %err,
+                    "failed to open recordings directory"
+                );
+                let _ = weak.update_in(cx, |_this, window, cx| {
+                    window.push_notification(
+                        Notification::error(
+                            t!("app.personal_settings.rec_dir_unavailable").to_string(),
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Deletes all app-managed `.opus` recording files (excluding any active recording) on a
+    /// background worker and updates displayed storage stats.
+    pub fn clear_recordings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_pending(&PendingOp::ClearRecordings) {
+            return;
+        }
+        self.in_flight.insert(PendingOp::ClearRecordings);
+        cx.notify();
+        if window.has_active_dialog(cx) {
+            window.refresh();
+        }
+
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.clear_recordings().await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.in_flight.remove(&PendingOp::ClearRecordings);
+                match result {
+                    Ok(report) => {
+                        this.recording_stats = report.remaining;
+                        window.close_dialog(cx);
+                        let size = logging::format_bytes(report.freed_bytes);
+                        window.push_notification(
+                            Notification::success(
+                                t!(
+                                    "app.personal_settings.rec_clear_success",
+                                    count = report.deleted_files,
+                                    size = size
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        window.push_notification(
+                            Notification::error(
+                                t!(
+                                    "app.personal_settings.rec_clear_failed",
+                                    error = crate::app::error_message(&err)
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+                if window.has_active_dialog(cx) {
+                    window.refresh();
+                }
+            });
+        })
+        .detach();
     }
 }
 

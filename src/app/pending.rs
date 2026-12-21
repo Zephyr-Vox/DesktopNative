@@ -100,6 +100,8 @@ pub enum PendingOp {
     ExportLogs,
     /// Clearing persisted diagnostic log files.
     ClearLogs,
+    /// Clearing locally saved voice channel recording files.
+    ClearRecordings,
     /// Applying a staged application update and restarting the process.
     ApplyUpdate,
 }

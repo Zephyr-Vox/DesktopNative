@@ -10,8 +10,12 @@ pub mod mapping;
 
 pub use audiokit_adapter::AudioKitEngine;
 
-use client_core::model::{LocalAudioSettings, LocalUserAudio, SnowflakeId, SoundCue};
+use client_core::model::{
+    LocalAudioSettings, LocalUserAudio, RecordingFinishedReport, RecordingSettings,
+    RecordingStatus, SnowflakeId, SoundCue,
+};
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::runtime::Handle as TokioHandle;
 use zephyrvox_sdk::VoiceSession;
@@ -42,6 +46,21 @@ pub trait AudioRuntimeCallback: Send + Sync + 'static {
 
     /// Surfaces a non-fatal audio hardware degradation or device-lost warning to the UI shell.
     fn on_audio_warning(&self, message: String);
+
+    /// Notifies the runtime when the local voice recorder transitions state or publishes a timer tick.
+    fn on_recording_status_changed(&self, status: RecordingStatus) {
+        let _ = status;
+    }
+
+    /// Notifies the runtime when a local `.opus` recording finalized cleanly to disk.
+    fn on_recording_finished(&self, report: RecordingFinishedReport) {
+        let _ = report;
+    }
+
+    /// Surfaces a recoverable local recording error to the UI shell.
+    fn on_recording_error(&self, message: String) {
+        let _ = message;
+    }
 }
 
 /// Abstract audio pipeline contract consumed by [`crate::SdkRuntime`].
@@ -118,6 +137,33 @@ pub trait AudioEngine: Send + Sync + 'static {
     /// Plays a discrete UI sound cue through the unified audio output stream.
     fn play_cue(&self, cue: SoundCue) {
         let _ = cue;
+    }
+
+    /// Applies updated local recording settings and fallback output directory to the recorder.
+    fn apply_recording_settings(&self, settings: RecordingSettings, default_dir: PathBuf) {
+        let _ = (settings, default_dir);
+    }
+
+    /// Starts local Ogg Opus recording for the currently attached voice channel.
+    fn start_recording(
+        &self,
+        server_name: String,
+        channel_name: String,
+        timestamp_label: Option<String>,
+    ) {
+        let _ = (server_name, channel_name, timestamp_label);
+    }
+
+    /// Stops any active local recording and finalizes the `.opus` file.
+    fn stop_recording(&self) {}
+
+    /// Stops any active recording with `ChannelLeft` and clears pre-record state on an in-session
+    /// channel switch without closing hardware audio streams.
+    fn reset_recorder_for_channel_switch(&self) {}
+
+    /// Returns the latest local voice recorder status snapshot.
+    fn recording_status(&self) -> RecordingStatus {
+        RecordingStatus::default()
     }
 
     /// Releases hardware audio streams and stops background workers cleanly during shutdown.

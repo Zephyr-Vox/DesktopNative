@@ -18,9 +18,13 @@ use crate::ui::tokens::{
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
-    render_desktop_audio_flyout, render_mic_flyout, render_signal_flyout, render_speaker_flyout,
+    render_desktop_audio_flyout, render_mic_flyout, render_record_flyout, render_signal_flyout,
+    render_speaker_flyout,
 };
-use client_core::model::{ActiveMute, Channel, ChannelMode, MuteKind, ServerSnapshot, Visibility};
+use client_core::model::{
+    ActiveMute, Channel, ChannelMode, MuteKind, ServerSnapshot, Visibility,
+    format_recording_duration,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT, h_flex,
@@ -634,6 +638,8 @@ fn render_floating_voice_capsule(
         (active_flyout == Some(CapsuleFlyout::Mic)).then(|| render_mic_flyout(store, window, cx));
     let speaker_flyout = (active_flyout == Some(CapsuleFlyout::Speaker))
         .then(|| render_speaker_flyout(store, window, cx));
+    let record_flyout =
+        (active_flyout == Some(CapsuleFlyout::Record)).then(|| render_record_flyout(store, cx));
     let desktop_supported = store.read(cx).desktop_audio_supported();
     let desktop_flyout = (active_flyout == Some(CapsuleFlyout::DesktopAudio) && desktop_supported)
         .then(|| render_desktop_audio_flyout(store, window, cx));
@@ -786,13 +792,38 @@ fn render_floating_voice_capsule(
                         cx,
                     )
                 })
-                .child(
-                    hover_button("capsule-record", HoverButtonKind::Secondary, |btn| {
-                        btn.icon(Icon::new(IconName::Disc))
-                            .accessibility_label(t!("app.voice.record"))
-                    })
-                    .disabled(true),
-                )
+                .child({
+                    let store_btn = store.clone();
+                    let record_open = active_flyout == Some(CapsuleFlyout::Record);
+                    let rec_status = store.read(cx).recording_status().clone();
+                    let is_recording = rec_status.is_recording();
+                    let (kind, icon, label) = match rec_status.elapsed_ms() {
+                        Some(elapsed_ms) => (
+                            HoverButtonKind::Danger,
+                            IconName::Square,
+                            gpui_kit::SharedString::from(format_recording_duration(elapsed_ms)),
+                        ),
+                        None => (
+                            HoverButtonKind::Secondary,
+                            IconName::CircleDot,
+                            gpui_kit::SharedString::from(t!("app.voice.record").to_string()),
+                        ),
+                    };
+                    render_capsule_hover_slot(
+                        "capsule-record-slot",
+                        CapsuleFlyout::Record,
+                        Anchor::BottomLeft,
+                        store,
+                        hover_expand_button("capsule-record", kind, icon, label, move |btn| {
+                            btn.on_click(move |_, _, cx| {
+                                with_store(&store_btn, cx, |s, cx| s.toggle_recording(cx));
+                            })
+                        })
+                        .keep_expanded(is_recording || record_open),
+                        record_flyout,
+                        cx,
+                    )
+                })
                 .child({
                     let store_btn = store.clone();
                     let audio_proc_open = active_flyout == Some(CapsuleFlyout::AudioProcessing);

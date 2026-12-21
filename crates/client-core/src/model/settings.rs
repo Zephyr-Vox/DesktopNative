@@ -2,7 +2,8 @@
 
 use crate::model::{
     CloseWindowAction, CloseWindowBehavior, CloudSyncPreferences, LocalAudioSettings,
-    LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, SnowflakeId,
+    LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT, RecordingSettings,
+    SnowflakeId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -139,6 +140,8 @@ pub struct ClientSettings {
     pub cloud_sync: CloudSyncPreferences,
     /// Client-local audio devices, volumes, VAD/PTT, hotkeys, Opus ptime, and DSP toggles.
     pub audio: LocalAudioSettings,
+    /// Device-local voice channel recording settings (not cloud-synced).
+    pub recording: RecordingSettings,
     /// Per-server, per-user local playback mix overrides (`server_id -> user_id -> mix`).
     pub user_audio: BTreeMap<String, BTreeMap<SnowflakeId, LocalUserAudio>>,
 }
@@ -158,6 +161,7 @@ impl Default for ClientSettings {
             update_source: UpdateSourcePreference::default(),
             cloud_sync: CloudSyncPreferences::default(),
             audio: LocalAudioSettings::default(),
+            recording: RecordingSettings::default(),
             user_audio: BTreeMap::new(),
         }
     }
@@ -202,6 +206,7 @@ impl ClientSettings {
     /// Removes any per-server local preferences associated with `server_id`.
     pub fn remove_server(&mut self, server_id: &str) {
         self.user_audio.remove(server_id);
+        self.recording.remove_server(server_id);
         if self.active_server_id.as_deref() == Some(server_id) {
             self.active_server_id = None;
         }
@@ -244,6 +249,7 @@ impl ClientSettings {
             self.audio.output_device = crate::model::SYSTEM_DEFAULT_DEVICE_ID.to_owned();
         }
         crate::model::sanitize_desktop_quick_sources(&mut self.audio.desktop_quick_sources);
+        self.recording.sanitize();
         for server_map in self.user_audio.values_mut() {
             server_map.retain(|_, mix| {
                 mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);

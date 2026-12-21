@@ -28,7 +28,10 @@ use crate::presence_sync::{
 use crate::server_actor::{RuntimeShared, ServerRegistryState, ServerSlot, ServerSlotState};
 use crate::updater::UpdaterController;
 use crate::zephyrpass::ZephyrPassManager;
-use client_core::model::{AppError, ServerConnectionState, SnowflakeId, VoiceStats};
+use client_core::model::{
+    AppError, RecordingFinishedReport, RecordingStatus, ServerConnectionState, SnowflakeId,
+    VoiceStats,
+};
 use client_core::runtime::{
     RuntimeChannels, RuntimeEvent, RuntimeHandle, VoiceTelemetry, event_channel, watch_channel,
 };
@@ -125,6 +128,10 @@ impl SdkRuntime {
         let settings_path = app_dirs.as_ref().map(|dirs| dirs.settings_file());
         let avatars_dir = app_dirs.as_ref().map(|dirs| dirs.avatars_dir());
         let sync_state_path = app_dirs.as_ref().map(|dirs| dirs.sync_state_file());
+        let default_recordings_dir = app_dirs
+            .as_ref()
+            .map(|dirs| dirs.recordings_dir())
+            .unwrap_or_else(|| std::env::temp_dir().join("ZephyrVox").join("recordings"));
 
         let persisted = registry_path
             .as_deref()
@@ -138,6 +145,7 @@ impl SdkRuntime {
         settings.spawn_writer(&tokio_handle);
         let initial_settings = settings.snapshot();
         let initial_audio = initial_settings.audio;
+        let initial_recording = initial_settings.recording;
         let initial_cloud_sync_enabled = initial_settings.cloud_sync.enabled;
         let initial_audio_self_state = (initial_audio.is_mic_muted(), initial_audio.is_deafened());
         let avatar_cache = AvatarCache::new(avatars_dir);
@@ -172,6 +180,7 @@ impl SdkRuntime {
             audio,
             device_id: persisted.device_id,
             registry_path,
+            default_recordings_dir: default_recordings_dir.clone(),
             settings,
             avatar_cache,
             cloud_sync,
@@ -189,6 +198,7 @@ impl SdkRuntime {
             activity_cmd_tx: StdMutex::new(None),
             running_audio_windows: RwLock::new(Vec::new()),
             voice_owner_server_id: StdMutex::new(None),
+            voice_owner_channel: StdMutex::new(None),
             audio_self_state: StdMutex::new(initial_audio_self_state),
             local_speaking: AtomicBool::new(false),
             local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
@@ -203,6 +213,9 @@ impl SdkRuntime {
             .audio
             .bind_runtime(shared.tokio.clone(), audio_callback);
         shared.audio.apply_settings(initial_audio);
+        shared
+            .audio
+            .apply_recording_settings(initial_recording, default_recordings_dir);
 
         // Hydrate persisted servers synchronously so `initial_servers()` has zero cold-start delay,
         // then kick off background probes and session resumptions on the Tokio pool.
@@ -399,6 +412,31 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
             server_id: String::new(),
             error: AppError::Audio(message),
         });
+    }
+
+    fn on_recording_status_changed(&self, status: RecordingStatus) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared
+            .event_tx
+            .send(RuntimeEvent::RecordingStatusChanged(status));
+    }
+
+    fn on_recording_finished(&self, report: RecordingFinishedReport) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared
+            .event_tx
+            .send(RuntimeEvent::RecordingFinished(report));
+    }
+
+    fn on_recording_error(&self, message: String) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        shared.event_tx.send(RuntimeEvent::RecordingFailed(message));
     }
 }
 

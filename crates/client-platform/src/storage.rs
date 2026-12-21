@@ -25,10 +25,17 @@ pub struct AppDirectories {
 }
 
 impl AppDirectories {
-    /// Ensures all standard application directories (including logs) exist on disk.
+    /// Ensures all standard application directories (including logs and recordings) exist on disk.
     pub fn ensure_all(&self) -> Result<(), PlatformError> {
         let logs = self.logs_dir();
-        for dir in [&self.config_dir, &self.data_dir, &self.cache_dir, &logs] {
+        let recordings = self.recordings_dir();
+        for dir in [
+            &self.config_dir,
+            &self.data_dir,
+            &self.cache_dir,
+            &logs,
+            &recordings,
+        ] {
             std::fs::create_dir_all(dir)
                 .map_err(|err| PlatformError::Io(format!("create {}: {err}", dir.display())))?;
         }
@@ -63,6 +70,11 @@ impl AppDirectories {
     /// Returns the canonical directory for rotated diagnostic and crash log files.
     pub fn logs_dir(&self) -> PathBuf {
         self.data_dir.join("logs")
+    }
+
+    /// Returns the default client-local directory for saved Ogg Opus voice channel recordings.
+    pub fn recordings_dir(&self) -> PathBuf {
+        self.data_dir.join("recordings")
     }
 }
 

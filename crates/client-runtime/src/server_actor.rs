@@ -46,6 +46,8 @@ pub struct RuntimeShared {
     pub device_id: String,
     /// Path to `servers.json` for atomic profile persistence (`None` if storage unavailable).
     pub registry_path: Option<PathBuf>,
+    /// Default client-local directory for saved Ogg Opus recordings (`data_dir/recordings`).
+    pub default_recordings_dir: PathBuf,
     /// Coalesced persistence store for client-local preferences (`settings.json`).
     pub(crate) settings: Arc<SettingsStore>,
     /// Disk-backed, singleflight-deduplicated cache for downloaded avatars and server icons.
@@ -82,6 +84,9 @@ pub struct RuntimeShared {
     pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
     /// Server ID currently owning [`Self::audio`]'s attached `VoiceSession`, if any.
     pub voice_owner_server_id: StdMutex<Option<String>>,
+    /// `(server_id, channel_id)` currently attached on [`Self::audio`], used to detect seamless
+    /// in-session channel switches and trigger per-channel auto-recording cleanly once per join.
+    pub voice_owner_channel: StdMutex<Option<(String, SnowflakeId)>>,
     /// Latest client-local `(self_muted, self_deafened)` flags synchronized from `LocalAudioSettings`.
     pub audio_self_state: StdMutex<(bool, bool)>,
     /// Whether the local microphone capture gate is currently actively transmitting speech.
@@ -465,22 +470,85 @@ impl RuntimeShared {
             .clone()
     }
 
+    /// Resolves the effective local recordings directory (custom override or `data_dir/recordings`).
+    pub fn effective_recordings_dir(&self) -> PathBuf {
+        self.settings
+            .snapshot()
+            .recording
+            .save_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.default_recordings_dir.clone())
+    }
+
+    /// Starts local Ogg Opus recording for `(server_id, channel_id)` using human-readable server
+    /// and channel labels plus a local wall-clock `YYYYMMDD-HHMMSS` timestamp.
+    pub fn start_recording_for(&self, server_id: &str, channel_id: SnowflakeId) {
+        let (server_name, channel_name) = self
+            .slot(server_id)
+            .map(|slot| {
+                let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+                let srv_name = st.profile.display_name.clone();
+                let ch_name = st
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snap| snap.channel_by_id(channel_id))
+                    .map(|ch| ch.name.clone())
+                    .unwrap_or_else(|| format!("channel-{}", channel_id.raw()));
+                (srv_name, ch_name)
+            })
+            .unwrap_or_else(|_| {
+                (
+                    server_id.to_owned(),
+                    format!("channel-{}", channel_id.raw()),
+                )
+            });
+        let ts = local_recording_timestamp();
+        self.audio
+            .start_recording(server_name, channel_name, Some(ts));
+    }
+
     /// Claims ownership of [`Self::audio`] for `server_id`, loads its persisted per-user playback
-    /// mix overrides, and attaches `session`.
+    /// mix overrides, attaches `session`, resets recorder state on channel switches, and triggers
+    /// per-channel auto-recording when configured.
     pub fn attach_voice_session_for(&self, server_id: &str, session: sdk::VoiceSession) {
+        let next_channel_id = crate::convert::sdk_snowflake_to_core(session.channel_id());
+        let (channel_changed, had_previous_channel) = {
+            let mut owner_ch = self
+                .voice_owner_channel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let prev = owner_ch.clone();
+            let next = Some((server_id.to_owned(), next_channel_id));
+            let changed = prev != next;
+            let had_prev = prev.is_some();
+            *owner_ch = next;
+            (changed, had_prev)
+        };
         *self
             .voice_owner_server_id
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(server_id.to_owned());
-        let mixes = self
-            .settings
-            .snapshot()
+        if channel_changed && had_previous_channel {
+            self.audio.reset_recorder_for_channel_switch();
+        }
+        let snapshot_settings = self.settings.snapshot();
+        let mixes = snapshot_settings
             .user_audio
             .get(server_id)
             .cloned()
             .unwrap_or_default();
         self.audio.replace_peer_mixes(&mixes);
         self.audio.attach_voice_session(Some(session));
+        if channel_changed
+            && snapshot_settings
+                .recording
+                .is_auto_record_channel(server_id, next_channel_id)
+        {
+            self.start_recording_for(server_id, next_channel_id);
+        }
     }
 
     /// Detaches [`Self::audio`]'s active voice session ONLY if `server_id` currently owns it.
@@ -506,6 +574,10 @@ impl RuntimeShared {
             }
         };
         if was_owner {
+            *self
+                .voice_owner_channel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
             self.local_speaking.store(false, Ordering::Release);
             self.local_input_dbfs_bits
                 .store(f32::NAN.to_bits(), Ordering::Release);
@@ -618,6 +690,10 @@ impl RuntimeShared {
                 .unwrap_or_else(|e| e.into_inner());
             *owner = None;
         }
+        *self
+            .voice_owner_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.audio.attach_voice_session(None);
 
         let shutdown_tasks: Vec<_> = clients_to_shutdown
@@ -1150,6 +1226,19 @@ impl RuntimeShared {
         self.emit_telemetry_if_active(slot);
         should_resume_auth
     }
+}
+
+fn local_recording_timestamp() -> String {
+    let z = jiff::ZonedDateTime::new(jiff::Timestamp::now(), jiff::tz::TimeZone::system());
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        z.year(),
+        z.month(),
+        z.day(),
+        z.hour(),
+        z.minute(),
+        z.second()
+    )
 }
 
 fn apply_metadata_to_profile(profile: &mut ServerProfile, meta: &sdk::Metadata) -> bool {

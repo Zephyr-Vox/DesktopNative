@@ -6,10 +6,11 @@
 
 use crate::model::{
     AccessEntry, AccessPrincipal, ActivityPrivacy, AppError, AppUpdateState, AudioDeviceEntry,
-    AuthRevokedReason, AvatarAsset, AvatarUploadInput, Channel, ChannelGroup, ClientSettings,
-    CloudSyncStatus, CreateChannelInput, CreateGroupInput, CreateInviteInput, CreateMuteInput,
-    CreatedInvite, DebugSimulationState, DesktopAudioSourceEntry, Invite, MockPersona, Mute,
-    MuteKind, Permission, PermissionConfigView, PresenceStatus, Role, RoleBinding, ScopeRef,
+    AuthRevokedReason, AvatarAsset, AvatarUploadInput, Channel, ChannelGroup,
+    ClearRecordingsReport, ClientSettings, CloudSyncStatus, CreateChannelInput, CreateGroupInput,
+    CreateInviteInput, CreateMuteInput, CreatedInvite, DebugSimulationState,
+    DesktopAudioSourceEntry, Invite, MockPersona, Mute, MuteKind, Permission, PermissionConfigView,
+    PresenceStatus, RecordingStatus, RecordingStorageStats, Role, RoleBinding, ScopeRef,
     ServerCard, ServerMetrics, ServerProfile, ServerSnapshot, SnowflakeId, UpdateChannelInput,
     UpdateGroupInput, UserDetail, ZephyrPassSessionSummary,
 };
@@ -73,6 +74,27 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Returns the current desktop ZephyrPass cloud-sync status snapshot.
     fn initial_cloud_sync_status(&self) -> CloudSyncStatus;
+
+    /// Returns the initial local voice channel recorder status snapshot.
+    fn initial_recording_status(&self) -> RecordingStatus {
+        RecordingStatus::default()
+    }
+
+    /// Returns the default client-local recordings directory path (`data_dir/recordings`).
+    fn default_recordings_dir(&self) -> String {
+        String::new()
+    }
+
+    /// Scans the active recordings directory on a background worker and returns managed file stats.
+    fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
+        Box::pin(async { Ok(RecordingStorageStats::default()) })
+    }
+
+    /// Deletes all app-managed `.opus` recordings in the active recordings directory (excluding
+    /// any file currently being recorded) on a background worker.
+    fn clear_recordings(&self) -> BoxFuture<'_, Result<ClearRecordingsReport, AppError>> {
+        Box::pin(async { Ok(ClearRecordingsReport::default()) })
+    }
 
     // -----------------------------------------------------------------------
     // Fire-and-Forget Local Controls & Active Context Hints

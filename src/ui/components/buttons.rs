@@ -347,6 +347,7 @@ where
                                         .flex_shrink_0()
                                         .line_height(icon_label_line_height(Size::Medium))
                                         .text_sm()
+                                        .font_features(crate::ui::tokens::tabular_numerals())
                                         .whitespace_nowrap()
                                         .child(label),
                                 ),

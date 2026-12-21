@@ -18,7 +18,7 @@ pub mod title_bar;
 pub mod tokens;
 pub mod voice_flyouts;
 
-use crate::app::{ActiveOverlay, AppStore, PendingOp, error_message, with_store};
+use crate::app::{ActiveOverlay, AppStore, PendingOp, RecordingNotice, error_message, with_store};
 use crate::fonts::app_root_font;
 use crate::i18n::AppLocale;
 use crate::ui::account_settings::AccountSettingsView;
@@ -98,9 +98,70 @@ impl RootView {
         // Propagate store notifications, workspace-scoped voice telemetry, and live search text
         // changes to RootView. Full-screen settings/onboarding overlays ignore 30Hz telemetry ticks.
         let store_sub = cx.observe_in(&store, window, |_, store, window, cx| {
-            let errors = store.update(cx, |s, _| s.drain_background_errors());
+            let (errors, rec_notices) = store.update(cx, |s, _| {
+                (s.drain_background_errors(), s.drain_recording_notices())
+            });
             for err in errors {
                 window.push_notification(Notification::error(error_message(&err)), cx);
+            }
+            for notice in rec_notices {
+                match notice {
+                    RecordingNotice::Saved(report) => {
+                        let duration =
+                            client_core::model::format_recording_duration(report.duration_ms);
+                        let file_name = std::path::Path::new(&report.file_path)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&report.file_path);
+                        let notification = match report.stop_reason {
+                            client_core::model::RecordingStopReason::MaxDurationReached => {
+                                Notification::warning(
+                                    t!(
+                                        "app.voice.recording_saved_max_duration",
+                                        duration = duration,
+                                        file = file_name
+                                    )
+                                    .to_string(),
+                                )
+                            }
+                            client_core::model::RecordingStopReason::StorageLimitReached => {
+                                Notification::warning(
+                                    t!(
+                                        "app.voice.recording_saved_storage_limit",
+                                        duration = duration,
+                                        file = file_name
+                                    )
+                                    .to_string(),
+                                )
+                            }
+                            client_core::model::RecordingStopReason::IoError(err) => {
+                                Notification::error(
+                                    t!("app.voice.recording_failed", error = err).to_string(),
+                                )
+                            }
+                            client_core::model::RecordingStopReason::Manual
+                            | client_core::model::RecordingStopReason::ChannelLeft => {
+                                Notification::success(
+                                    t!(
+                                        "app.voice.recording_saved",
+                                        duration = duration,
+                                        file = file_name
+                                    )
+                                    .to_string(),
+                                )
+                            }
+                        };
+                        window.push_notification(notification, cx);
+                    }
+                    RecordingNotice::Error(detail) => {
+                        window.push_notification(
+                            Notification::error(
+                                t!("app.voice.recording_failed", error = detail).to_string(),
+                            ),
+                            cx,
+                        );
+                    }
+                }
             }
             cx.notify();
         });

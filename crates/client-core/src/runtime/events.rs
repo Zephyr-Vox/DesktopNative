@@ -2,8 +2,9 @@
 
 use crate::model::{
     AppError, AppUpdateState, AudioDeviceEntry, ClientSettings, CloudSyncStatus,
-    DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio, ScopeRef,
-    ServerProfile, ServerSnapshot, SnowflakeId, SoundCue, VoiceStats, ZephyrPassSessionSummary,
+    DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
+    RecordingFinishedReport, RecordingSettings, RecordingStatus, ScopeRef, ServerProfile,
+    ServerSnapshot, SnowflakeId, SoundCue, VoiceStats, ZephyrPassSessionSummary,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -139,6 +140,12 @@ pub enum RuntimeEvent {
     },
     /// Application auto-updater lifecycle or download progress changed.
     UpdateStateChanged(AppUpdateState),
+    /// Local voice channel recorder status changed (idle, pre-recording, or live recording tick).
+    RecordingStatusChanged(RecordingStatus),
+    /// An active local voice recording finalized and closed on disk.
+    RecordingFinished(RecordingFinishedReport),
+    /// Recoverable local recording error (e.g. failed to open file or invalid path).
+    RecordingFailed(String),
 }
 
 /// Low-latency, fire-and-forget local audio commands dispatched from UI Shell to Runtime/AudioKit.
@@ -166,4 +173,15 @@ pub enum LocalAudioCommand {
     SetPushToTalkActive(bool),
     /// Plays a discrete UI sound cue through the runtime's unified output audio device.
     PlaySoundCue(SoundCue),
+    /// Applies updated client-local voice recording settings to the audio recorder worker.
+    UpdateRecordingSettings(RecordingSettings),
+    /// Starts local Ogg Opus recording for the active voice channel on `(server_id, channel_id)`.
+    StartRecording {
+        /// Local server profile identifier owning the active voice channel.
+        server_id: String,
+        /// Active voice channel Snowflake ID.
+        channel_id: SnowflakeId,
+    },
+    /// Stops any active local voice recording and finalizes the `.opus` file.
+    StopRecording,
 }

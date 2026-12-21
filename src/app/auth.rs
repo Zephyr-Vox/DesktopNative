@@ -605,6 +605,7 @@ impl AppStore {
                 this.voice_cues.clear_server(&target_id);
                 this.server_activity_privacy.remove(&target_id);
                 this.user_audio.remove(&target_id);
+                this.recording.remove_server(&target_id);
                 this.avatars.remove_server(&target_id);
                 if removed_active {
                     let remaining = this.runtime.initial_servers();

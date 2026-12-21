@@ -167,6 +167,9 @@ impl Drop for MockScheduler {
 struct MockRuntimeInner {
     backend: Mutex<MockBackend>,
     settings: Mutex<ClientSettings>,
+    recording_status: Mutex<RecordingStatus>,
+    recording_gen: AtomicU64,
+    recording_stats: Mutex<RecordingStorageStats>,
     zephyrpass_sessions: Mutex<BTreeMap<String, ZephyrPassSessionSummary>>,
     cloud_sync_status: Mutex<CloudSyncStatus>,
     avatars: Mutex<BTreeMap<(String, String), AvatarAsset>>,
@@ -366,6 +369,9 @@ impl MockRuntime {
         let inner = Arc::new(MockRuntimeInner {
             backend: Mutex::new(backend),
             settings: Mutex::new(ClientSettings::default()),
+            recording_status: Mutex::new(RecordingStatus::default()),
+            recording_gen: AtomicU64::new(0),
+            recording_stats: Mutex::new(RecordingStorageStats::default()),
             zephyrpass_sessions: Mutex::new(BTreeMap::new()),
             cloud_sync_status: Mutex::new(CloudSyncStatus::default()),
             avatars: Mutex::new(BTreeMap::new()),
@@ -458,8 +464,204 @@ impl ClientRuntime for MockRuntime {
             .clone()
     }
 
-    fn send_audio_command(&self, _command: LocalAudioCommand) {
-        // Headless mock runtime intentionally ignores hardware audio commands and sound cues.
+    fn initial_recording_status(&self) -> RecordingStatus {
+        self.inner
+            .recording_status
+            .lock()
+            .expect("mock recording status mutex poisoned")
+            .clone()
+    }
+
+    fn default_recordings_dir(&self) -> String {
+        std::env::temp_dir()
+            .join("ZephyrVox")
+            .join("recordings")
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
+        let stats = *self
+            .inner
+            .recording_stats
+            .lock()
+            .expect("mock recording stats mutex poisoned");
+        Box::pin(async move { Ok(stats) })
+    }
+
+    fn clear_recordings(&self) -> BoxFuture<'_, Result<ClearRecordingsReport, AppError>> {
+        let mut stats = self
+            .inner
+            .recording_stats
+            .lock()
+            .expect("mock recording stats mutex poisoned");
+        let report = ClearRecordingsReport {
+            deleted_files: stats.file_count as usize,
+            freed_bytes: stats.total_bytes,
+            remaining: RecordingStorageStats::default(),
+        };
+        *stats = RecordingStorageStats::default();
+        Box::pin(async move { Ok(report) })
+    }
+
+    fn send_audio_command(&self, command: LocalAudioCommand) {
+        match command {
+            LocalAudioCommand::UpdateRecordingSettings(rec) => {
+                let mut status = self
+                    .inner
+                    .recording_status
+                    .lock()
+                    .expect("mock recording status mutex poisoned");
+                status.include_desktop_audio = rec.include_desktop_audio;
+                status.bitrate_kbps = rec.bitrate_kbps;
+                if !status.is_recording() {
+                    status.phase = if rec.pre_record_enabled {
+                        RecordingPhase::PreRecording { buffered_secs: 0 }
+                    } else {
+                        RecordingPhase::Idle
+                    };
+                }
+                self.inner
+                    .events_tx
+                    .send(RuntimeEvent::RecordingStatusChanged(status.clone()));
+            }
+            LocalAudioCommand::StartRecording { channel_id, .. } => {
+                let rec_cfg = self
+                    .inner
+                    .settings
+                    .lock()
+                    .expect("mock settings mutex poisoned")
+                    .recording
+                    .clone();
+                let pre_recorded_secs = if rec_cfg.pre_record_enabled {
+                    rec_cfg.pre_record_secs.min(15)
+                } else {
+                    0
+                };
+                let path = format!("mock-recording-{}.opus", channel_id.raw());
+                let rec_gen = self
+                    .inner
+                    .recording_gen
+                    .fetch_add(1, AtomicOrdering::SeqCst)
+                    .wrapping_add(1);
+                let next_status = RecordingStatus {
+                    phase: RecordingPhase::Recording {
+                        elapsed_ms: u64::from(pre_recorded_secs) * 1_000,
+                        bytes_written: 4_096,
+                        pre_recorded_secs,
+                    },
+                    active_file: Some(path),
+                    include_desktop_audio: rec_cfg.include_desktop_audio,
+                    bitrate_kbps: rec_cfg.bitrate_kbps,
+                };
+                *self
+                    .inner
+                    .recording_status
+                    .lock()
+                    .expect("mock recording status mutex poisoned") = next_status.clone();
+                self.inner
+                    .events_tx
+                    .send(RuntimeEvent::RecordingStatusChanged(next_status));
+
+                fn schedule_tick(weak: std::sync::Weak<MockRuntimeInner>, rec_gen: u64) {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    let weak_next = weak.clone();
+                    inner.scheduler.schedule(Duration::from_secs(1), move || {
+                        let Some(inner) = weak_next.upgrade() else {
+                            return;
+                        };
+                        if inner.recording_gen.load(AtomicOrdering::SeqCst) != rec_gen {
+                            return;
+                        }
+                        let updated = {
+                            let mut status = inner
+                                .recording_status
+                                .lock()
+                                .expect("mock recording status mutex poisoned");
+                            if let RecordingPhase::Recording {
+                                elapsed_ms,
+                                bytes_written,
+                                ..
+                            } = &mut status.phase
+                            {
+                                *elapsed_ms += 1_000;
+                                *bytes_written += 8_000;
+                                Some(status.clone())
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(st) = updated {
+                            inner
+                                .events_tx
+                                .send(RuntimeEvent::RecordingStatusChanged(st));
+                            schedule_tick(weak_next, rec_gen);
+                        }
+                    });
+                }
+                schedule_tick(Arc::downgrade(&self.inner), rec_gen);
+            }
+            LocalAudioCommand::StopRecording => {
+                self.inner
+                    .recording_gen
+                    .fetch_add(1, AtomicOrdering::SeqCst);
+                let rec_cfg = self
+                    .inner
+                    .settings
+                    .lock()
+                    .expect("mock settings mutex poisoned")
+                    .recording
+                    .clone();
+                let finished = {
+                    let mut status = self
+                        .inner
+                        .recording_status
+                        .lock()
+                        .expect("mock recording status mutex poisoned");
+                    let fin = match status.phase {
+                        RecordingPhase::Recording {
+                            elapsed_ms,
+                            bytes_written,
+                            pre_recorded_secs,
+                        } => status
+                            .active_file
+                            .take()
+                            .map(|file_path| RecordingFinishedReport {
+                                file_path,
+                                duration_ms: elapsed_ms,
+                                bytes_written,
+                                pre_recorded_secs,
+                                stop_reason: RecordingStopReason::Manual,
+                            }),
+                        _ => None,
+                    };
+                    status.phase = if rec_cfg.pre_record_enabled {
+                        RecordingPhase::PreRecording { buffered_secs: 0 }
+                    } else {
+                        RecordingPhase::Idle
+                    };
+                    (fin, status.clone())
+                };
+                if let Some(report) = finished.0 {
+                    let mut stats = self
+                        .inner
+                        .recording_stats
+                        .lock()
+                        .expect("mock recording stats mutex poisoned");
+                    stats.file_count += 1;
+                    stats.total_bytes += report.bytes_written;
+                    self.inner
+                        .events_tx
+                        .send(RuntimeEvent::RecordingFinished(report));
+                }
+                self.inner
+                    .events_tx
+                    .send(RuntimeEvent::RecordingStatusChanged(finished.1));
+            }
+            _ => {}
+        }
     }
 
     fn save_settings(&self, mut settings: ClientSettings) {

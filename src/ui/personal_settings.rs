@@ -17,8 +17,10 @@ use client_core::model::{
     AppUpdateState, CloseWindowBehavior, CloudSyncPhase, DEFAULT_HIDE_STARTUP_CONSOLE,
     DEFAULT_ZEPHYRPASS_ISSUER, DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings,
     LocalInputMode, LocalNoiseSuppressionLevel, LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT,
-    UpdateSourcePreference, VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
-    normalize_vad_threshold_dbfs, resolve_quick_source_window,
+    PRE_RECORD_SECS_OPTIONS, RECORDING_BITRATE_OPTIONS_KBPS, RECORDING_DURATION_OPTIONS_SECS,
+    RECORDING_STORAGE_OPTIONS_MB, RecordingSettings, UpdateSourcePreference, VAD_METER_MAX_DBFS,
+    VAD_METER_MIN_DBFS, desktop_executable_matches, normalize_vad_threshold_dbfs,
+    resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -117,7 +119,9 @@ impl AppSettingsView {
             let page_ix = state.read(cx).selected_index().page_ix;
             if page_ix != this.last_observed_page_ix {
                 this.last_observed_page_ix = page_ix;
-                if page_ix == 3 {
+                if page_ix == 2 {
+                    with_store(&this.store, cx, |s, cx| s.refresh_recording_stats(cx));
+                } else if page_ix == 4 {
                     with_store(&this.store, cx, |s, cx| s.refresh_log_stats(cx));
                 }
             }
@@ -171,9 +175,10 @@ impl AppSettingsView {
         let page_ix = match requested_tab {
             AppSettingsTab::Appearance => 0,
             AppSettingsTab::Audio => 1,
-            AppSettingsTab::ZephyrPass => 2,
-            AppSettingsTab::Developer => 3,
-            AppSettingsTab::About => 4,
+            AppSettingsTab::Recording => 2,
+            AppSettingsTab::ZephyrPass => 3,
+            AppSettingsTab::Developer => 4,
+            AppSettingsTab::About => 5,
         };
         self.last_observed_page_ix = page_ix;
         self.settings_state.update(cx, |state, cx| {
@@ -1302,6 +1307,618 @@ impl AppSettingsView {
             )
     }
 
+    // Builds the client-local Voice Recording `SettingPage` with Opus encoding parameters,
+    // rolling pre-record settings, save directory picker, and bounded folder disk quota controls.
+    fn build_recording_page(&self) -> SettingPage {
+        let store = self.store.clone();
+        let defaults = RecordingSettings::default();
+
+        let pre_record_options: Vec<(SharedString, SharedString)> = PRE_RECORD_SECS_OPTIONS
+            .into_iter()
+            .map(|secs| {
+                let label = if secs >= 60 && secs.is_multiple_of(60) {
+                    t!("app.personal_settings.rec_duration_mins", mins = secs / 60).to_string()
+                } else {
+                    t!("app.personal_settings.rec_duration_secs", secs = secs).to_string()
+                };
+                (
+                    SharedString::from(secs.to_string()),
+                    SharedString::from(label),
+                )
+            })
+            .collect();
+
+        let bitrate_options: Vec<(SharedString, SharedString)> = RECORDING_BITRATE_OPTIONS_KBPS
+            .into_iter()
+            .map(|kbps| {
+                let mb_per_hour = (f64::from(kbps) * 3600.0 / 8.0 / 1024.0).round() as u32;
+                let label = format!("{kbps} kbps (~{mb_per_hour} MB/h)");
+                (
+                    SharedString::from(kbps.to_string()),
+                    SharedString::from(label),
+                )
+            })
+            .collect();
+
+        let duration_options: Vec<(SharedString, SharedString)> = RECORDING_DURATION_OPTIONS_SECS
+            .into_iter()
+            .map(|secs| {
+                let label = if secs >= 3600 && secs.is_multiple_of(3600) {
+                    t!(
+                        "app.personal_settings.rec_duration_hours",
+                        hours = secs / 3600
+                    )
+                    .to_string()
+                } else {
+                    t!("app.personal_settings.rec_duration_mins", mins = secs / 60).to_string()
+                };
+                (
+                    SharedString::from(secs.to_string()),
+                    SharedString::from(label),
+                )
+            })
+            .collect();
+
+        let storage_options: Vec<(SharedString, SharedString)> = RECORDING_STORAGE_OPTIONS_MB
+            .into_iter()
+            .map(|mb| {
+                let label = if mb >= 1024 && mb.is_multiple_of(1024) {
+                    format!("{} GB", mb / 1024)
+                } else {
+                    format!("{mb} MB")
+                };
+                (
+                    SharedString::from(mb.to_string()),
+                    SharedString::from(label),
+                )
+            })
+            .collect();
+
+        SettingPage::new(t!("app.personal_settings.tab_recording").to_string())
+            .icon(IconName::CircleDot)
+            .default_open(true)
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.personal_settings.group_recording_params").to_string())
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_pre_record_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_pre_record_desc").into();
+                        let default_val = defaults.pre_record_enabled;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let checked = store.read(cx).recording_settings().pre_record_enabled;
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    Switch::new("rec-pre-record-sw")
+                                        .checked(checked)
+                                        .on_change(move |val, _, cx| {
+                                            let val = *val;
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_recording_settings(
+                                                    |r| r.pre_record_enabled = val,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().pre_record_enabled
+                                        != default_val
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.pre_record_enabled = default_val,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-pre-record-enabled")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_pre_record_secs_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_pre_record_secs_desc").into();
+                        let default_secs = defaults.pre_record_secs;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            let options_list = pre_record_options.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .recording_settings()
+                                    .pre_record_secs
+                                    .to_string()
+                                    .into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "rec-pre-record-secs-btn",
+                                        title.clone(),
+                                        options_list.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            if let Ok(secs) = val.parse::<u32>() {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.update_recording_settings(
+                                                        |r| r.pre_record_secs = secs,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().pre_record_secs
+                                        != default_secs
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.pre_record_secs = default_secs,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-pre-record-secs")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_bitrate_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_bitrate_desc").into();
+                        let default_kbps = defaults.bitrate_kbps;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            let options_list = bitrate_options.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .recording_settings()
+                                    .bitrate_kbps
+                                    .to_string()
+                                    .into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "rec-bitrate-btn",
+                                        title.clone(),
+                                        options_list.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            if let Ok(kbps) = val.parse::<u16>() {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.update_recording_settings(
+                                                        |r| r.bitrate_kbps = kbps,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().bitrate_kbps != default_kbps
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.bitrate_kbps = default_kbps,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-bitrate")
+                        .keywords([title.to_string(), desc.to_string(), "Opus".to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_max_duration_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_max_duration_desc").into();
+                        let default_secs = defaults.max_duration_secs;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            let options_list = duration_options.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .recording_settings()
+                                    .max_duration_secs
+                                    .to_string()
+                                    .into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "rec-max-duration-btn",
+                                        title.clone(),
+                                        options_list.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            if let Ok(secs) = val.parse::<u32>() {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.update_recording_settings(
+                                                        |r| r.max_duration_secs = secs,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().max_duration_secs
+                                        != default_secs
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.max_duration_secs = default_secs,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-max-duration")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_include_desktop_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_include_desktop_desc").into();
+                        let default_val = defaults.include_desktop_audio;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |_, _, cx| {
+                                let checked =
+                                    store.read(cx).recording_settings().include_desktop_audio;
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    Switch::new("rec-include-desktop-sw")
+                                        .checked(checked)
+                                        .on_change(move |val, _, cx| {
+                                            let val = *val;
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_recording_settings(
+                                                    |r| r.include_desktop_audio = val,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().include_desktop_audio
+                                        != default_val
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.include_desktop_audio = default_val,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-include-desktop")
+                        .keywords([title.to_string(), desc.to_string()])
+                    }),
+            )
+            .group(
+                SettingGroup::new()
+                    .title(t!("app.personal_settings.group_recording_storage").to_string())
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_save_dir_label").into();
+                        let choose_label: SharedString =
+                            t!("app.personal_settings.rec_choose_folder").into();
+                        let open_label: SharedString =
+                            t!("app.personal_settings.open_logs_dir").into();
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let choose_label = choose_label.clone();
+                            let open_label = open_label.clone();
+                            move |options, _, cx| {
+                                let effective_path: SharedString = store
+                                    .read(cx)
+                                    .effective_recordings_dir()
+                                    .to_owned()
+                                    .into();
+                                let pick_store = store.clone();
+                                let open_store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(effective_path),
+                                    true,
+                                    h_flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(hover_labeled_button(
+                                            "rec-choose-folder",
+                                            HoverButtonKind::Outline,
+                                            IconName::FolderOpen,
+                                            choose_label.clone(),
+                                            options.size(),
+                                            false,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
+                                                    with_store(&pick_store, cx, |s, cx| {
+                                                        s.pick_recordings_folder(window, cx);
+                                                    });
+                                                })
+                                            },
+                                        ))
+                                        .child(hover_labeled_button(
+                                            "rec-open-folder",
+                                            HoverButtonKind::Outline,
+                                            IconName::Folder,
+                                            open_label.clone(),
+                                            options.size(),
+                                            false,
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
+                                                    with_store(&open_store, cx, |s, cx| {
+                                                        s.open_recordings_folder(window, cx);
+                                                    });
+                                                })
+                                            },
+                                        )),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| store.read(cx).recording_settings().save_dir.is_some()
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| s.reset_recordings_folder(cx));
+                                }
+                            },
+                        )
+                        .id("rec-save-dir")
+                        .keywords([title.to_string(), choose_label.to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_max_storage_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.rec_max_storage_desc").into();
+                        let default_mb = defaults.max_storage_mb;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            let options_list = storage_options.clone();
+                            move |options, _, cx| {
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .recording_settings()
+                                    .max_storage_mb
+                                    .to_string()
+                                    .into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "rec-max-storage-btn",
+                                        title.clone(),
+                                        options_list.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            if let Ok(mb) = val.parse::<u64>() {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.update_recording_settings(
+                                                        |r| r.max_storage_mb = mb,
+                                                        cx,
+                                                    );
+                                                });
+                                            }
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).recording_settings().max_storage_mb != default_mb
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.max_storage_mb = default_mb,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
+                        .id("rec-max-storage")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.rec_files_label").into();
+                        let clear_label: SharedString =
+                            t!("app.personal_settings.rec_clear_btn").into();
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = title.clone();
+                            let clear_label = clear_label.clone();
+                            move |options, _, cx| {
+                                let (stats, clearing) = {
+                                    let s = store.read(cx);
+                                    (
+                                        s.recording_storage_stats(),
+                                        s.is_pending(&PendingOp::ClearRecordings),
+                                    )
+                                };
+                                let summary: SharedString = if stats.file_count == 0 {
+                                    t!("app.personal_settings.rec_files_empty").into()
+                                } else {
+                                    t!(
+                                        "app.personal_settings.rec_files_summary",
+                                        count = stats.file_count,
+                                        size = logging::format_bytes(stats.total_bytes)
+                                    )
+                                    .to_string()
+                                    .into()
+                                };
+                                let no_files = stats.file_count == 0 && stats.total_bytes == 0;
+                                let clear_store = store.clone();
+                                let clear_summary = summary.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(summary),
+                                    false,
+                                    hover_labeled_button(
+                                        "rec-clear-files",
+                                        HoverButtonKind::DangerOutline,
+                                        IconName::Trash,
+                                        clear_label.clone(),
+                                        options.size(),
+                                        clearing,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                let confirm_store = clear_store.clone();
+                                                open_confirm_dialog(
+                                                    clear_store.clone(),
+                                                    PendingOp::ClearRecordings,
+                                                    "clear-recordings",
+                                                    t!(
+                                                        "app.personal_settings.rec_clear_confirm_title"
+                                                    ),
+                                                    Some(clear_summary.clone()),
+                                                    t!(
+                                                        "app.personal_settings.rec_clear_confirm_desc"
+                                                    ),
+                                                    t!(
+                                                        "app.personal_settings.rec_clear_confirm_action"
+                                                    ),
+                                                    move |window, cx| {
+                                                        with_store(&confirm_store, cx, |s, cx| {
+                                                            s.clear_recordings(window, cx);
+                                                        });
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                        },
+                                    )
+                                    .disabled(no_files),
+                                    cx,
+                                )
+                            }
+                        })
+                        .id("rec-files-manage")
+                        .keywords([title.to_string(), clear_label.to_string()])
+                    }),
+            )
+    }
+
     // Builds the client-local Developer & Debug `SettingPage` with log level, export, and cleanup.
     fn build_developer_page(&self) -> SettingPage {
         let store = self.store.clone();
@@ -2426,6 +3043,7 @@ impl Render for AppSettingsView {
                 SettingSection::new(t!("app.personal_settings.section_client").to_string())
                     .page(self.build_appearance_page(cx))
                     .page(self.build_audio_page(cx))
+                    .page(self.build_recording_page())
                     .page(self.build_zephyrpass_page())
                     .page(self.build_developer_page())
                     .page(self.build_about_page()),
