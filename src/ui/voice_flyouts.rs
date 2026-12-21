@@ -3,7 +3,6 @@
 //! window submenu, and live `voice.stats` telemetry preview).
 
 use crate::app::{ActiveOverlay, AppSettingsTab, AppStore, CapsuleFlyout, with_store};
-use crate::ui::channel_tree::render_voice_stats_card;
 use crate::ui::components::{
     HoverButtonKind, ai_noise_suppression_short_label, audio_device_label,
     desktop_quick_source_label, desktop_source_icon, desktop_source_label, hover_button,
@@ -12,10 +11,10 @@ use crate::ui::components::{
 };
 use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals, ui_rem};
 use client_core::model::{
-    DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode, LocalInputMode,
-    LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT,
-    RecordingPhase, VoiceStats, filter_fallback_desktop_windows, format_recording_duration,
-    resolve_quick_source_window,
+    CongestionLevel, DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode,
+    LocalInputMode, LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT,
+    MAX_DESKTOP_AUDIO_VOLUME_PERCENT, RecordingPhase, VoiceStats, filter_fallback_desktop_windows,
+    format_recording_duration, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -1001,11 +1000,73 @@ pub fn render_desktop_audio_flyout(
 
 /// Renders the live `voice.stats` telemetry diagnostics hover preview card.
 pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> AnyElement {
+    let row = |label: SharedString, value: String| {
+        h_flex()
+            .w_full()
+            .px_2()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .text_xs()
+            .line_height(ui_rem(16.))
+            .child(div().text_color(cx.theme().muted_foreground).child(label))
+            .child(
+                div()
+                    .font_semibold()
+                    .font_features(tabular_numerals())
+                    .child(value),
+            )
+    };
+
     v_flex()
         .id("capsule-signal-flyout")
+        .w(POPOVER_WIDTH)
         .popover_style(cx)
         .p_3()
-        .child(render_voice_stats_card(stats, encrypted, cx))
+        .gap_2()
+        .child(div().pt_1().pb_0p5().child(flyout_section_heading(
+            t!("app.voice.diagnostics_title"),
+            cx,
+        )))
+        .child(flyout_divider(cx))
+        .child(
+            v_flex()
+                .w_full()
+                .py_1()
+                .gap_2()
+                .child(row(
+                    t!("app.voice.latency").into(),
+                    format!("{} ms", stats.latency_ms),
+                ))
+                .child(row(
+                    t!("app.voice.jitter").into(),
+                    format!("{} ms", stats.jitter_ms),
+                ))
+                .child(row(
+                    t!("app.voice.packet_loss").into(),
+                    format!("{:.1}%", stats.packet_loss_percent),
+                ))
+                .child(row(
+                    t!("app.voice.bitrate").into(),
+                    format!("{:.1} kbps", stats.bitrate_bps as f64 / 1000.0),
+                ))
+                .child(row(
+                    t!("app.voice.congestion").into(),
+                    if stats.congestion_level == CongestionLevel::Overloaded {
+                        t!("app.voice.congestion_overloaded").to_string()
+                    } else {
+                        t!("app.voice.congestion_normal").to_string()
+                    },
+                ))
+                .child(row(
+                    t!("app.voice.encryption").into(),
+                    if encrypted {
+                        t!("app.voice.encrypted_aes").to_string()
+                    } else {
+                        t!("app.voice.unencrypted_plain").to_string()
+                    },
+                )),
+        )
         .into_any_element()
 }
 

@@ -12,12 +12,11 @@ use crate::ui::components::{
     voice_member_mute_icons,
 };
 use crate::ui::tokens::{
-    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals, ui_px,
-    ui_rem,
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, SELF_BAR_HEIGHT, tabular_numerals, ui_px, ui_rem,
 };
 use client_core::model::{
-    ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
-    ServerProfile, ServerSnapshot, SnowflakeId, UserSummary, Visibility, VoiceMembership,
+    ActivityPrivacy, Channel, ChannelMode, PresenceStatus, ServerConnectionState, ServerProfile,
+    ServerSnapshot, SnowflakeId, UserSummary, Visibility, VoiceMembership,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -26,8 +25,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _,
-    px,
+    StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 use std::collections::HashMap;
@@ -619,75 +617,6 @@ fn render_channel_block(
                     })),
             )
         })
-}
-
-/// Renders the `voice.stats` telemetry diagnostic card for the floating voice bar popover.
-pub fn render_voice_stats_card(
-    stats: &client_core::model::VoiceStats,
-    encrypted: bool,
-    cx: &App,
-) -> gpui_kit::AnyElement {
-    let row = |label: SharedString, value: String| {
-        h_flex()
-            .justify_between()
-            .gap_4()
-            .text_xs()
-            .child(div().text_color(cx.theme().muted_foreground).child(label))
-            .child(
-                div()
-                    .font_semibold()
-                    .font_features(tabular_numerals())
-                    .child(value),
-            )
-    };
-
-    v_flex()
-        .w(POPOVER_WIDTH)
-        .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .line_height(ui_rem(16.))
-                .font_medium()
-                .text_color(cx.theme().muted_foreground)
-                .pb_2()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(t!("app.voice.diagnostics_title")),
-        )
-        .child(row(
-            t!("app.voice.latency").into(),
-            format!("{} ms", stats.latency_ms),
-        ))
-        .child(row(
-            t!("app.voice.jitter").into(),
-            format!("{} ms", stats.jitter_ms),
-        ))
-        .child(row(
-            t!("app.voice.packet_loss").into(),
-            format!("{:.1}%", stats.packet_loss_percent),
-        ))
-        .child(row(
-            t!("app.voice.bitrate").into(),
-            format!("{:.1} kbps", stats.bitrate_bps as f64 / 1000.0),
-        ))
-        .child(row(
-            t!("app.voice.congestion").into(),
-            if stats.congestion_level == CongestionLevel::Overloaded {
-                t!("app.voice.congestion_overloaded").to_string()
-            } else {
-                t!("app.voice.congestion_normal").to_string()
-            },
-        ))
-        .child(row(
-            t!("app.voice.encryption").into(),
-            if encrypted {
-                t!("app.voice.encrypted_aes").to_string()
-            } else {
-                t!("app.voice.unencrypted_plain").to_string()
-            },
-        ))
-        .into_any_element()
 }
 
 // Renders the permanent bottom-left self profile and online status picker trigger.

@@ -25,11 +25,10 @@ use gpui_kit::{
 use rust_i18n::t;
 
 /// Uniform square core tile dimension (`40x40px` at 100%) shared by server icons, the Add Server
-/// button, and bottom rail tool hitboxes.
+/// button, and bottom rail tool hitboxes (`~12px` horizontal inset inside the `64px` rail).
 ///
 /// Server tiles add a concentric `2px` gap + `2px` stroke (`48x48px` outer ring, `~8px` horizontal
-/// inset inside the `64px` rail), while `40x40px` bottom tools with `8px` bottom padding center
-/// the Settings button (`28px` from bottom) directly on the `56px` self-user bar midline.
+/// inset inside the `64px` rail).
 const RAIL_TILE_SIZE: Rems = ui_rem(40.);
 
 /// Icon glyph size (`20px` at 100%) inside the `40x40px` Add Server button (`Plus` has a `14/24`
@@ -43,9 +42,13 @@ const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(18.);
 /// staying visually subordinate to the adjacent `32px` self-user bar avatar.
 const RAIL_AVATAR_SIZE_PX: f32 = 30.;
 
-/// Unified vertical edge padding (`8px` at 100%) for both the scrollable server list and the
-/// bottom tool strip, matching the `~8px` horizontal inset of `48x48px` outer server rings.
-const RAIL_EDGE_PADDING: Rems = ui_rem(8.);
+/// Vertical edge padding (`8px` at 100%) for the scrollable server list, matching the `~8px`
+/// horizontal inset of `48x48px` outer server rings (and `~12px` inset to `40x40px` core tiles).
+const RAIL_TOP_PADDING: Rems = ui_rem(8.);
+
+/// Vertical edge padding (`12px` at 100%) above and below the bottom tool strip, matching the
+/// `~12px` horizontal inset of `40x40px` bottom tool hover boxes.
+const RAIL_BOTTOM_PADDING: Rems = ui_rem(12.);
 
 /// Unified vertical gap (`4px` at 100%) between rail slots across both sections.
 const RAIL_ITEM_GAP: Rems = ui_rem(4.);
@@ -95,7 +98,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .child(
                     v_flex()
                         .w_full()
-                        .py(RAIL_EDGE_PADDING)
+                        .py(RAIL_TOP_PADDING)
                         .items_center()
                         .gap(RAIL_ITEM_GAP)
                         .children(servers.into_iter().enumerate().map(|(idx, srv)| {
@@ -277,7 +280,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .w_full()
                 .flex_shrink_0()
                 .items_center()
-                .py(RAIL_EDGE_PADDING)
+                .py(RAIL_BOTTOM_PADDING)
                 .gap(RAIL_ITEM_GAP)
                 .border_t_1()
                 .border_color(cx.theme().border)
