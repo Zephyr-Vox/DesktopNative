@@ -18,14 +18,10 @@ pub const APP_FONT_FAMILY: &str = "MiSans";
 /// Base UI font size (`1rem`) at 100% scale, matching `gpui-component`'s theme default.
 pub const BASE_FONT_SIZE_PX: f32 = 16.0;
 
-/// Base monospace font size at 100% scale, matching `gpui-component`'s theme default.
-pub const BASE_MONO_FONT_SIZE_PX: f32 = 13.0;
-
-/// Base component corner radius at 100% scale, matching `gpui-component`'s theme default.
-pub const BASE_RADIUS_PX: f32 = 6.0;
-
-/// Base large surface corner radius at 100% scale, matching `gpui-component`'s theme default.
-pub const BASE_RADIUS_LG_PX: f32 = 8.0;
+// Base monospace font size and corner radii at 100% scale, matching `gpui-component`'s theme defaults.
+const BASE_MONO_FONT_SIZE_PX: f32 = 13.0;
+const BASE_RADIUS_PX: f32 = 6.0;
+const BASE_RADIUS_LG_PX: f32 = 8.0;
 
 // External 2-weight MiSans OpenType filenames located under `<resources>/fonts/`.
 const EXTERNAL_FONT_PATHS: [&str; 2] = ["fonts/MiSans-Medium.otf", "fonts/MiSans-Bold.otf"];

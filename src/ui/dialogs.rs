@@ -13,8 +13,8 @@ use crate::ui::select_items::{
 };
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{
-    DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, modal_heading,
-    secondary_surface_hover, ui_rem,
+    dialog_select_menu_max_h, field_label, modal_body_text, modal_heading, secondary_surface_hover,
+    ui_rem,
 };
 use client_core::model::{
     CloseWindowAction, CreateMuteInput, DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, Mute, MuteKind,
@@ -44,7 +44,7 @@ use gpui_kit::{
 use rust_i18n::t;
 
 /// Standard desktop width for form dialogs across the application (`460px` at 100%).
-pub const STANDARD_DIALOG_WIDTH: Rems = ui_rem(460.);
+const STANDARD_DIALOG_WIDTH: Rems = ui_rem(460.);
 
 /// Applies the unified 3-part desktop dialog anatomy (`centered`, `460px` at 100%, `DialogTitle`,
 /// optional `DialogDescription` + form body in one non-duplicated body container, and `DialogFooter`).
@@ -598,20 +598,18 @@ pub fn open_assign_role_dialog(
                     t!("app.server_settings.invites.role"),
                     searchable_select(
                         &role_select,
-                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        dialog_select_menu_max_h(cx),
                         loading,
                         t!("app.common.search_role"),
-                        cx,
                     ),
                 ))
                 .child(dialog_field(
                     t!("app.server_settings.rbac.scope_type"),
                     searchable_select(
                         &scope_select,
-                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        dialog_select_menu_max_h(cx),
                         loading,
                         t!("app.common.search_scope"),
-                        cx,
                     ),
                 )),
             cx,
@@ -663,10 +661,9 @@ impl Render for MuteDialogBody {
                     t!("app.server_settings.mutes.member"),
                     searchable_select(
                         &member_select,
-                        DIALOG_SELECT_MENU_MAX_HEIGHT,
+                        dialog_select_menu_max_h(cx),
                         loading,
                         t!("app.common.search_member"),
-                        cx,
                     ),
                 ))
             })
@@ -674,10 +671,9 @@ impl Render for MuteDialogBody {
                 t!("app.server_settings.rbac.scope_type"),
                 searchable_select(
                     &self.scope_select,
-                    DIALOG_SELECT_MENU_MAX_HEIGHT,
+                    dialog_select_menu_max_h(cx),
                     loading,
                     t!("app.common.search_scope"),
-                    cx,
                 ),
             ))
             .child(dialog_field(

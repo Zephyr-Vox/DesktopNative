@@ -3,7 +3,7 @@
 
 use crate::ui::components::badges::server_transport_badge;
 use crate::ui::components::labels::localized_server_card_error;
-use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals, ui_rem};
+use crate::ui::tokens::{field_label, settings_select_menu_max_h, tabular_numerals, ui_rem};
 use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -14,8 +14,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, SharedString, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _,
+    App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, Length,
+    ParentElement as _, SharedString, Stateful, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -67,24 +68,23 @@ pub fn setting_divided_row(
 }
 
 /// Builds a standardized searchable [`Select`] configured with full-width trigger, match
-/// highlighting, scaled capped popup menu height, disabled state, and localized search placeholder.
+/// highlighting, capped popup menu height, disabled state, and localized search placeholder.
 pub fn searchable_select<D: SelectDelegate + 'static>(
     state: &Entity<SelectState<D>>,
-    menu_max_h: Rems,
+    menu_max_h: impl Into<Length>,
     disabled: bool,
     search_placeholder: impl Into<SharedString>,
-    cx: &App,
 ) -> Select<D> {
     Select::new(state)
         .w_full()
-        .menu_max_h(menu_max_h.to_pixels(cx.theme().font_size))
+        .menu_max_h(menu_max_h)
         .disabled(disabled)
         .highlight_matches(true)
         .search_placeholder(search_placeholder.into())
 }
 
 /// Renders a two-column Server Settings row containing a left-aligned label and a fixed-width
-/// (`w_64`) right-aligned searchable [`Select`] capped to [`SETTINGS_SELECT_MENU_MAX_HEIGHT`].
+/// (`w_64`) right-aligned searchable [`Select`] capped to [`settings_select_menu_max_h`].
 pub fn setting_select_row<D: SelectDelegate + 'static>(
     label: impl Into<SharedString>,
     state: &Entity<SelectState<D>>,
@@ -95,10 +95,9 @@ pub fn setting_select_row<D: SelectDelegate + 'static>(
 ) -> impl IntoElement {
     let control = div().w_64().flex_shrink_0().child(searchable_select(
         state,
-        SETTINGS_SELECT_MENU_MAX_HEIGHT,
+        settings_select_menu_max_h(cx),
         disabled,
         search_placeholder,
-        cx,
     ));
     let row = setting_field_row(label, control);
     div()

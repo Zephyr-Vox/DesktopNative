@@ -32,19 +32,42 @@ pub fn ui_scale_factor(cx: &App) -> f32 {
 }
 
 /// Scales a 100%-scale pixel measurement into [`Pixels`] for APIs that require `Pixels` directly
-/// (such as `Size::Size(...)`, `Settings::sidebar_width`, and `Select::menu_max_h`).
+/// (such as `Size::Size(...)` and `Dialog::w(...)`).
 pub fn ui_px(px_at_100: f32, cx: &App) -> Pixels {
     px(px_at_100 * ui_scale_factor(cx))
 }
 
 /// Returns the scaled `(default_width, min..max)` pixel bounds for `gpui-component` `Settings`
-/// navigation sidebars.
+/// navigation sidebars, capped so 150%–200% scaling preserves usable content pane width.
 pub fn scaled_settings_sidebar(cx: &App) -> (Pixels, Range<Pixels>) {
-    let rem = cx.theme().font_size;
-    (
-        SETTINGS_SIDEBAR_WIDTH.to_pixels(rem),
-        SETTINGS_SIDEBAR_MIN_WIDTH.to_pixels(rem)..SETTINGS_SIDEBAR_MAX_WIDTH.to_pixels(rem),
-    )
+    scaled_settings_sidebar_for_rem(cx.theme().font_size)
+}
+
+fn scaled_settings_sidebar_for_rem(rem: Pixels) -> (Pixels, Range<Pixels>) {
+    let min_w = SETTINGS_SIDEBAR_MIN_WIDTH.to_pixels(rem).min(px(300.));
+    let def_w = SETTINGS_SIDEBAR_WIDTH.to_pixels(rem).min(px(380.));
+    let max_w = SETTINGS_SIDEBAR_MAX_WIDTH.to_pixels(rem).min(px(440.));
+    (def_w, min_w..max_w)
+}
+
+/// Maximum scrollable list height for searchable `Select` popups inside modal dialogs, scaled
+/// with UI scale and capped at `240px` so lower-field dropdowns still open downward at 720p.
+pub fn dialog_select_menu_max_h(cx: &App) -> Pixels {
+    dialog_select_menu_max_h_for_rem(cx.theme().font_size)
+}
+
+fn dialog_select_menu_max_h_for_rem(rem: Pixels) -> Pixels {
+    ui_rem(200.).to_pixels(rem).min(px(240.))
+}
+
+/// Maximum scrollable list height for searchable `Select` popups on full-page Server Settings
+/// forms, scaled with UI scale and capped at `300px` so lower-row selectors stay within viewport.
+pub fn settings_select_menu_max_h(cx: &App) -> Pixels {
+    settings_select_menu_max_h_for_rem(cx.theme().font_size)
+}
+
+fn settings_select_menu_max_h_for_rem(rem: Pixels) -> Pixels {
+    ui_rem(240.).to_pixels(rem).min(px(300.))
 }
 
 // ---------------------------------------------------------------------------
@@ -57,25 +80,22 @@ pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
 /// Default initial desktop window height (`800px`) on startup.
 pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
 
-/// Minimum desktop window width (`1360px`) derived from the widest fixed layouts:
+/// Minimum desktop window width (`1360px`) derived from the widest 100%-scale layouts:
 /// - Main 3-column workspace (`64 + 256 + 272 = 592px`) plus the full floating voice
 ///   capsule (`~671px` + `32px` margins = `703px`, total `1295px`).
 /// - Server Settings Channels & ACL 3-column workspace (`268..320px` sidebar + `32px`
 ///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1148..1200px`).
-/// - Server Settings Members table (`237 + 32 + 34 + 32 + 196 + 348 = 879px` fixed plus
-///   comfortable display-name width) and 5 single-row Metrics KPI cards (`1031px`).
+/// - Server Settings Members table (`268..320px` sidebar + `32px` padding + `196px` role
+///   column + `348px` actions column + comfortable display-name column) and 5 Metrics KPI cards.
 ///
 /// Leaves comfortable headroom on `1366px+` laptop panels and standard desktop displays while
 /// preserving margin for Linux X11 client-side shadow insets (`40px` horizontal).
 pub const WINDOW_MIN_WIDTH: Pixels = px(1360.);
 
-/// Minimum desktop window height (`720px`) guaranteeing the tallest non-scrolling onboarding
-/// forms, native modal dialogs, voice flyouts, and the 3-column Channels editor fit cleanly
-/// without vertical clipping across Windows, macOS, Wayland, and Linux X11 CSD frames.
+/// Minimum desktop window height (`720px`) guaranteeing onboarding forms, native modal dialogs,
+/// voice flyouts, and the 3-column Channels editor fit cleanly across Windows, macOS, Wayland,
+/// and Linux X11 CSD frames.
 pub const WINDOW_MIN_HEIGHT: Pixels = px(720.);
-
-/// Scaled height for the custom application title bar (`34px` at 100% scale).
-pub const TITLE_BAR_SCALED_HEIGHT: Rems = ui_rem(34.);
 
 /// Unified height for primary panel headers across the workspace and settings overlays (`48px` at 100%).
 pub const HEADER_HEIGHT: Rems = ui_rem(48.);
@@ -113,21 +133,6 @@ pub const MODAL_WIDTH_SM: Rems = ui_rem(440.);
 
 /// Unified width for right-click member context menus and floating voice bar flyouts (`236px` at 100%).
 pub const POPOVER_WIDTH: Rems = ui_rem(236.);
-
-/// Maximum scrollable list height for searchable `Select` popups inside vertically centered
-/// modal dialogs (`200px` at 100%).
-///
-/// `gpui-kit` defaults `Select::menu_max_h` to `20rem` (`320px`) for the list viewport alone
-/// (`~355px` including the search input and borders), which exceeds the remaining space below a
-/// lower-field trigger in a centered dialog at [`WINDOW_MIN_HEIGHT`] (`720px`) and causes
-/// `Positioner` to flip the menu upward over the dialog header. Capping the list height to `200px`
-/// (`~235px` total popup height at 100%) keeps every modal dropdown opening downward with room to spare.
-pub const DIALOG_SELECT_MENU_MAX_HEIGHT: Rems = ui_rem(200.);
-
-/// Maximum scrollable list height for searchable `Select` popups on full-page Server Settings
-/// forms (`240px` at 100%), preventing lower-row selectors (such as Role Assignments scope or ACL
-/// member selectors) from flipping upward at [`WINDOW_MIN_HEIGHT`] (`720px`) when communities have many entries.
-pub const SETTINGS_SELECT_MENU_MAX_HEIGHT: Rems = ui_rem(240.);
 
 /// Wider width for information-dense security block and comparison modal cards (`520px` at 100%).
 pub const MODAL_WIDTH_LG: Rems = ui_rem(520.);
@@ -364,36 +369,39 @@ mod tests {
             + f32::from(MEMBER_SIDEBAR_WIDTH.to_pixels(base_rem));
         assert!(min_w - fixed_sidebars >= 704.0);
 
-        // Settings sidebar resize bounds must bracket the default width and still leave enough
-        // horizontal space for the 3-column Channels + ACL workspace at `WINDOW_MIN_WIDTH`.
-        let sb_min = f32::from(SETTINGS_SIDEBAR_MIN_WIDTH.to_pixels(base_rem));
-        let sb_def = f32::from(SETTINGS_SIDEBAR_WIDTH.to_pixels(base_rem));
-        let sb_max = f32::from(SETTINGS_SIDEBAR_MAX_WIDTH.to_pixels(base_rem));
-        assert!(sb_min <= sb_def && sb_def <= sb_max);
-        let channels_acl_remaining = min_w - sb_max - 32.0 - 196.0 - 216.0;
+        // Settings sidebar bounds must stay valid and capped across all supported UI scale presets.
+        for scale in client_core::model::UiScalePreference::ALL {
+            let rem = px(BASE_FONT_SIZE_PX * scale.factor());
+            let (sb_def, sb_range) = scaled_settings_sidebar_for_rem(rem);
+            assert!(sb_range.start <= sb_def && sb_def <= sb_range.end);
+            assert!(f32::from(sb_range.end) <= 440.0);
+        }
+        let (_, sb_100) = scaled_settings_sidebar_for_rem(base_rem);
+        let channels_acl_remaining = min_w - f32::from(sb_100.end) - 32.0 - 196.0 - 216.0;
         assert!(channels_acl_remaining >= 440.0);
     }
 
     #[test]
-    fn select_menu_max_heights_fit_below_triggers_at_min_height() {
-        let base_rem = px(BASE_FONT_SIZE_PX);
+    fn select_menu_max_heights_stay_bounded_across_all_ui_scales() {
         let min_h = f32::from(WINDOW_MIN_HEIGHT);
+        let base_rem = px(BASE_FONT_SIZE_PX);
         let search_bar_and_chrome = 35.0;
         let dropdown_offset_and_margin = 6.0 + 8.0;
 
-        // Bottom field inside a centered two-field modal dialog (`~296px` tall) sits around
-        // `y = 440px` at `WINDOW_MIN_HEIGHT = 720px`, leaving `~266px` below the trigger on
-        // server-decorated windows and `~246px` with a `20px` client-side shadow inset.
-        let dialog_popup_h =
-            f32::from(DIALOG_SELECT_MENU_MAX_HEIGHT.to_pixels(base_rem)) + search_bar_and_chrome;
+        let dialog_popup_100 =
+            f32::from(dialog_select_menu_max_h_for_rem(base_rem)) + search_bar_and_chrome;
         let dialog_available_below_csd = min_h - 440.0 - dropdown_offset_and_margin - 20.0;
-        assert!(dialog_popup_h <= dialog_available_below_csd);
+        assert!(dialog_popup_100 <= dialog_available_below_csd);
 
-        // Third-row settings select (Role Assignments scope) sits around `y = 352px` at
-        // `WINDOW_MIN_HEIGHT = 720px`.
-        let settings_popup_h =
-            f32::from(SETTINGS_SELECT_MENU_MAX_HEIGHT.to_pixels(base_rem)) + search_bar_and_chrome;
+        let settings_popup_100 =
+            f32::from(settings_select_menu_max_h_for_rem(base_rem)) + search_bar_and_chrome;
         let settings_available_below_csd = min_h - 352.0 - dropdown_offset_and_margin - 20.0;
-        assert!(settings_popup_h <= settings_available_below_csd);
+        assert!(settings_popup_100 <= settings_available_below_csd);
+
+        for scale in client_core::model::UiScalePreference::ALL {
+            let rem = px(BASE_FONT_SIZE_PX * scale.factor());
+            assert!(f32::from(dialog_select_menu_max_h_for_rem(rem)) <= 240.0);
+            assert!(f32::from(settings_select_menu_max_h_for_rem(rem)) <= 300.0);
+        }
     }
 }

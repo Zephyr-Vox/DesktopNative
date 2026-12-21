@@ -808,9 +808,10 @@ async fn reconcile_local_servers(shared: &Arc<RuntimeShared>, target: &[SyncedSe
                     last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
                     last_synced_zp_profile: None,
-                    zp_profile_sync_in_flight: false,
+                    zp_account_mismatch: None,
                 }),
                 presence_notify: Notify::new(),
+                zp_profile_sync_lock: tokio::sync::Mutex::new(()),
             });
             shared.spawn_server_pump(Arc::clone(&slot), 1, client, events);
             {

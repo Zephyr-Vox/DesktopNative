@@ -387,7 +387,7 @@ impl Render for RootView {
                         ActiveOverlay::AddServer => h_flex()
                             .flex_1()
                             .h_full()
-                            .child(render_server_rail(&self.store, cx))
+                            .child(render_server_rail(&self.store, window, cx))
                             .child(self.onboarding.clone())
                             .into_any_element(),
                         ActiveOverlay::None => {
@@ -449,7 +449,7 @@ impl Render for RootView {
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
-                                .child(render_server_rail(&self.store, cx))
+                                .child(render_server_rail(&self.store, window, cx))
                                 .child(body)
                                 .into_any_element()
                         }

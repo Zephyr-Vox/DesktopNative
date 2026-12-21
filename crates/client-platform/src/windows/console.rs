@@ -45,12 +45,6 @@ pub(crate) fn sync_hide_startup_console() {
     }
 }
 
-/// Shows or hides the process console window on Windows synchronously.
-pub(crate) fn apply_hide_startup_console(hide: bool) {
-    set_desired_hide_startup_console(hide);
-    sync_hide_startup_console();
-}
-
 fn show_console(state: &mut ConsoleState) {
     // SAFETY: Win32 console query has no preconditions.
     let existing = unsafe { GetConsoleWindow() };

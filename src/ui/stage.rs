@@ -13,8 +13,8 @@ use crate::ui::components::{
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
-    SERVER_RAIL_WIDTH, TITLE_BAR_SCALED_HEIGHT, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH,
-    VOICE_LATENCY_BUTTON_WIDTH, meta_text, modal_heading, panel_card, section_heading, ui_rem,
+    SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
+    meta_text, modal_heading, panel_card, section_heading, ui_rem,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -27,8 +27,8 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
-    scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
+    h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -271,7 +271,7 @@ fn render_voice_stage(
     let stage_h = f32::from(window.viewport_size().height)
         - f32::from(wp.top)
         - f32::from(wp.bottom)
-        - f32::from(TITLE_BAR_SCALED_HEIGHT.to_pixels(rem))
+        - f32::from(TITLE_BAR_HEIGHT)
         - f32::from(HEADER_HEIGHT.to_pixels(rem))
         - capsule_h;
     let fits_stage_vertically = content_h <= stage_h;
@@ -663,6 +663,8 @@ fn render_floating_voice_capsule(
             h_flex()
                 .max_w_full()
                 .min_w_0()
+                .flex_wrap()
+                .justify_center()
                 .p_2()
                 .gap_2()
                 .items_center()
@@ -1030,12 +1032,17 @@ fn render_community_overview(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let (online, _) = snap.partition_members("");
+    let online_count = snap.online_member_count();
     let voice_channels = snap.voice_channels();
     let members_by_channel = snap.voice_members_by_channel();
     let local_voice_ch = snap.local_voice_channel_id();
+    let rem = window.rem_size();
     let inner_w = stage_inner_width(window, store, cx);
-    let cols = grid_cols_for_width(inner_w, 230.0, 12.0);
+    let cols = grid_cols_for_width(
+        inner_w,
+        f32::from(ui_rem(230.).to_pixels(rem)),
+        f32::from(ui_rem(12.).to_pixels(rem)),
+    );
     let store_ref = store.read(cx);
     let joining_ch = store_ref.joining_voice_channel_id();
     let voice_busy = store_ref.is_joining_voice() || store_ref.is_pending(&PendingOp::VoiceLeave);
@@ -1054,7 +1061,7 @@ fn render_community_overview(
                 .gap_3()
                 .child(overview_stat_card(
                     t!("app.channel.online_members").into(),
-                    online.len().to_string(),
+                    online_count.to_string(),
                     cx,
                 ))
                 .child(overview_stat_card(

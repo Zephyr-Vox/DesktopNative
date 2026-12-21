@@ -19,7 +19,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Rems, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
+    Rems, StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
@@ -34,7 +34,7 @@ const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(20.);
 const ZEPHYRPASS_POPOVER_WIDTH: Rems = ui_rem(256.);
 
 /// Renders the fixed 64px server switcher rail on the far left of the window.
-pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
+pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -> impl IntoElement {
     let state = store.read(cx);
     let servers = state.servers().to_vec();
     let active_id = state.active_server_id().to_string();
@@ -256,7 +256,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             })
                     })
                 })
-                .child(render_zephyrpass_rail_slot(store, cx))
+                .child(render_zephyrpass_rail_slot(store, window, cx))
                 .child({
                     let store = store.clone();
                     let target_tab = if has_ready_update {
@@ -567,7 +567,11 @@ fn display_issuer_host(issuer: &str) -> String {
 }
 
 // Renders the bottom-left global ZephyrPass account entry and its right-opening popover menu.
-fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoElement + use<> {
+fn render_zephyrpass_rail_slot(
+    store: &Entity<AppStore>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let state = store.read(cx);
     let sessions = ordered_zephyrpass_sessions(state.zephyrpass_sessions());
     let primary_session = sessions.first().cloned();
@@ -651,12 +655,11 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
                             .absolute()
                             .map(|d| {
                                 if is_signed_in {
-                                    d.bottom(ui_rem(3.))
+                                    d.bottom(ui_rem(3.)).right(ui_rem(3.))
                                 } else {
-                                    d.top(ui_rem(5.))
+                                    d.top(ui_rem(5.)).right(ui_rem(5.))
                                 }
                             })
-                            .right(ui_rem(3.))
                             .size(ui_rem(9.))
                             .rounded_full()
                             .bg(color)
@@ -685,7 +688,7 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
                                             s.close_zephyrpass_menu(cx);
                                         });
                                     })
-                                    .child(render_zephyrpass_account_popover(store, cx)),
+                                    .child(render_zephyrpass_account_popover(store, window, cx)),
                             ),
                     )
                     .with_priority(1),
@@ -697,6 +700,7 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
 // Renders the right-anchored global ZephyrPass account popover (waiting, signed-out, or sessions).
 fn render_zephyrpass_account_popover(
     store: &Entity<AppStore>,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let state = store.read(cx);
@@ -872,9 +876,12 @@ fn render_zephyrpass_account_popover(
     let syncing_now =
         state.is_pending(&PendingOp::CloudSyncNow) || sync_status.phase == CloudSyncPhase::Syncing;
     let store_default_login = store.clone();
+    let max_popover_h = (window.viewport_size().height - px(24.)).max(px(200.));
     v_flex()
         .id("rail-zephyrpass-popover")
         .w(ZEPHYRPASS_POPOVER_WIDTH)
+        .max_h(max_popover_h)
+        .overflow_y_scrollbar()
         .popover_style(cx)
         .p_2()
         .gap_2()

@@ -21,6 +21,17 @@ const ZP_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const ZP_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
 const ZP_REFRESH_LEEWAY_MS: i64 = 60_000;
 
+/// Freshly minted ZephyrPass cross-service ticket paired with the exact identity claims embedded
+/// inside its payload so callers can record synced state without racing local session updates.
+pub(crate) struct MintedTicket {
+    /// Signed EdDSA `zephyrpass-ticket+jwt`.
+    pub token: sdk::SecretString,
+    /// ZephyrPass user ID (`sub`) captured inside the ticket.
+    pub user_id: String,
+    /// Monotonic ZephyrPass `pver` captured inside the ticket.
+    pub profile_version: i64,
+}
+
 /// Manages persisted desktop ZephyrPass OAuth 2.0 sessions keyed by canonical issuer URL.
 pub(crate) struct ZephyrPassManager {
     secrets: Arc<dyn SecretStore>,
@@ -46,9 +57,10 @@ impl ZephyrPassManager {
         let mut sessions = BTreeMap::new();
         match secrets.load_zephyrpass_sessions() {
             Ok(loaded) => {
-                for entry in loaded {
+                for mut entry in loaded {
                     let key = normalize_issuer_key(&entry.issuer);
                     if !key.is_empty() {
+                        entry.issuer = key.clone();
                         sessions.insert(key, entry);
                     }
                 }
@@ -98,6 +110,13 @@ impl ZephyrPassManager {
     pub fn session_for(&self, issuer: &str) -> Option<StoredZephyrPassSession> {
         let key = normalize_issuer_key(issuer);
         self.get_session(&key)
+    }
+
+    /// Returns the shared pooled WebPKI [`HttpTransport`] (or injected test transport) used for
+    /// ZephyrPass API requests and server-independent external media fetches.
+    pub fn http_transport(&self) -> Result<Arc<dyn HttpTransport>, AppError> {
+        self.resolve_http_transport()
+            .map_err(|err| AppError::Internal(err.to_string()))
     }
 
     /// Cancels any in-flight interactive browser login waiting on `issuer`.
@@ -356,7 +375,7 @@ impl ZephyrPassManager {
         client_id_hint: Option<&str>,
         audience: &str,
         server_fp: Option<sdk::Fingerprint>,
-    ) -> Result<sdk::SecretString, AppError> {
+    ) -> Result<MintedTicket, AppError> {
         let key = normalize_issuer_key(issuer);
         let mut session = self.get_session(&key).ok_or(AppError::SessionExpired)?;
         let client_id = client_id_hint
@@ -373,33 +392,39 @@ impl ZephyrPassManager {
         let access_token = sdk::AccessToken::new(session.access_token.clone())
             .map_err(|_| AppError::SessionExpired)?;
 
-        match client
+        let raw_token = match client
             .exchange_ticket(&access_token, audience, server_fp)
             .await
         {
-            Ok(ticket) => {
-                self.apply_ticket_profile_snapshot(&key, ticket.token.as_str());
-                Ok(ticket.token)
-            }
+            Ok(ticket) => ticket.token,
             Err(err) if err.is_token_expired() => {
                 let refreshed = self.refresh_session(&key, &client_id).await?;
                 let next_access = sdk::AccessToken::new(refreshed.access_token)
                     .map_err(|_| AppError::SessionExpired)?;
-                let ticket = client
+                client
                     .exchange_ticket(&next_access, audience, server_fp)
                     .await
-                    .map_err(|retry_err| self.map_and_handle_error(&key, &retry_err))?;
-                self.apply_ticket_profile_snapshot(&key, ticket.token.as_str());
-                Ok(ticket.token)
+                    .map_err(|retry_err| self.map_and_handle_error(&key, &retry_err))?
+                    .token
             }
-            Err(err) => Err(self.map_and_handle_error(&key, &err)),
-        }
+            Err(err) => return Err(self.map_and_handle_error(&key, &err)),
+        };
+
+        let (user_id, profile_version) =
+            self.apply_ticket_profile_snapshot(&key, raw_token.as_str(), &session);
+        Ok(MintedTicket {
+            token: raw_token,
+            user_id,
+            profile_version,
+        })
     }
 
     /// Fetches the latest ZephyrPass profile (`GET /api/v1/me`) for `issuer`, persisting and
-    /// broadcasting [`RuntimeEvent::ZephyrPassSessionsChanged`] only when profile fields changed.
+    /// broadcasting [`RuntimeEvent::ZephyrPassSessionsChanged`] only when fields changed.
     ///
-    /// Returns `(latest_session, changed)`.
+    /// Returns `(latest_session, public_profile_changed)` where `public_profile_changed` is `true`
+    /// only when community-visible fields (`username`, `nickname`, `avatar_*`, `profile_version`)
+    /// changed (excluding email-only changes).
     pub async fn refresh_profile(
         &self,
         issuer: &str,
@@ -416,50 +441,60 @@ impl ZephyrPassManager {
         let next_avatar_hash = normalize_opt_string(profile.avatar_hash);
         let next_email = (!profile.email.trim().is_empty()).then_some(profile.email);
 
-        let (updated, changed) = {
+        let (updated, persisted_changed, public_changed) = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let Some(sess) = guard.get_mut(&key) else {
                 return Err(AppError::SessionExpired);
             };
-            // Ignore out-of-order stale profile revisions.
-            if profile.profile_version > 0 && profile.profile_version < sess.profile_version {
+            // Reject responses from a different account (e.g. logout A -> login B while in flight).
+            if !profile.id.trim().is_empty()
+                && !sess.user_id.is_empty()
+                && profile.id != sess.user_id
+            {
                 return Ok((sess.clone(), false));
             }
-            let mut changed = false;
-            if !profile.id.trim().is_empty() && sess.user_id != profile.id {
+            // Ignore stale or unversioned profile revisions that would downgrade local state.
+            if profile.profile_version < sess.profile_version {
+                return Ok((sess.clone(), false));
+            }
+            let mut public_changed = false;
+            let mut persisted_changed = false;
+            if sess.user_id.is_empty() && !profile.id.trim().is_empty() {
                 sess.user_id = profile.id;
-                changed = true;
+                persisted_changed = true;
             }
             if !profile.username.trim().is_empty() && sess.username != profile.username {
                 sess.username = profile.username;
-                changed = true;
+                public_changed = true;
             }
             if sess.nickname != profile.nickname {
                 sess.nickname = profile.nickname;
-                changed = true;
+                public_changed = true;
             }
             if sess.avatar_url != next_avatar_url {
                 sess.avatar_url = next_avatar_url;
-                changed = true;
+                public_changed = true;
             }
             if sess.avatar_hash != next_avatar_hash {
                 sess.avatar_hash = next_avatar_hash;
-                changed = true;
+                public_changed = true;
             }
-            if sess.profile_version != profile.profile_version {
+            if profile.profile_version > sess.profile_version {
                 sess.profile_version = profile.profile_version;
-                changed = true;
+                public_changed = true;
             }
-            // Only overwrite email when the response contains one or the session lacks email scope.
-            let has_email_scope = sess.scopes.iter().any(|s| s == "email");
-            if (next_email.is_some() || !has_email_scope) && sess.email != next_email {
+            if sess.email != next_email {
                 sess.email = next_email;
-                changed = true;
+                persisted_changed = true;
             }
-            (sess.clone(), changed)
+            (
+                sess.clone(),
+                persisted_changed || public_changed,
+                public_changed,
+            )
         };
 
-        if changed {
+        if persisted_changed {
             if let Err(err) = self.secrets.save_zephyrpass_session(&updated) {
                 tracing::warn!(
                     target: "client_runtime::zephyrpass",
@@ -470,32 +505,48 @@ impl ZephyrPassManager {
             }
             self.emit_sessions_changed();
         }
-        Ok((updated, changed))
+        Ok((updated, public_changed))
     }
 
     // Updates the cached local profile from a freshly minted `zephyrpass-ticket+jwt` payload
-    // without an extra `/api/v1/me` HTTP round trip.
-    fn apply_ticket_profile_snapshot(&self, issuer_key: &str, raw_ticket: &str) {
+    // without an extra `/api/v1/me` HTTP round trip, returning the `(sub, pver)` embedded in the
+    // ticket (falling back to `fallback_session` if the payload could not be decoded).
+    fn apply_ticket_profile_snapshot(
+        &self,
+        issuer_key: &str,
+        raw_ticket: &str,
+        fallback_session: &StoredZephyrPassSession,
+    ) -> (String, i64) {
         let Some(claims) = decode_ticket_profile_payload(raw_ticket) else {
-            return;
+            return (
+                fallback_session.user_id.clone(),
+                fallback_session.profile_version,
+            );
         };
+        let ticket_sub = claims
+            .sub
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(fallback_session.user_id.as_str())
+            .to_owned();
+        let ticket_pver = claims.pver;
         let next_avatar_url = normalize_opt_string(claims.profile.avatar_url);
         let next_avatar_hash = normalize_opt_string(claims.profile.avatar_hash);
 
         let updated = {
             let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
             let Some(sess) = guard.get_mut(issuer_key) else {
-                return;
+                return (ticket_sub, ticket_pver);
             };
             if let Some(sub) = claims.sub.as_deref()
                 && !sub.is_empty()
                 && !sess.user_id.is_empty()
                 && sub != sess.user_id
             {
-                return;
+                return (ticket_sub, ticket_pver);
             }
-            if claims.pver > 0 && claims.pver < sess.profile_version {
-                return;
+            if claims.pver < sess.profile_version {
+                return (ticket_sub, ticket_pver);
             }
             let mut changed = false;
             if claims.pver > sess.profile_version {
@@ -521,7 +572,7 @@ impl ZephyrPassManager {
                 changed = true;
             }
             if !changed {
-                return;
+                return (ticket_sub, ticket_pver);
             }
             sess.clone()
         };
@@ -535,6 +586,7 @@ impl ZephyrPassManager {
             );
         }
         self.emit_sessions_changed();
+        (ticket_sub, ticket_pver)
     }
 
     async fn refresh_session(
@@ -1043,10 +1095,12 @@ mod tests {
         assert_eq!(transport.me_calls.load(Ordering::Relaxed), 2);
 
         // Minting a ticket with pver 3 updates the cached profile immediately without calling /api/v1/me.
-        let _ = mgr
+        let minted = mgr
             .mint_ticket("https://pass.zephyrvox.top", None, "srv-inst-1", None)
             .await
             .expect("mint ticket");
+        assert_eq!(minted.user_id, "usr_42");
+        assert_eq!(minted.profile_version, 3);
         assert_eq!(transport.me_calls.load(Ordering::Relaxed), 2);
         let after_ticket = mgr
             .session_for("https://pass.zephyrvox.top")
@@ -1054,6 +1108,58 @@ mod tests {
         assert_eq!(after_ticket.profile_version, 3);
         assert_eq!(after_ticket.nickname, "Alice Ticket");
         assert_eq!(after_ticket.avatar_hash.as_deref(), Some("hashv3"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(RuntimeEvent::ZephyrPassSessionsChanged(_))
+        ));
+
+        // Stale pver 0 response or mismatched user_id response must never downgrade/corrupt session.
+        *transport.me_payload.lock().unwrap() = serde_json::json!({
+            "id": "usr_other",
+            "username": "mallory",
+            "nickname": "Mallory",
+            "email": "m@example.com",
+            "profile_version": 99,
+        });
+        let (unchanged, pub_changed) = mgr
+            .refresh_profile("https://pass.zephyrvox.top")
+            .await
+            .expect("mismatched sub ignored");
+        assert!(!pub_changed);
+        assert_eq!(unchanged.user_id, "usr_42");
+        assert_eq!(unchanged.nickname, "Alice Ticket");
+
+        *transport.me_payload.lock().unwrap() = serde_json::json!({
+            "id": "usr_42",
+            "username": "alice",
+            "nickname": "Stale Zero",
+            "email": "",
+            "profile_version": 0,
+        });
+        let (unchanged, pub_changed) = mgr
+            .refresh_profile("https://pass.zephyrvox.top")
+            .await
+            .expect("zero pver ignored");
+        assert!(!pub_changed);
+        assert_eq!(unchanged.profile_version, 3);
+        assert_eq!(unchanged.nickname, "Alice Ticket");
+
+        // Email-only update persists and emits session change without reporting public profile change.
+        *transport.me_payload.lock().unwrap() = serde_json::json!({
+            "id": "usr_42",
+            "username": "alice",
+            "nickname": "Alice Ticket",
+            "email": "alice@example.com",
+            "avatar_url": "https://cdn.zephyrvox.top/v3.webp",
+            "avatar_hash": "hashv3",
+            "profile_version": 3,
+        });
+        let (with_email, pub_changed) = mgr
+            .refresh_profile("https://pass.zephyrvox.top")
+            .await
+            .expect("email update");
+        assert!(!pub_changed);
+        assert_eq!(with_email.email.as_deref(), Some("alice@example.com"));
         assert!(matches!(
             rx.recv().await,
             Some(RuntimeEvent::ZephyrPassSessionsChanged(_))

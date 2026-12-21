@@ -1,4 +1,4 @@
-//! Right 232px collapsible member and presence directory.
+//! Right collapsible member and presence directory (`MEMBER_SIDEBAR_WIDTH`).
 
 use crate::app::{AppStore, MemberContextMenu, with_store};
 use crate::ui::components::{
@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-/// Renders the fixed 232px right member directory sidebar.
+/// Renders the right member directory sidebar (`MEMBER_SIDEBAR_WIDTH`).
 pub fn render_member_directory(
     store: &Entity<AppStore>,
     snap: &ServerSnapshot,
@@ -109,7 +109,7 @@ fn render_member_section(
                 .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
             let primary_role = snap
-                .user_primary_role(uid)
+                .user_primary_role_for(user)
                 .map(|role| (role.key.clone(), role.display_name.clone()));
             let avatar_name = if is_self {
                 snap.self_state.avatar.as_deref()

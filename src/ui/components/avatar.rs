@@ -378,6 +378,7 @@ fn speaking_card_visual_smoothed(
     );
     let background = lerp_oklab(base_bg, surface_tint, total * surface_mix);
 
+    let scale = ui_scale_factor(cx);
     let mut shadows = Vec::with_capacity(2);
     if active > 0.001 {
         // Delicate inner rim highlight that illuminates the inside edge of the card.
@@ -391,7 +392,7 @@ fn speaking_card_visual_smoothed(
                     },
             ),
             offset: point(px(0.), px(0.)),
-            blur_radius: px(6.0 + 6.0 * e),
+            blur_radius: px((6.0 + 6.0 * e) * scale),
             spread_radius: px(0.),
             inset: true,
         });
@@ -410,7 +411,7 @@ fn speaking_card_visual_smoothed(
     shadows.push(BoxShadow {
         color: accent.opacity(outer_alpha),
         offset: point(px(0.), px(0.)),
-        blur_radius: px(outer_blur),
+        blur_radius: px(outer_blur * scale),
         spread_radius: px(0.),
         inset: false,
     });
@@ -502,7 +503,11 @@ impl RenderOnce for AvatarWithStatus {
         let is_compact = matches!(self.size, Size::XSmall)
             || matches!(self.size, Size::Size(d) if d <= ui_px(22., cx));
         let is_large_voice_avatar = !is_compact && !matches!(self.size, Size::Small);
-        let ring_pad = if is_compact { px(1.) } else { px(2.) };
+        let ring_pad = if is_compact {
+            ui_px(1., cx)
+        } else {
+            ui_px(2., cx)
+        };
         let dark = cx.theme().is_dark();
 
         let smoothed = match (has_voice_ring, self.speaking_id.as_ref()) {
@@ -609,8 +614,8 @@ impl RenderOnce for AvatarWithStatus {
                 this.child(
                     div()
                         .absolute()
-                        .bottom(px(-1.))
-                        .right(px(-1.))
+                        .bottom(ui_rem(-1.))
+                        .right(ui_rem(-1.))
                         .size(ui_rem(10.))
                         .rounded_full()
                         .bg(presence_color(st, cx))

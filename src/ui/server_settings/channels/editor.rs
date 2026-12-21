@@ -8,7 +8,7 @@ use crate::ui::components::{
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
-use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, ui_rem};
+use crate::ui::tokens::{settings_select_menu_max_h, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -171,10 +171,9 @@ impl ServerSettingsView {
                                 t!("app.server_settings.channels.parent_group"),
                                 div().w_64().flex_shrink_0().child(searchable_select(
                                     &self.channels.parent_group_select,
-                                    SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                    settings_select_menu_max_h(cx),
                                     disabled,
                                     t!("app.common.search_group"),
-                                    cx,
                                 )),
                             ))
                             .when(moving_group, |box_el| {
@@ -354,10 +353,9 @@ impl ServerSettingsView {
                             .gap_2()
                             .child(div().w_56().flex_shrink_0().child(searchable_select(
                                 &self.channels.acl_role_select,
-                                SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                settings_select_menu_max_h(cx),
                                 acl_busy,
                                 t!("app.common.search_role"),
-                                cx,
                             )))
                             .child({
                                 let grant_role_loading =
@@ -413,10 +411,9 @@ impl ServerSettingsView {
                             .gap_2()
                             .child(div().w_56().flex_shrink_0().child(searchable_select(
                                 &self.channels.acl_member_select,
-                                SETTINGS_SELECT_MENU_MAX_HEIGHT,
+                                settings_select_menu_max_h(cx),
                                 acl_busy,
                                 t!("app.common.search_member"),
-                                cx,
                             )))
                             .child({
                                 let grant_user_loading =

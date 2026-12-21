@@ -15,12 +15,13 @@ use crate::ui::select_items::{
     build_parent_group_options, build_role_options,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{HEADER_HEIGHT, TITLE_BAR_SCALED_HEIGHT, group_label, ui_rem};
+use crate::ui::tokens::{HEADER_HEIGHT, group_label, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, TITLE_BAR_HEIGHT, h_flex,
     input::InputState,
+    scroll::ScrollableElement as _,
     select::{SearchableVec, SelectEvent, SelectState},
     tab::{Tab, TabBar},
     v_flex, window_paddings,
@@ -381,17 +382,18 @@ impl ServerSettingsView {
         };
         let chrome_h = wp.top
             + wp.bottom
-            + TITLE_BAR_SCALED_HEIGHT.to_pixels(rem)
+            + TITLE_BAR_HEIGHT
             + HEADER_HEIGHT.to_pixels(rem)
             + ui_rem(100.).to_pixels(rem)
             + conflict_h
             + plaintext_h;
-        let workspace_min_h =
-            (window.viewport_size().height - chrome_h).max(ui_rem(360.).to_pixels(rem));
+        let workspace_min_h = (window.viewport_size().height - chrome_h).max(px(280.));
 
         h_flex()
+            .id("channels-workspace-scroll")
             .w_full()
             .min_h(workspace_min_h)
+            .overflow_x_scrollbar()
             .items_stretch()
             // Column 1: Groups list + Ungrouped bucket + bottom-pinned "+ New Group" button.
             .child(

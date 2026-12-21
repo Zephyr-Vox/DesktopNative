@@ -189,7 +189,6 @@ impl SdkRuntime {
             zp_profile_refresh_lock: tokio::sync::Mutex::new(()),
             updater,
             http_transport: config.http_transport,
-            lazy_external_http_transport: StdMutex::new(None),
             ws_connector: config.ws_connector,
             event_tx,
             telemetry_tx,
@@ -280,9 +279,10 @@ impl SdkRuntime {
                         last_synced_voice_self_state: None,
                         cold_start_orphan_checked: false,
                         last_synced_zp_profile: None,
-                        zp_profile_sync_in_flight: false,
+                        zp_account_mismatch: None,
                     }),
                     presence_notify: Notify::new(),
+                    zp_profile_sync_lock: tokio::sync::Mutex::new(()),
                 });
                 shared.spawn_server_pump(Arc::clone(&slot), 1, client, events);
                 reg.order.push(entry.id.clone());

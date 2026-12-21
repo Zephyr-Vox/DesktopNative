@@ -90,12 +90,8 @@ impl ServerSnapshot {
 
     /// Returns the maximum server-scope role rank held by the current user (`-1` if none).
     pub fn self_server_rank(&self) -> i64 {
-        self.self_state
-            .server_role_keys
-            .iter()
-            .filter_map(|key| self.roles.iter().find(|role| role.key == *key))
+        self.highest_role_for_keys(&self.self_state.server_role_keys)
             .map(|role| role.rank)
-            .max()
             .unwrap_or(-1)
     }
 
@@ -250,20 +246,46 @@ impl ServerSnapshot {
         self.highest_role_for_keys(role_keys)
     }
 
-    fn highest_role_for_keys(&self, role_keys: &[String]) -> Option<&Role> {
-        role_keys
-            .iter()
-            .filter_map(|key| self.roles.iter().find(|r| r.key == *key))
-            .max_by_key(|role| role.rank)
-    }
-
-    fn primary_role_rank_for_user(&self, user: &UserSummary) -> Option<i64> {
+    /// Resolves the highest-rank server-scope role held by `user` directly without scanning `users`.
+    pub fn user_primary_role_for(&self, user: &UserSummary) -> Option<&Role> {
         let role_keys: &[String] = if user.id == self.self_state.id {
             &self.self_state.server_role_keys
         } else {
             &user.server_role_keys
         };
-        self.highest_role_for_keys(role_keys).map(|role| role.rank)
+        self.highest_role_for_keys(role_keys)
+    }
+
+    /// Counts non-offline server members in O(N) with zero allocations.
+    pub fn online_member_count(&self) -> usize {
+        self.users
+            .iter()
+            .filter(|user| {
+                let status = if user.id == self.self_state.id {
+                    self.self_state.presence.status
+                } else {
+                    user.presence.status
+                };
+                !matches!(status, PresenceStatus::Offline)
+            })
+            .count()
+    }
+
+    // Breaks equal-rank ties deterministically by `(display_name ASC, key ASC)` matching `sorted_roles()`.
+    fn highest_role_for_keys(&self, role_keys: &[String]) -> Option<&Role> {
+        role_keys
+            .iter()
+            .filter_map(|key| self.roles.iter().find(|r| r.key == *key))
+            .min_by(|a, b| {
+                b.rank
+                    .cmp(&a.rank)
+                    .then_with(|| a.display_name.cmp(&b.display_name))
+                    .then_with(|| a.key.cmp(&b.key))
+            })
+    }
+
+    fn primary_role_rank_for_user(&self, user: &UserSummary) -> Option<i64> {
+        self.user_primary_role_for(user).map(|role| role.rank)
     }
 
     /// Returns active voice memberships inside `channel_id` ordered by `(joined_at ASC, user_id ASC)`.
@@ -345,7 +367,7 @@ impl ServerSnapshot {
     }
 
     /// Splits server members into `(online, offline)` slices filtered by `query` (case-insensitive
-    /// nickname), each sorted by `(primary_role.rank DESC, nickname ASC, id ASC)`.
+    /// nickname), each sorted by `(primary_role.rank DESC, nickname ASC case-insensitive, id ASC)`.
     pub fn partition_members(&self, query: &str) -> (Vec<&UserSummary>, Vec<&UserSummary>) {
         let needle = query.trim().to_ascii_lowercase();
         let mut online = Vec::new();
@@ -360,27 +382,27 @@ impl ServerSnapshot {
             } else {
                 user.presence.status
             };
-            let entry = (self.primary_role_rank_for_user(user), user);
             if matches!(status, PresenceStatus::Offline) {
-                offline.push(entry);
+                offline.push(user);
             } else {
-                online.push(entry);
+                online.push(user);
             }
         }
 
-        let cmp_member = |(rank_a, a): &(Option<i64>, &UserSummary),
-                          (rank_b, b): &(Option<i64>, &UserSummary)| {
-            rank_b
-                .cmp(rank_a)
-                .then_with(|| a.nickname.cmp(&b.nickname))
-                .then_with(|| a.id.cmp(&b.id))
+        let sort_section = |section: &mut Vec<&UserSummary>| {
+            section.sort_by_cached_key(|user| {
+                let rank = self.primary_role_rank_for_user(user);
+                (
+                    std::cmp::Reverse(rank),
+                    user.nickname.to_ascii_lowercase(),
+                    user.nickname.as_str(),
+                    user.id,
+                )
+            });
         };
-        online.sort_by(cmp_member);
-        offline.sort_by(cmp_member);
-        (
-            online.into_iter().map(|(_, u)| u).collect(),
-            offline.into_iter().map(|(_, u)| u).collect(),
-        )
+        sort_section(&mut online);
+        sort_section(&mut offline);
+        (online, offline)
     }
 
     /// Returns server roles sorted by `(rank DESC, display_name ASC, key ASC)`.
@@ -782,6 +804,24 @@ mod tests {
                 SnowflakeId::new(6), // Admin ("Zeta") before Member ("Alpha")
                 SnowflakeId::new(5),
             ]
+        );
+        assert_eq!(snap.online_member_count(), 4);
+
+        // Equal-rank custom roles break ties deterministically by (display_name ASC, key ASC).
+        snap.roles.push(Role {
+            key: "beta_mod".into(),
+            display_name: "Beta Mod".into(),
+            rank: 500_000,
+            builtin: false,
+            immutable: false,
+            version: 1,
+            etag: String::new(),
+        });
+        snap.users[0].server_role_keys = vec!["beta_mod".into(), "admin".into()];
+        assert_eq!(
+            snap.user_primary_role_for(&snap.users[0])
+                .map(|r| r.key.as_str()),
+            Some("admin")
         );
     }
 }

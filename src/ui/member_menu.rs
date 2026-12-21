@@ -18,6 +18,7 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _, h_flex,
+    scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
@@ -410,6 +411,7 @@ pub fn render_member_context_menu(
     let store_kick = store.clone();
     let store_ban = store.clone();
 
+    let max_menu_h = (window.viewport_size().height - px(24.)).max(px(200.));
     deferred(
         anchored()
             .position(menu.position)
@@ -419,6 +421,8 @@ pub fn render_member_context_menu(
                 v_flex()
                     .id("member-context-menu")
                     .w(POPOVER_WIDTH)
+                    .max_h(max_menu_h)
+                    .overflow_y_scrollbar()
                     .popover_style(cx)
                     .p_3()
                     .gap_2p5()

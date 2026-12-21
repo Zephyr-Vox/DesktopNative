@@ -142,6 +142,8 @@ async fn connect_after_auth(
     {
         let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
         st.profile.connection = ServerConnectionState::Syncing;
+        st.last_synced_zp_profile = None;
+        st.zp_account_mismatch = None;
     }
     shared.emit_servers_changed();
 
@@ -543,9 +545,10 @@ impl ClientRuntime for SdkRuntime {
                     last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
                     last_synced_zp_profile: None,
-                    zp_profile_sync_in_flight: false,
+                    zp_account_mismatch: None,
                 }),
                 presence_notify: Notify::new(),
+                zp_profile_sync_lock: tokio::sync::Mutex::new(()),
             });
 
             match shared.probe_slot(&slot).await {
@@ -792,7 +795,7 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let ticket = shared.mint_server_ticket(&slot).await?;
+            let ticket = shared.mint_server_ticket(&slot).await?.token;
             let req = sdk::ActivateZephyrPassRequest::new(code, ticket, shared.device_id.clone());
             client
                 .activate_zephyrpass(req)
@@ -829,7 +832,7 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let ticket = shared.mint_server_ticket(&slot).await?;
+            let ticket = shared.mint_server_ticket(&slot).await?.token;
             let clean_invite = invite
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
@@ -892,6 +895,8 @@ impl ClientRuntime for SdkRuntime {
                 st.last_synced_projection = None;
                 st.desired_voice_self_state = None;
                 st.last_synced_voice_self_state = None;
+                st.last_synced_zp_profile = None;
+                st.zp_account_mismatch = None;
                 st.fail_status_waiters(AppError::NotConnected);
             }
             shared.set_initial_syncing(&slot, false);

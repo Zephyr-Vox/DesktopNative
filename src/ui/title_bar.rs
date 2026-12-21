@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppStore, with_store};
 use crate::ui::components::{HoverButtonKind, hover_button};
 use crate::ui::dialogs::handle_window_close_request;
-use crate::ui::tokens::{TITLE_BAR_SCALED_HEIGHT, ui_rem};
+use crate::ui::tokens::{ui_px, ui_rem};
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -11,7 +11,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Styled as _, div, prelude::FluentBuilder as _,
+    Styled as _, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -57,8 +57,14 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
         })
         .flatten();
 
+    // Keep `TitleBar` at native `TITLE_BAR_HEIGHT` (`34px`) so `gpui-component`'s Windows/Linux
+    // window control buttons, macOS traffic lights, and Dialog click-dismissal threshold stay
+    // aligned across all UI scales (100%–200%), while gently capping inline chrome typography.
+    let title_font = ui_px(12., cx).min(px(14.));
+    let title_line_h = ui_px(16., cx).min(px(18.));
+    let title_icon = ui_px(14., cx).min(px(16.));
+
     TitleBar::new()
-        .h(TITLE_BAR_SCALED_HEIGHT)
         .on_close_window({
             let store = store.clone();
             move |_, window, cx| {
@@ -84,20 +90,20 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                             // optical nudge locks the waveform midline onto "ZephyrVox".
                             div()
                                 .relative()
-                                .top(ui_rem(1.))
+                                .top(px(1.))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .child(
                                     Icon::new(IconName::AudioLines)
-                                        .size(ui_rem(14.))
+                                        .size(title_icon)
                                         .text_color(cx.theme().primary),
                                 ),
                         )
                         .child(
                             div()
-                                .line_height(ui_rem(16.))
-                                .text_xs()
+                                .line_height(title_line_h)
+                                .text_size(title_font)
                                 .font_semibold()
                                 .text_color(cx.theme().foreground)
                                 .child(t!("app.name")),
@@ -106,8 +112,8 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                 .when_some(context_label, |row, label| {
                     row.child(
                         div()
-                            .line_height(ui_rem(16.))
-                            .text_xs()
+                            .line_height(title_line_h)
+                            .text_size(title_font)
                             .text_color(cx.theme().muted_foreground)
                             .flex_shrink_0()
                             .child("/"),
@@ -115,8 +121,8 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                     .child(
                         div()
                             .min_w_0()
-                            .line_height(ui_rem(16.))
-                            .text_xs()
+                            .line_height(title_line_h)
+                            .text_size(title_font)
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
                             .child(label),
@@ -135,8 +141,8 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                             .child(Spinner::new().xsmall().color(cx.theme().warning))
                             .child(
                                 div()
-                                    .line_height(ui_rem(16.))
-                                    .text_xs()
+                                    .line_height(title_line_h)
+                                    .text_size(title_font)
                                     .text_color(cx.theme().warning)
                                     .child(sync_msg),
                             ),
@@ -190,8 +196,8 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .line_height(ui_rem(16.))
-                                                .text_xs()
+                                                .line_height(title_line_h)
+                                                .text_size(title_font)
                                                 .text_color(status_color)
                                                 .truncate()
                                                 .child(channel_name),
@@ -202,6 +208,7 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                         HoverButtonKind::Ghost,
                                         move |btn| {
                                             btn.xsmall()
+                                                .h(px(24.))
                                                 .px_2()
                                                 .tooltip(if voice_validating {
                                                     t!("app.voice.validating_path")

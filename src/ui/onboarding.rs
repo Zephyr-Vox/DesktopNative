@@ -19,14 +19,16 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
     input::{Input, InputEvent, InputState},
+    scroll::ScrollableElement as _,
     spinner::Spinner,
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -1381,14 +1383,20 @@ impl Render for OnboardingView {
         };
 
         div()
+            .id("onboarding-scroll")
             .flex_1()
             .h_full()
-            .p_4()
-            .flex()
-            .items_center()
-            .justify_center()
+            .overflow_y_scrollbar()
             .bg(cx.theme().background)
-            .child(card)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h_full()
+                    .p_4()
+                    .items_center()
+                    .justify_center()
+                    .child(card),
+            )
             .into_any_element()
     }
 }

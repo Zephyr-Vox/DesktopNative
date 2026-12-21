@@ -27,8 +27,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -317,6 +317,7 @@ pub fn render_mic_flyout(
     let input_devices = store.read(cx).input_devices().to_vec();
     let is_ptt = audio.input_mode == LocalInputMode::PushToTalk;
 
+    let list_max_h = flyout_list_max_h(208., 310., window);
     v_flex()
         .id("capsule-mic-flyout")
         .w(POPOVER_WIDTH)
@@ -329,7 +330,7 @@ pub fn render_mic_flyout(
         ))
         .child(
             v_flex()
-                .max_h(ui_rem(208.))
+                .max_h(list_max_h)
                 .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(input_devices.into_iter().enumerate().map(|(idx, dev)| {
@@ -448,6 +449,7 @@ pub fn render_speaker_flyout(
     let audio = store.read(cx).local_audio().clone();
     let output_devices = store.read(cx).output_devices().to_vec();
 
+    let list_max_h = flyout_list_max_h(208., 310., window);
     v_flex()
         .id("capsule-speaker-flyout")
         .w(POPOVER_WIDTH)
@@ -460,7 +462,7 @@ pub fn render_speaker_flyout(
         ))
         .child(
             v_flex()
-                .max_h(ui_rem(208.))
+                .max_h(list_max_h)
                 .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(output_devices.into_iter().enumerate().map(|(idx, dev)| {
@@ -540,6 +542,8 @@ pub fn render_desktop_audio_flyout(
             .any(|entry| entry.id.as_str() == src)
     });
 
+    let quick_list_max_h = flyout_list_max_h(240., 340., window);
+    let submenu_list_max_h = flyout_list_max_h(280., 180., window);
     v_flex()
         .id("capsule-desktop-flyout")
         .w(POPOVER_WIDTH)
@@ -552,7 +556,7 @@ pub fn render_desktop_audio_flyout(
                 .gap_0p5()
                 .child(
                     v_flex()
-                        .max_h(ui_rem(240.))
+                        .max_h(quick_list_max_h)
                         .overflow_y_scrollbar()
                         .gap_0p5()
                         .children(quick_sources.into_iter().enumerate().map(|(idx, preset)| {
@@ -835,7 +839,7 @@ pub fn render_desktop_audio_flyout(
                                                     .child(
                                                         v_flex()
                                                             .w(POPOVER_WIDTH)
-                                                            .max_h(ui_rem(280.))
+                                                            .max_h(submenu_list_max_h)
                                                             .overflow_y_scrollbar()
                                                             .popover_style(cx)
                                                             .p_2()
@@ -1609,4 +1613,14 @@ fn render_plain_volume_slider_section(
         .gap_2()
         .child(volume_slider_header(label, volume, false, cx))
         .child(Slider::new(slider).horizontal())
+}
+
+// Clamps scrollable flyout list heights against the active viewport height so high UI scales
+// (150%–200%) inside 720px–800px windows scroll inside the list instead of clipping above the bar.
+fn flyout_list_max_h(desired_at_100: f32, reserved_chrome_at_100: f32, window: &Window) -> Pixels {
+    let rem = window.rem_size();
+    let desired = ui_rem(desired_at_100).to_pixels(rem);
+    let reserved = ui_rem(reserved_chrome_at_100).to_pixels(rem);
+    let avail = (window.viewport_size().height - reserved).max(px(120.));
+    desired.min(avail)
 }

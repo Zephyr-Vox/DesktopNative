@@ -17,21 +17,30 @@ use std::sync::Arc;
 impl AppStore {
     /// Opens a validated `http://` or `https://` URL in the OS default browser.
     pub fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if url_matches_issuer(url, DEFAULT_ZEPHYRPASS_ISSUER)
-            || self
-                .zephyrpass_sessions
-                .iter()
-                .any(|s| url_matches_issuer(url, &s.issuer))
-        {
-            self.zephyrpass_manage_opened = true;
-        }
+        let is_zp_portal = !self.zephyrpass_sessions.is_empty()
+            && (url_matches_issuer(url, DEFAULT_ZEPHYRPASS_ISSUER)
+                || self
+                    .zephyrpass_sessions
+                    .iter()
+                    .any(|s| url_matches_issuer(url, &s.issuer)));
         let runtime = Arc::clone(&self.runtime);
         let url = url.to_owned();
         cx.spawn_in(window, async move |weak, cx| {
-            if let Err(err) = runtime.open_external_url(url).await {
-                let _ = weak.update_in(cx, |this, window, cx| {
-                    this.handle_error(err, window, cx);
-                });
+            match runtime.open_external_url(url).await {
+                Ok(()) => {
+                    if is_zp_portal {
+                        let _ = weak.update(cx, |this, _| {
+                            if !this.zephyrpass_sessions.is_empty() {
+                                this.zephyrpass_manage_opened = true;
+                            }
+                        });
+                    }
+                }
+                Err(err) => {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.handle_error(err, window, cx);
+                    });
+                }
             }
         })
         .detach();
@@ -1005,16 +1014,51 @@ impl AppStore {
 }
 
 fn url_matches_issuer(url: &str, issuer: &str) -> bool {
-    let url = url.trim();
-    let issuer = issuer.trim().trim_end_matches('/');
-    if issuer.is_empty() {
+    let Some((url_origin, url_rest)) = split_normalized_origin(url) else {
+        return false;
+    };
+    let Some((issuer_origin, issuer_rest)) = split_normalized_origin(issuer) else {
+        return false;
+    };
+    if url_origin != issuer_origin {
         return false;
     }
-    match url.strip_prefix(issuer) {
+    let issuer_path = issuer_rest.trim_end_matches('/');
+    if issuer_path.is_empty() {
+        return url_rest.is_empty()
+            || url_rest.starts_with('/')
+            || url_rest.starts_with('?')
+            || url_rest.starts_with('#');
+    }
+    match url_rest.strip_prefix(issuer_path) {
         Some("") => true,
         Some(rest) => rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#'),
         None => false,
     }
+}
+
+fn split_normalized_origin(raw: &str) -> Option<(String, &str)> {
+    let trimmed = raw.trim();
+    let (scheme_raw, after_scheme) = trimmed.split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..auth_end];
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let rest = &after_scheme[auth_end..];
+    let lower_auth = authority.to_ascii_lowercase();
+    let normalized_auth = match (scheme.as_str(), lower_auth.as_str()) {
+        ("https", a) if a.ends_with(":443") => &a[..a.len() - 4],
+        ("http", a) if a.ends_with(":80") => &a[..a.len() - 3],
+        (_, a) => a,
+    };
+    Some((format!("{scheme}://{normalized_auth}"), rest))
 }
 
 #[cfg(test)]
@@ -1028,7 +1072,7 @@ mod tests {
             "https://pass.zephyrvox.top"
         ));
         assert!(url_matches_issuer(
-            "https://pass.zephyrvox.top/settings/profile",
+            "HTTPS://PASS.ZEPHYRVOX.TOP:443/settings/profile",
             "https://pass.zephyrvox.top/"
         ));
         assert!(url_matches_issuer(
@@ -1037,6 +1081,10 @@ mod tests {
         ));
         assert!(!url_matches_issuer(
             "https://pass.zephyrvox.top.evil.example/settings",
+            "https://pass.zephyrvox.top"
+        ));
+        assert!(!url_matches_issuer(
+            "https://pass.zephyrvox.top@evil.example/settings",
             "https://pass.zephyrvox.top"
         ));
         assert!(!url_matches_issuer(

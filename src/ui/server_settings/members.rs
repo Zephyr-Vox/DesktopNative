@@ -20,14 +20,15 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     notification::Notification,
+    scroll::ScrollableElement as _,
     select::{SearchableVec, SelectEvent, SelectState},
     spinner::Spinner,
     tab::{Tab, TabBar},
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -236,7 +237,9 @@ impl ServerSettingsView {
             .child(
                 GroupBox::new().id("members-list-box").outline().child(
                     v_flex()
+                        .id("members-list-scroll")
                         .w_full()
+                        .overflow_x_scrollbar()
                         .when(filtered_users.is_empty(), |col| {
                             col.child(
                                 div()
