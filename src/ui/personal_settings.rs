@@ -10,17 +10,17 @@ use crate::ui::components::{
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
-    section_heading, setting_item_row, tabular_numerals,
+    header_bar, scaled_settings_sidebar, section_heading, setting_item_row, tabular_numerals,
+    ui_px, ui_rem,
 };
 use client_core::model::{
     AppUpdateState, CloseWindowBehavior, CloudSyncPhase, DEFAULT_HIDE_STARTUP_CONSOLE,
     DEFAULT_ZEPHYRPASS_ISSUER, DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings,
     LocalInputMode, LocalNoiseSuppressionLevel, LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT,
     PRE_RECORD_SECS_OPTIONS, RECORDING_BITRATE_OPTIONS_KBPS, RECORDING_DURATION_OPTIONS_SECS,
-    RECORDING_STORAGE_OPTIONS_MB, RecordingSettings, UpdateSourcePreference, VAD_METER_MAX_DBFS,
-    VAD_METER_MIN_DBFS, desktop_executable_matches, normalize_vad_threshold_dbfs,
-    resolve_quick_source_window,
+    RECORDING_STORAGE_OPTIONS_MB, RecordingSettings, UiScalePreference, UpdateSourcePreference,
+    VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
+    normalize_vad_threshold_dbfs, resolve_quick_source_window,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -300,14 +300,14 @@ impl AppSettingsView {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .w(px(204.))
+                                        .w(ui_rem(204.))
                                         .flex_shrink_0()
                                         .child(Slider::new(&vad_slider).horizontal()),
                                 )
                                 .child(
                                     div()
                                         .flex_shrink_0()
-                                        .w(px(44.))
+                                        .w(ui_rem(44.))
                                         .text_right()
                                         .text_xs()
                                         .font_features(tabular_numerals())
@@ -397,7 +397,7 @@ impl AppSettingsView {
                         } else {
                             None
                         };
-                        let bar_w_px = 204.0_f32;
+                        let bar_w_px = f32::from(ui_px(204.0, cx));
                         let fill_w = px((level_ratio * bar_w_px).round());
                         let level_label = input_dbfs
                             .map(|db| format!("{:.0} dB", db.clamp(-99.0, 0.0)))
@@ -412,7 +412,7 @@ impl AppSettingsView {
                                     .relative()
                                     .flex_shrink_0()
                                     .w(px(bar_w_px))
-                                    .h(px(10.))
+                                    .h(ui_rem(10.))
                                     .rounded_full()
                                     .bg(cx.theme().secondary)
                                     .border_1()
@@ -441,7 +441,7 @@ impl AppSettingsView {
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .w(px(44.))
+                                    .w(ui_rem(44.))
                                     .text_right()
                                     .text_xs()
                                     .font_features(tabular_numerals())
@@ -569,7 +569,7 @@ impl AppSettingsView {
                                         )
                                         .child(
                                             div()
-                                                .w(px(38.))
+                                                .w(ui_rem(38.))
                                                 .text_right()
                                                 .text_xs()
                                                 .font_features(tabular_numerals())
@@ -652,7 +652,7 @@ impl AppSettingsView {
                                         )
                                         .child(
                                             div()
-                                                .w(px(38.))
+                                                .w(ui_rem(38.))
                                                 .text_right()
                                                 .text_xs()
                                                 .font_features(tabular_numerals())
@@ -764,13 +764,13 @@ impl AppSettingsView {
                                             .child(
                                                 div()
                                                     .text_sm()
-                                                    .line_height(px(20.))
+                                                    .line_height(ui_rem(20.))
                                                     .child(title.clone()),
                                             )
                                             .child(
                                                 div()
                                                     .text_xs()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .text_color(cx.theme().muted_foreground)
                                                     .child(desc.clone()),
                                             ),
@@ -834,7 +834,7 @@ impl AppSettingsView {
                                                                     .gap_1()
                                                                     .child(status_dot(
                                                                         cx.theme().success,
-                                                                        px(6.),
+                                                                        ui_rem(6.),
                                                                     ))
                                                                     .child(
                                                                         div()
@@ -1144,6 +1144,17 @@ impl AppSettingsView {
                 SharedString::from(t!("app.personal_settings.lang_zh_cn").to_string()),
             ),
         ];
+        let ui_scale_options: Vec<(SharedString, SharedString)> = UiScalePreference::ALL
+            .into_iter()
+            .map(|scale| {
+                (
+                    SharedString::from(scale.as_str()),
+                    SharedString::from(scale.label()),
+                )
+            })
+            .collect();
+        let ui_scale_title: SharedString = t!("app.personal_settings.ui_scale_label").into();
+        let ui_scale_desc: SharedString = t!("app.personal_settings.ui_scale_desc").into();
 
         let close_behavior_options = vec![
             (
@@ -1219,6 +1230,63 @@ impl AppSettingsView {
                             ),
                         )
                         .id("appearance-language"),
+                    )
+                    .item(
+                        SettingItem::render({
+                            let store = store.clone();
+                            let title = ui_scale_title.clone();
+                            let desc = ui_scale_desc.clone();
+                            move |options, _, cx| {
+                                let current: SharedString =
+                                    store.read(cx).ui_scale().as_str().into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "appearance-ui-scale-btn",
+                                        title.clone(),
+                                        ui_scale_options.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            let scale =
+                                                UiScalePreference::from_str_key(val.as_ref());
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_ui_scale(scale, cx);
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| store.read(cx).ui_scale() != UiScalePreference::default()
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_ui_scale(UiScalePreference::default(), cx);
+                                    });
+                                }
+                            },
+                        )
+                        .id("appearance-ui-scale")
+                        .keywords([
+                            ui_scale_title.to_string(),
+                            ui_scale_desc.to_string(),
+                            "100%".to_string(),
+                            "125%".to_string(),
+                            "150%".to_string(),
+                            "200%".to_string(),
+                            "scale".to_string(),
+                            "zoom".to_string(),
+                        ]),
                     ),
             )
             .group(
@@ -2243,7 +2311,7 @@ impl AppSettingsView {
                                         col.child(
                                             div()
                                                 .w_full()
-                                                .h(px(4.))
+                                                .h(ui_rem(4.))
                                                 .rounded_full()
                                                 .overflow_hidden()
                                                 .bg(cx.theme().secondary)
@@ -2396,7 +2464,7 @@ impl AppSettingsView {
                                                     .child(user_avatar(
                                                         &sess.profile.nickname,
                                                         avatar_image,
-                                                        Size::Size(px(44.)),
+                                                        Size::Size(ui_px(44., cx)),
                                                         cx,
                                                     ))
                                                     .child(
@@ -2407,7 +2475,7 @@ impl AppSettingsView {
                                                             .child(
                                                                 div()
                                                                     .min_w_0()
-                                                                    .line_height(px(20.))
+                                                                    .line_height(ui_rem(20.))
                                                                     .truncate()
                                                                     .text_sm()
                                                                     .font_semibold()
@@ -2416,7 +2484,7 @@ impl AppSettingsView {
                                                             .child(
                                                                 div()
                                                                     .min_w_0()
-                                                                    .line_height(px(16.))
+                                                                    .line_height(ui_rem(16.))
                                                                     .truncate()
                                                                     .text_xs()
                                                                     .text_color(
@@ -2840,11 +2908,13 @@ impl Render for AppSettingsView {
         };
         self.sync_selected_page(requested_tab, cx);
 
-        let settings = Settings::new("client-app-settings")
+        let ui_scale_pct = u32::from(self.store.read(cx).ui_scale().percent());
+        let (sidebar_w, sidebar_range) = scaled_settings_sidebar(cx);
+        let settings = Settings::new(("client-app-settings", ui_scale_pct))
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
-            .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
-            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
+            .sidebar_width(sidebar_w)
+            .sidebar_size_range(sidebar_range)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_client").to_string())
                     .page(self.build_appearance_page(cx))

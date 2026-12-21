@@ -18,11 +18,11 @@ pub mod platform;
 pub mod ui;
 
 use crate::assets::AppAssets;
-use crate::fonts::{apply_global_font, load_external_fonts};
+use crate::fonts::{apply_global_typography, load_external_fonts};
 use crate::i18n::{detect_system_locale, set_app_locale};
 use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
-use client_core::model::DEFAULT_HIDE_STARTUP_CONSOLE;
+use client_core::model::{DEFAULT_HIDE_STARTUP_CONSOLE, UiScalePreference};
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
 use client_platform::{DefaultStoragePaths, PlatformBundle, StoragePaths as _};
 use gpui_kit::component::{Theme, ThemeMode};
@@ -67,10 +67,10 @@ fn main() {
             use gpui_kit::component as gpui_component;
             rust_i18n::extend!(gpui_component);
 
-            // Initialize GPUI Kit, default dark theme, global font, locale, and keybindings.
+            // Initialize GPUI Kit, default dark theme, global typography, locale, and keybindings.
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
-            apply_global_font(cx);
+            apply_global_typography(UiScalePreference::default(), cx);
             set_app_locale(initial_locale);
             bind_keys(cx);
 

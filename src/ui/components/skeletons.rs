@@ -3,14 +3,14 @@
 use crate::app::error_message;
 use crate::ui::components::{BannerTone, HoverButtonKind, hover_labeled_button, status_banner};
 use crate::ui::tokens::{
-    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card,
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card, ui_rem,
 };
 use client_core::model::AppError;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Size, h_flex, skeleton::Skeleton, v_flex};
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -78,19 +78,29 @@ pub fn render_list_skeleton(rows: usize, with_avatar: bool, cx: &App) -> impl In
                     .items_center()
                     .gap_3()
                     .when(with_avatar, |row| {
-                        row.child(Skeleton::new().size(px(32.)).rounded_full().flex_shrink_0())
+                        row.child(
+                            Skeleton::new()
+                                .size(ui_rem(32.))
+                                .rounded_full()
+                                .flex_shrink_0(),
+                        )
                     })
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_1p5()
-                            .child(Skeleton::new().w(px(primary_w)).h(px(14.)).rounded_sm())
+                            .child(
+                                Skeleton::new()
+                                    .w(ui_rem(primary_w))
+                                    .h(ui_rem(14.))
+                                    .rounded_sm(),
+                            )
                             .child(
                                 Skeleton::new()
                                     .secondary()
-                                    .w(px(secondary_w))
-                                    .h(px(12.))
+                                    .w(ui_rem(secondary_w))
+                                    .h(ui_rem(12.))
                                     .rounded_sm(),
                             ),
                     ),
@@ -98,15 +108,15 @@ pub fn render_list_skeleton(rows: usize, with_avatar: bool, cx: &App) -> impl In
             .child(
                 Skeleton::new()
                     .secondary()
-                    .w(px(64.))
-                    .h(px(20.))
+                    .w(ui_rem(64.))
+                    .h(ui_rem(20.))
                     .rounded_md()
                     .flex_shrink_0(),
             )
             .child(
                 Skeleton::new()
-                    .w(px(76.))
-                    .h(px(26.))
+                    .w(ui_rem(76.))
+                    .h(ui_rem(26.))
                     .rounded_md()
                     .flex_shrink_0(),
             )
@@ -135,12 +145,12 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                 .justify_between()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(Skeleton::new().w(px(120.)).h(px(16.)).rounded_sm())
+                .child(Skeleton::new().w(ui_rem(120.)).h(ui_rem(16.)).rounded_sm())
                 .child(
                     Skeleton::new()
                         .secondary()
-                        .w(px(36.))
-                        .h(px(18.))
+                        .w(ui_rem(36.))
+                        .h(ui_rem(18.))
                         .rounded_md(),
                 ),
         )
@@ -161,15 +171,15 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                         .child(
                             Skeleton::new()
                                 .secondary()
-                                .w(px(82.))
-                                .h(px(12.))
+                                .w(ui_rem(82.))
+                                .h(ui_rem(12.))
                                 .rounded_sm(),
                         )
                         .children((0..3).map(|row_idx| {
                             let label_w = CHANNEL_WIDTHS[(group_idx * 3 + row_idx) % 4];
                             h_flex()
                                 .w_full()
-                                .h(px(28.))
+                                .h(ui_rem(28.))
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
@@ -180,19 +190,22 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                                         .child(
                                             Skeleton::new()
                                                 .secondary()
-                                                .size(px(14.))
+                                                .size(ui_rem(14.))
                                                 .rounded_sm()
                                                 .flex_shrink_0(),
                                         )
                                         .child(
-                                            Skeleton::new().w(px(label_w)).h(px(14.)).rounded_sm(),
+                                            Skeleton::new()
+                                                .w(ui_rem(label_w))
+                                                .h(ui_rem(14.))
+                                                .rounded_sm(),
                                         ),
                                 )
                                 .child(
                                     Skeleton::new()
                                         .secondary()
-                                        .w(px(28.))
-                                        .h(px(12.))
+                                        .w(ui_rem(28.))
+                                        .h(ui_rem(12.))
                                         .rounded_sm(),
                                 )
                         }))
@@ -207,17 +220,22 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                 .items_center()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .child(Skeleton::new().size(px(32.)).rounded_full().flex_shrink_0())
+                .child(
+                    Skeleton::new()
+                        .size(ui_rem(32.))
+                        .rounded_full()
+                        .flex_shrink_0(),
+                )
                 .child(
                     v_flex()
                         .flex_1()
                         .gap_1p5()
-                        .child(Skeleton::new().w(px(96.)).h(px(14.)).rounded_sm())
+                        .child(Skeleton::new().w(ui_rem(96.)).h(ui_rem(14.)).rounded_sm())
                         .child(
                             Skeleton::new()
                                 .secondary()
-                                .w(px(64.))
-                                .h(px(10.))
+                                .w(ui_rem(64.))
+                                .h(ui_rem(10.))
                                 .rounded_sm(),
                         ),
                 ),
@@ -241,16 +259,16 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .child(Skeleton::new().w(px(144.)).h(px(16.)).rounded_sm())
+                            .child(Skeleton::new().w(ui_rem(144.)).h(ui_rem(16.)).rounded_sm())
                             .child(
                                 Skeleton::new()
                                     .secondary()
-                                    .w(px(48.))
-                                    .h(px(18.))
+                                    .w(ui_rem(48.))
+                                    .h(ui_rem(18.))
                                     .rounded_md(),
                             ),
                     )
-                    .child(Skeleton::new().size(px(28.)).rounded_md()),
+                    .child(Skeleton::new().size(ui_rem(28.)).rounded_md()),
             )
             .child(
                 v_flex()
@@ -271,18 +289,20 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                                     .child(
                                         Skeleton::new()
                                             .secondary()
-                                            .w(px(88.))
-                                            .h(px(12.))
+                                            .w(ui_rem(88.))
+                                            .h(ui_rem(12.))
                                             .rounded_sm(),
                                     )
-                                    .child(Skeleton::new().w(px(56.)).h(px(22.)).rounded_sm())
+                                    .child(
+                                        Skeleton::new().w(ui_rem(56.)).h(ui_rem(22.)).rounded_sm(),
+                                    )
                             })),
                     )
                     .child(
                         v_flex()
                             .w_full()
                             .gap_3()
-                            .child(Skeleton::new().w(px(156.)).h(px(16.)).rounded_sm())
+                            .child(Skeleton::new().w(ui_rem(156.)).h(ui_rem(16.)).rounded_sm())
                             .child(div().grid().grid_cols(2).w_full().gap_3().children(
                                 (0..4).map(|_| {
                                     panel_card(cx)
@@ -294,15 +314,15 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                                                 .items_center()
                                                 .child(
                                                     Skeleton::new()
-                                                        .w(px(136.))
-                                                        .h(px(16.))
+                                                        .w(ui_rem(136.))
+                                                        .h(ui_rem(16.))
                                                         .rounded_sm(),
                                                 )
                                                 .child(
                                                     Skeleton::new()
                                                         .secondary()
-                                                        .w(px(40.))
-                                                        .h(px(18.))
+                                                        .w(ui_rem(40.))
+                                                        .h(ui_rem(18.))
                                                         .rounded_md(),
                                                 ),
                                         )
@@ -313,14 +333,14 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                                                 .child(
                                                     Skeleton::new()
                                                         .secondary()
-                                                        .w(px(110.))
-                                                        .h(px(12.))
+                                                        .w(ui_rem(110.))
+                                                        .h(ui_rem(12.))
                                                         .rounded_sm(),
                                                 )
                                                 .child(
                                                     Skeleton::new()
-                                                        .w(px(72.))
-                                                        .h(px(28.))
+                                                        .w(ui_rem(72.))
+                                                        .h(ui_rem(28.))
                                                         .rounded_md(),
                                                 ),
                                         )
@@ -343,7 +363,7 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                 .items_center()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(Skeleton::new().w_full().h(px(30.)).rounded_md()),
+                .child(Skeleton::new().w_full().h(ui_rem(30.)).rounded_md()),
         )
         .child(
             v_flex()
@@ -355,30 +375,35 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                 .child(
                     Skeleton::new()
                         .secondary()
-                        .w(px(72.))
-                        .h(px(12.))
+                        .w(ui_rem(72.))
+                        .h(ui_rem(12.))
                         .rounded_sm(),
                 )
                 .children((0..5).map(|idx| {
                     h_flex()
                         .items_center()
                         .gap_2p5()
-                        .child(Skeleton::new().size(px(28.)).rounded_full().flex_shrink_0())
+                        .child(
+                            Skeleton::new()
+                                .size(ui_rem(28.))
+                                .rounded_full()
+                                .flex_shrink_0(),
+                        )
                         .child(
                             v_flex()
                                 .flex_1()
                                 .gap_1()
                                 .child(
                                     Skeleton::new()
-                                        .w(px(MEMBER_WIDTHS[idx % 4]))
-                                        .h(px(13.))
+                                        .w(ui_rem(MEMBER_WIDTHS[idx % 4]))
+                                        .h(ui_rem(13.))
                                         .rounded_sm(),
                                 )
                                 .child(
                                     Skeleton::new()
                                         .secondary()
-                                        .w(px(64.))
-                                        .h(px(10.))
+                                        .w(ui_rem(64.))
+                                        .h(ui_rem(10.))
                                         .rounded_sm(),
                                 ),
                         )
@@ -391,8 +416,8 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                         .child(
                             Skeleton::new()
                                 .secondary()
-                                .w(px(68.))
-                                .h(px(12.))
+                                .w(ui_rem(68.))
+                                .h(ui_rem(12.))
                                 .rounded_sm(),
                         ),
                 )
@@ -403,15 +428,15 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                         .child(
                             Skeleton::new()
                                 .secondary()
-                                .size(px(28.))
+                                .size(ui_rem(28.))
                                 .rounded_full()
                                 .flex_shrink_0(),
                         )
                         .child(
                             Skeleton::new()
                                 .secondary()
-                                .w(px(MEMBER_WIDTHS[(idx + 2) % 4]))
-                                .h(px(13.))
+                                .w(ui_rem(MEMBER_WIDTHS[(idx + 2) % 4]))
+                                .h(ui_rem(13.))
                                 .rounded_sm(),
                         )
                 })),

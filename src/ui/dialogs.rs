@@ -14,7 +14,7 @@ use crate::ui::select_items::{
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{
     DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, modal_heading,
-    secondary_surface_hover,
+    secondary_surface_hover, ui_rem,
 };
 use client_core::model::{
     CloseWindowAction, CreateMuteInput, DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, Mute, MuteKind,
@@ -38,15 +38,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
-/// Standard desktop width for form dialogs across the application.
-pub const STANDARD_DIALOG_WIDTH: gpui_kit::Pixels = px(460.);
+/// Standard desktop width for form dialogs across the application (`460px` at 100%).
+pub const STANDARD_DIALOG_WIDTH: Rems = ui_rem(460.);
 
-/// Applies the unified 3-part desktop dialog anatomy (`centered`, `460px`, `DialogTitle`,
+/// Applies the unified 3-part desktop dialog anatomy (`centered`, `460px` at 100%, `DialogTitle`,
 /// optional `DialogDescription` + form body in one non-duplicated body container, and `DialogFooter`).
 ///
 /// Important: `gpui-kit`'s `Dialog::content(...)` creates a `flex_1()` container, while
@@ -58,10 +58,11 @@ pub fn standard_dialog(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
     body: impl IntoElement,
+    cx: &App,
 ) -> Dialog {
     let has_description = description.is_some();
     dialog
-        .w(STANDARD_DIALOG_WIDTH)
+        .w(STANDARD_DIALOG_WIDTH.to_pixels(cx.theme().font_size))
         .centered()
         .title(modal_heading(title.into()))
         .child(
@@ -88,8 +89,9 @@ pub fn standard_dialog_loading(
     description: Option<SharedString>,
     loading: bool,
     body: impl IntoElement,
+    cx: &App,
 ) -> Dialog {
-    standard_dialog(dialog, title, description, body)
+    standard_dialog(dialog, title, description, body, cx)
         .close_button(!loading)
         .overlay_closable(!loading)
         .keyboard(!loading)
@@ -193,6 +195,7 @@ pub fn open_confirm_dialog(
             target_label.clone(),
             loading,
             modal_body_text(warning_message.clone(), cx),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             cancel_id,
@@ -345,7 +348,7 @@ impl Render for EditServerDialogBody {
                         )
                         .child(
                             v_flex()
-                                .w(px(100.))
+                                .w(ui_rem(100.))
                                 .gap_2()
                                 .child(field_label(t!("app.onboarding.port_label")))
                                 .child(Input::new(&self.port_input).disabled(busy)),
@@ -468,6 +471,7 @@ pub fn open_edit_server_dialog(
             Some(desc.clone()),
             loading,
             body.clone(),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "edit-server-cancel",
@@ -522,6 +526,7 @@ pub fn open_rename_member_dialog(
                 t!("app.server_settings.members.nickname"),
                 Input::new(&input).disabled(loading),
             ),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "rename-cancel",
@@ -596,6 +601,7 @@ pub fn open_assign_role_dialog(
                         DIALOG_SELECT_MENU_MAX_HEIGHT,
                         loading,
                         t!("app.common.search_role"),
+                        cx,
                     ),
                 ))
                 .child(dialog_field(
@@ -605,8 +611,10 @@ pub fn open_assign_role_dialog(
                         DIALOG_SELECT_MENU_MAX_HEIGHT,
                         loading,
                         t!("app.common.search_scope"),
+                        cx,
                     ),
                 )),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "assign-role-cancel",
@@ -658,6 +666,7 @@ impl Render for MuteDialogBody {
                         DIALOG_SELECT_MENU_MAX_HEIGHT,
                         loading,
                         t!("app.common.search_member"),
+                        cx,
                     ),
                 ))
             })
@@ -668,6 +677,7 @@ impl Render for MuteDialogBody {
                     DIALOG_SELECT_MENU_MAX_HEIGHT,
                     loading,
                     t!("app.common.search_scope"),
+                    cx,
                 ),
             ))
             .child(dialog_field(
@@ -745,6 +755,7 @@ pub fn open_reset_password_dialog(
                         .mask_toggle()
                         .disabled(loading),
                 )),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "reset-pw-cancel",
@@ -834,7 +845,7 @@ pub fn open_create_mute_dialog(
         let loading = store.read(cx).is_pending(&PendingOp::CreateMute);
         let body_save = body.clone();
         let store_save = store.clone();
-        standard_dialog_loading(dialog, title.clone(), None, loading, body.clone()).footer(
+        standard_dialog_loading(dialog, title.clone(), None, loading, body.clone(), cx).footer(
             standard_dialog_footer_loading(
                 "create-mute-cancel",
                 "create-mute-confirm",
@@ -954,6 +965,7 @@ pub fn open_edit_mute_dialog(
                     t!("app.server_settings.mutes.reason"),
                     Input::new(&reason_input).disabled(loading),
                 )),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "edit-mute-cancel",
@@ -1035,6 +1047,7 @@ pub fn open_member_mute_dialog(
             Some(desc.clone()),
             loading,
             body.clone(),
+            cx,
         )
         .footer(standard_dialog_footer_loading(
             "mute-dlg-cancel",
@@ -1144,7 +1157,7 @@ impl CloseWindowDialogBody {
                         .flex_1()
                         .min_w_0()
                         .text_sm()
-                        .line_height(px(20.))
+                        .line_height(ui_rem(20.))
                         .text_color(cx.theme().foreground)
                         .child(label),
                 )
@@ -1257,7 +1270,7 @@ pub fn open_close_confirm_dialog(store: &Entity<AppStore>, window: &mut Window, 
         let store_ok = store.clone();
         let store_confirm = store.clone();
 
-        standard_dialog(dialog, title.clone(), None, body.clone())
+        standard_dialog(dialog, title.clone(), None, body.clone(), cx)
             .on_close(move |_, _, cx| {
                 with_store(&store_close, cx, |s, cx| s.set_close_dialog_open(false, cx));
             })

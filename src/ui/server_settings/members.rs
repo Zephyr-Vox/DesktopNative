@@ -11,7 +11,7 @@ use crate::ui::dialogs::{
 };
 use crate::ui::select_items::{RoleOption, build_role_options};
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{modal_body_text, modal_heading, tabular_numerals};
+use crate::ui::tokens::{modal_body_text, modal_heading, tabular_numerals, ui_px, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -27,7 +27,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -276,7 +276,7 @@ impl ServerSettingsView {
                                     .child(user_avatar(
                                         &user.nickname,
                                         avatar_image,
-                                        Size::Size(px(40.)),
+                                        Size::Size(ui_px(40., cx)),
                                         cx,
                                     ))
                                     .child(
@@ -287,7 +287,7 @@ impl ServerSettingsView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(20.))
+                                                    .line_height(ui_rem(20.))
                                                     .truncate()
                                                     .text_sm()
                                                     .font_semibold()
@@ -296,7 +296,7 @@ impl ServerSettingsView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)
@@ -308,7 +308,7 @@ impl ServerSettingsView {
                                 // Dedicated role/status column with fixed width so badges align
                                 // vertically across every row regardless of action button counts.
                                 h_flex()
-                                    .w(px(196.))
+                                    .w(ui_rem(196.))
                                     .flex_shrink_0()
                                     .items_center()
                                     .flex_wrap()
@@ -334,7 +334,7 @@ impl ServerSettingsView {
                                 // column pinned vertically while keeping actions flush to the
                                 // right edge in both English and Chinese.
                                 h_flex()
-                                    .w(px(348.))
+                                    .w(ui_rem(348.))
                                     .flex_shrink_0()
                                     .justify_end()
                                     .gap_2()
@@ -413,7 +413,7 @@ impl ServerSettingsView {
                                                     let store = store.clone();
                                                     move |btn| {
                                                         btn.small()
-                                                            .w(px(74.))
+                                                            .w(ui_rem(74.))
                                                             .label(if banned {
                                                                 t!("app.server_settings.members.unban")
                                                             } else {
@@ -786,14 +786,14 @@ impl ServerSettingsView {
                                     })
                                     .child(
                                         h_flex()
-                                            .w(px(124.))
+                                            .w(ui_rem(124.))
                                             .flex_shrink_0()
                                             .items_center()
                                             .child(accent_tag(inv.role_key.clone())),
                                     )
                                     .child(
                                         div()
-                                            .w(px(140.))
+                                            .w(ui_rem(140.))
                                             .flex_shrink_0()
                                             .text_sm()
                                             .font_features(tabular_numerals())

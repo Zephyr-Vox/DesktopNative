@@ -11,8 +11,8 @@ use crate::ui::components::{
     setting_dropdown_button, user_avatar,
 };
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, header_bar,
-    section_heading, setting_item_row, tabular_numerals,
+    header_bar, scaled_settings_sidebar, section_heading, setting_item_row, tabular_numerals,
+    ui_px, ui_rem,
 };
 use client_core::model::{ActivityPrivacy, AuthSource};
 use gpui_kit::assets::IconName;
@@ -31,7 +31,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -298,7 +298,7 @@ impl AccountSettingsView {
                                                         .child(user_avatar(
                                                             &snap.self_state.nickname,
                                                             avatar_image,
-                                                            Size::Size(px(44.)),
+                                                            Size::Size(ui_px(44., cx)),
                                                             cx,
                                                         ))
                                                         .child(
@@ -461,7 +461,7 @@ impl AccountSettingsView {
                                             .child(user_avatar(
                                                 &snap.self_state.nickname,
                                                 avatar_image,
-                                                Size::Size(px(40.)),
+                                                Size::Size(ui_px(40., cx)),
                                                 cx,
                                             ))
                                             .child(
@@ -978,11 +978,13 @@ impl Render for AccountSettingsView {
         };
         self.sync_selected_page(requested_tab, cx);
 
-        let settings = Settings::new("server-account-settings")
+        let ui_scale_pct = u32::from(self.store.read(cx).ui_scale().percent());
+        let (sidebar_w, sidebar_range) = scaled_settings_sidebar(cx);
+        let settings = Settings::new(("server-account-settings", ui_scale_pct))
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
-            .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
-            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
+            .sidebar_width(sidebar_w)
+            .sidebar_size_range(sidebar_range)
             .section(
                 SettingSection::new(t!("app.personal_settings.section_account").to_string())
                     .page(self.build_profile_page(is_zephyrpass, zp_issuer.clone()))
@@ -1006,7 +1008,7 @@ impl Render for AccountSettingsView {
                             )
                             .when_some(server_name, |row, name| {
                                 row.child(secondary_tag(
-                                    div().max_w(px(260.)).truncate().child(name),
+                                    div().max_w(ui_rem(260.)).truncate().child(name),
                                 ))
                             }),
                     )

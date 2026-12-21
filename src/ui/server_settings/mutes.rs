@@ -11,6 +11,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_create_mute_dialog, open_edit_mute_dialog};
 use crate::ui::select_items::{ScopeOption, build_scope_groups, scope_sync_key};
 use crate::ui::server_settings::ServerSettingsView;
+use crate::ui::tokens::ui_rem;
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -24,7 +25,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -256,7 +257,7 @@ impl ServerSettingsView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(20.))
+                                                    .line_height(ui_rem(20.))
                                                     .truncate()
                                                     .text_sm()
                                                     .font_semibold()
@@ -266,7 +267,7 @@ impl ServerSettingsView {
                                                 col.child(
                                                     div()
                                                         .w_full()
-                                                        .line_height(px(16.))
+                                                        .line_height(ui_rem(16.))
                                                         .truncate()
                                                         .text_xs()
                                                         .text_color(cx.theme().muted_foreground)
@@ -276,7 +277,7 @@ impl ServerSettingsView {
                                     )
                                     .child(
                                         h_flex()
-                                            .w(px(216.))
+                                            .w(ui_rem(216.))
                                             .flex_shrink_0()
                                             .items_center()
                                             .gap_1p5()

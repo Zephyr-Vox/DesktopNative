@@ -409,7 +409,7 @@ fn fnv1a_128_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{LocalUserAudio, LogLevelPreference, SnowflakeId};
+    use crate::model::{LocalUserAudio, LogLevelPreference, SnowflakeId, UiScalePreference};
 
     fn entry(url: &str, name: Option<&str>, privacy: ActivityPrivacy) -> SyncedServerEntry {
         let card = ServerCard::parse(url).expect("valid card");
@@ -420,6 +420,7 @@ mod tests {
     fn portable_settings_round_trip_preserves_device_local_fields() {
         let mut source = ClientSettings {
             theme: ThemePreference::Light,
+            ui_scale: UiScalePreference::Scale200,
             locale: Some("zh-CN".into()),
             close_window_behavior: CloseWindowBehavior::HideToTray,
             last_close_action: CloseWindowAction::HideToTray,
@@ -445,6 +446,7 @@ mod tests {
         let portable = SyncedSettingsPayload::from_client_settings(&source);
 
         let mut target = ClientSettings {
+            ui_scale: UiScalePreference::Scale125,
             active_server_id: Some("srv-target".into()),
             log_level: LogLevelPreference::Info,
             hide_startup_console: true,
@@ -481,6 +483,7 @@ mod tests {
         assert_eq!(target.audio.output_volume, 72.0);
 
         // Machine-local fields must stay untouched.
+        assert_eq!(target.ui_scale, UiScalePreference::Scale125);
         assert_eq!(target.audio.input_device, "pulse-target-mic");
         assert_eq!(target.audio.output_device, "pulse-target-spk");
         assert_eq!(target.active_server_id.as_deref(), Some("srv-target"));

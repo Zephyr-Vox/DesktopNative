@@ -19,7 +19,7 @@ pub use telemetry::VoiceTelemetryStore;
 
 use crate::app::avatar::AvatarStore;
 use crate::app::overlay::CapsuleFlyoutState;
-use crate::fonts::apply_global_font;
+use crate::fonts::apply_global_typography;
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::logging::{self, LogStorageStats};
 use crate::platform::{DesktopWindowHost, TraySupport};
@@ -205,6 +205,7 @@ pub struct AppStore {
     pub(super) capsule_flyout_close_task: Option<Task<()>>,
     pub(super) debug_panel_open: bool,
     pub(super) theme_mode: ThemeMode,
+    pub(super) ui_scale: UiScalePreference,
     pub(super) locale: AppLocale,
     pub(super) persisted_locale: Option<String>,
     pub(super) close_window_behavior: CloseWindowBehavior,
@@ -362,6 +363,7 @@ impl AppStore {
             capsule_flyout_close_task: None,
             debug_panel_open: false,
             theme_mode: theme_preference_to_mode(settings.theme),
+            ui_scale: settings.ui_scale,
             locale: initial_locale,
             persisted_locale: settings.locale,
             close_window_behavior: settings.close_window_behavior,
@@ -841,6 +843,7 @@ impl AppStore {
     pub(super) fn persist_settings(&self) {
         let mut settings = ClientSettings {
             theme: theme_mode_to_preference(self.theme_mode),
+            ui_scale: self.ui_scale,
             locale: self.persisted_locale.clone(),
             close_window_behavior: self.close_window_behavior,
             last_close_action: self.last_close_action,
@@ -1652,7 +1655,7 @@ impl AppStore {
         if self.theme_mode != next_theme {
             self.theme_mode = next_theme;
             Theme::change(next_theme, None, cx);
-            apply_global_font(cx);
+            apply_global_typography(self.ui_scale, cx);
         }
 
         let mut locale_changed = false;
@@ -1755,6 +1758,11 @@ impl AppStore {
     /// Returns the active UI theme mode.
     pub fn theme_mode(&self) -> ThemeMode {
         self.theme_mode
+    }
+
+    /// Returns the active device-local desktop UI scale preference.
+    pub fn ui_scale(&self) -> UiScalePreference {
+        self.ui_scale
     }
 
     /// Returns the active UI locale.

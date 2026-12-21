@@ -8,7 +8,7 @@ use crate::ui::components::{
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
-use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
+use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -16,8 +16,7 @@ use gpui_kit::component::{
     switch::Switch, v_flex,
 };
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    Context, Entity, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -175,6 +174,7 @@ impl ServerSettingsView {
                                     SETTINGS_SELECT_MENU_MAX_HEIGHT,
                                     disabled,
                                     t!("app.common.search_group"),
+                                    cx,
                                 )),
                             ))
                             .when(moving_group, |box_el| {
@@ -357,6 +357,7 @@ impl ServerSettingsView {
                                 SETTINGS_SELECT_MENU_MAX_HEIGHT,
                                 acl_busy,
                                 t!("app.common.search_role"),
+                                cx,
                             )))
                             .child({
                                 let grant_role_loading =
@@ -415,6 +416,7 @@ impl ServerSettingsView {
                                 SETTINGS_SELECT_MENU_MAX_HEIGHT,
                                 acl_busy,
                                 t!("app.common.search_member"),
+                                cx,
                             )))
                             .child({
                                 let grant_user_loading =
@@ -538,7 +540,7 @@ impl ServerSettingsView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .line_height(px(20.))
+                                            .line_height(ui_rem(20.))
                                             .truncate()
                                             .text_sm()
                                             .child(label),

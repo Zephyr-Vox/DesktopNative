@@ -33,7 +33,7 @@ pub use server_card::{
 };
 pub use settings::{
     ClientSettings, DEFAULT_HIDE_STARTUP_CONSOLE, LogLevelPreference, ThemePreference,
-    UpdateSourcePreference,
+    UiScalePreference, UpdateSourcePreference,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub use sync::{

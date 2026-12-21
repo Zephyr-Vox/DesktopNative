@@ -15,11 +15,11 @@ use crate::ui::select_items::{
     build_parent_group_options, build_role_options,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{HEADER_HEIGHT, group_label};
+use crate::ui::tokens::{HEADER_HEIGHT, TITLE_BAR_SCALED_HEIGHT, group_label, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, TITLE_BAR_HEIGHT, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, h_flex,
     input::InputState,
     select::{SearchableVec, SelectEvent, SelectState},
     tab::{Tab, TabBar},
@@ -362,9 +362,10 @@ impl ServerSettingsView {
 
         // Compute exact inner viewport height so the 3-column dividers reach the bottom edge
         // cleanly without overflowing `SettingPage`'s virtual list and triggering a scrollbar.
+        let rem = window.rem_size();
         let wp = window_paddings(window);
         let conflict_h = if self.store.read(cx).precondition_conflict() {
-            px(40.)
+            ui_rem(40.).to_pixels(rem)
         } else {
             px(0.)
         };
@@ -374,18 +375,19 @@ impl ServerSettingsView {
             .active_server()
             .is_some_and(|p| !p.card.tls)
         {
-            px(28.)
+            ui_rem(28.).to_pixels(rem)
         } else {
             px(0.)
         };
         let chrome_h = wp.top
             + wp.bottom
-            + TITLE_BAR_HEIGHT
-            + HEADER_HEIGHT
-            + px(100.)
+            + TITLE_BAR_SCALED_HEIGHT.to_pixels(rem)
+            + HEADER_HEIGHT.to_pixels(rem)
+            + ui_rem(100.).to_pixels(rem)
             + conflict_h
             + plaintext_h;
-        let workspace_min_h = (window.viewport_size().height - chrome_h).max(px(360.));
+        let workspace_min_h =
+            (window.viewport_size().height - chrome_h).max(ui_rem(360.).to_pixels(rem));
 
         h_flex()
             .w_full()
@@ -394,7 +396,7 @@ impl ServerSettingsView {
             // Column 1: Groups list + Ungrouped bucket + bottom-pinned "+ New Group" button.
             .child(
                 v_flex()
-                    .w(px(196.))
+                    .w(ui_rem(196.))
                     .flex_shrink_0()
                     .pr_3()
                     .border_r_1()
@@ -553,7 +555,7 @@ impl ServerSettingsView {
             // Column 2: Channels inside the selected group + bottom-pinned "+ New Channel" button.
             .child(
                 v_flex()
-                    .w(px(216.))
+                    .w(ui_rem(216.))
                     .flex_shrink_0()
                     .px_3()
                     .border_r_1()

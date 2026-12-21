@@ -19,6 +19,97 @@ pub enum ThemePreference {
     Light,
 }
 
+/// Persisted device-local desktop UI scale factor (`100%`, `125%`, `150%`, `200%`).
+///
+/// Intentionally excluded from ZephyrPass cloud sync because optimal UI zoom depends on the
+/// local display resolution, viewing distance, and OS DPI scaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub enum UiScalePreference {
+    /// Native 100% scale (`1rem = 16px`, default).
+    #[default]
+    #[serde(rename = "100")]
+    Scale100,
+    /// 125% scale (`1rem = 20px`).
+    #[serde(rename = "125")]
+    Scale125,
+    /// 150% scale (`1rem = 24px`).
+    #[serde(rename = "150")]
+    Scale150,
+    /// 200% scale (`1rem = 32px`).
+    #[serde(rename = "200")]
+    Scale200,
+}
+
+impl UiScalePreference {
+    /// All selectable UI scale presets in ascending display order.
+    pub const ALL: [Self; 4] = [
+        Self::Scale100,
+        Self::Scale125,
+        Self::Scale150,
+        Self::Scale200,
+    ];
+
+    /// Returns the canonical persisted string key (`"100"`, `"125"`, `"150"`, or `"200"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scale100 => "100",
+            Self::Scale125 => "125",
+            Self::Scale150 => "150",
+            Self::Scale200 => "200",
+        }
+    }
+
+    /// Returns the human-readable percentage label (identical across locales).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Scale100 => "100%",
+            Self::Scale125 => "125%",
+            Self::Scale150 => "150%",
+            Self::Scale200 => "200%",
+        }
+    }
+
+    /// Returns the integer scale percentage (`100`, `125`, `150`, or `200`).
+    pub const fn percent(self) -> u16 {
+        match self {
+            Self::Scale100 => 100,
+            Self::Scale125 => 125,
+            Self::Scale150 => 150,
+            Self::Scale200 => 200,
+        }
+    }
+
+    /// Returns the linear UI scale multiplier (`1.0`, `1.25`, `1.5`, or `2.0`).
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Scale100 => 1.0,
+            Self::Scale125 => 1.25,
+            Self::Scale150 => 1.5,
+            Self::Scale200 => 2.0,
+        }
+    }
+
+    /// Parses a persisted or UI key, defaulting unrecognized values safely to [`Self::Scale100`].
+    pub fn from_str_key(key: &str) -> Self {
+        match key.trim().trim_end_matches('%') {
+            "125" => Self::Scale125,
+            "150" => Self::Scale150,
+            "200" => Self::Scale200,
+            _ => Self::Scale100,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UiScalePreference {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(Self::from_str_key(&raw))
+    }
+}
+
 /// Persisted client diagnostic logging verbosity preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -118,6 +209,8 @@ pub const DEFAULT_HIDE_STARTUP_CONSOLE: bool = true;
 pub struct ClientSettings {
     /// UI color scheme preference.
     pub theme: ThemePreference,
+    /// Device-local UI scale factor (`100%`, `125%`, `150%`, or `200%`; not cloud-synced).
+    pub ui_scale: UiScalePreference,
     /// Explicit BCP 47 locale tag (`"en"` or `"zh-CN"`), or `None` to follow OS detection.
     pub locale: Option<String>,
     /// Main window close behavior (`Ask`, `HideToTray`, or `Quit`).
@@ -150,6 +243,7 @@ impl Default for ClientSettings {
     fn default() -> Self {
         Self {
             theme: ThemePreference::Dark,
+            ui_scale: UiScalePreference::default(),
             locale: None,
             close_window_behavior: CloseWindowBehavior::default(),
             last_close_action: CloseWindowAction::default(),
@@ -541,5 +635,39 @@ mod tests {
         let unknown: ClientSettings =
             serde_json::from_str(r#"{"update_source":"unknown_mirror"}"#).expect("fallback");
         assert_eq!(unknown.update_source, UpdateSourcePreference::GithubDirect);
+    }
+
+    #[test]
+    fn ui_scale_preference_round_trips_and_defaults_to_100() {
+        let mut settings = ClientSettings::default();
+        assert_eq!(settings.ui_scale, UiScalePreference::Scale100);
+        assert_eq!(settings.ui_scale.percent(), 100);
+        assert!((settings.ui_scale.factor() - 1.0).abs() < f32::EPSILON);
+
+        for (scale, key, label, factor) in [
+            (UiScalePreference::Scale100, "100", "100%", 1.0),
+            (UiScalePreference::Scale125, "125", "125%", 1.25),
+            (UiScalePreference::Scale150, "150", "150%", 1.5),
+            (UiScalePreference::Scale200, "200", "200%", 2.0),
+        ] {
+            assert_eq!(scale.as_str(), key);
+            assert_eq!(scale.label(), label);
+            assert!((scale.factor() - factor).abs() < f32::EPSILON);
+            assert_eq!(UiScalePreference::from_str_key(label), scale);
+
+            settings.ui_scale = scale;
+            let json = serde_json::to_string(&settings).expect("serialize settings");
+            let decoded: ClientSettings =
+                serde_json::from_str(&json).expect("deserialize settings");
+            assert_eq!(decoded.ui_scale, scale);
+        }
+
+        let unknown: ClientSettings =
+            serde_json::from_str(r#"{"ui_scale":"175"}"#).expect("fallback unknown ui_scale");
+        assert_eq!(unknown.ui_scale, UiScalePreference::Scale100);
+
+        let missing: ClientSettings =
+            serde_json::from_str(r#"{}"#).expect("default missing ui_scale");
+        assert_eq!(missing.ui_scale, UiScalePreference::Scale100);
     }
 }

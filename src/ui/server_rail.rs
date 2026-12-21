@@ -8,7 +8,7 @@ use crate::ui::components::{
     inline_notice, lerp_oklab, server_icon_view, server_transport_badge, user_avatar,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
-use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover};
+use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover, ui_px, ui_rem};
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
 };
@@ -19,19 +19,19 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
+    Rems, StatefulInteractiveElement as _, Styled as _, anchored, deferred, div,
     prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
-/// Uniform square tile dimension (`40x40px`) shared by server switcher items and bottom rail tools.
-const RAIL_TILE_SIZE: gpui_kit::Pixels = px(40.);
+/// Uniform square tile dimension (`40x40px` at 100%) shared by server switcher items and bottom rail tools.
+const RAIL_TILE_SIZE: Rems = ui_rem(40.);
 
-/// Uniform icon glyph size (`20px`) inside rail tool buttons (`1:2` proportion with `RAIL_TILE_SIZE`).
-const RAIL_TOOL_ICON_SIZE: gpui_kit::Pixels = px(20.);
+/// Uniform icon glyph size (`20px` at 100%) inside rail tool buttons (`1:2` proportion with `RAIL_TILE_SIZE`).
+const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(20.);
 
-/// Width of the bottom-left ZephyrPass account popover.
-const ZEPHYRPASS_POPOVER_WIDTH: gpui_kit::Pixels = px(256.);
+/// Width of the bottom-left ZephyrPass account popover (`256px` at 100%).
+const ZEPHYRPASS_POPOVER_WIDTH: Rems = ui_rem(256.);
 
 /// Renders the fixed 64px server switcher rail on the far left of the window.
 pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
@@ -150,8 +150,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 // indicator stays optically centered inside the `64px` rail.
                                 div()
                                     .id(("server-rail-tile", idx))
-                                    .p(px(2.))
-                                    .rounded(px(12.))
+                                    .p(ui_rem(2.))
+                                    .rounded(ui_rem(12.))
                                     .border_2()
                                     .border_color(ring_color)
                                     .child(
@@ -162,7 +162,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                             .child(server_icon_view(
                                                 &display_name_tile,
                                                 icon_image.clone(),
-                                                RAIL_TILE_SIZE,
+                                                RAIL_TILE_SIZE.to_pixels(cx.theme().font_size),
                                                 bg,
                                                 fg,
                                             ))
@@ -170,9 +170,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                                 this.child(
                                                     div()
                                                         .absolute()
-                                                        .top(px(-2.))
-                                                        .right(px(-2.))
-                                                        .size(px(10.))
+                                                        .top(ui_rem(-2.))
+                                                        .right(ui_rem(-2.))
+                                                        .size(ui_rem(10.))
                                                         .rounded_full()
                                                         .bg(color)
                                                         .border_2()
@@ -186,7 +186,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                 }))
                 .child({
                     let store = store.clone();
-                    div().p(px(4.)).child(hover_button(
+                    div().p(ui_rem(4.)).child(hover_button(
                         "rail-add-server",
                         HoverButtonKind::Outline,
                         move |btn| {
@@ -289,9 +289,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             this.child(
                                 div()
                                     .absolute()
-                                    .top(px(5.))
-                                    .right(px(5.))
-                                    .size(px(9.))
+                                    .top(ui_rem(5.))
+                                    .right(ui_rem(5.))
+                                    .size(ui_rem(9.))
                                     .rounded_full()
                                     .bg(cx.theme().primary)
                                     .border_2()
@@ -390,7 +390,7 @@ pub fn render_server_context_menu(
                             .child(server_icon_view(
                                 &display_name,
                                 menu_icon_image,
-                                px(32.),
+                                ui_px(32., cx),
                                 cx.theme().secondary,
                                 cx.theme().secondary_foreground,
                             ))
@@ -406,7 +406,7 @@ pub fn render_server_context_menu(
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(20.))
+                                                    .line_height(ui_rem(20.))
                                                     .truncate()
                                                     .text_sm()
                                                     .font_semibold()
@@ -420,7 +420,7 @@ pub fn render_server_context_menu(
                                     )
                                     .child(
                                         div()
-                                            .line_height(px(16.))
+                                            .line_height(ui_rem(16.))
                                             .truncate()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
@@ -601,7 +601,7 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
         user_avatar(
             &sess.profile.nickname,
             avatar_image,
-            Size::Size(px(28.)),
+            Size::Size(ui_px(28., cx)),
             cx,
         )
         .into_any_element()
@@ -651,13 +651,13 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
                             .absolute()
                             .map(|d| {
                                 if is_signed_in {
-                                    d.bottom(px(3.))
+                                    d.bottom(ui_rem(3.))
                                 } else {
-                                    d.top(px(5.))
+                                    d.top(ui_rem(5.))
                                 }
                             })
-                            .right(px(3.))
-                            .size(px(9.))
+                            .right(ui_rem(3.))
+                            .size(ui_rem(9.))
                             .rounded_full()
                             .bg(color)
                             .border_2()
@@ -735,7 +735,7 @@ fn render_zephyrpass_account_popover(
                             .flex_1()
                             .min_w_0()
                             .text_xs()
-                            .line_height(px(16.))
+                            .line_height(ui_rem(16.))
                             .text_color(cx.theme().muted_foreground)
                             .child(t!("app.onboarding.zephyrpass_waiting_browser")),
                     ),
@@ -782,7 +782,7 @@ fn render_zephyrpass_account_popover(
                     .gap_2p5()
                     .child(
                         div()
-                            .size(px(32.))
+                            .size(ui_rem(32.))
                             .flex_shrink_0()
                             .rounded_full()
                             .bg(cx.theme().secondary)
@@ -793,7 +793,7 @@ fn render_zephyrpass_account_popover(
                             .justify_center()
                             .child(
                                 Icon::new(IconName::CircleUser)
-                                    .size(px(16.))
+                                    .size(ui_rem(16.))
                                     .text_color(cx.theme().muted_foreground),
                             ),
                     )
@@ -804,7 +804,7 @@ fn render_zephyrpass_account_popover(
                             .child(
                                 div()
                                     .min_w_0()
-                                    .line_height(px(20.))
+                                    .line_height(ui_rem(20.))
                                     .truncate()
                                     .text_sm()
                                     .font_semibold()
@@ -812,7 +812,7 @@ fn render_zephyrpass_account_popover(
                             )
                             .child(
                                 div()
-                                    .line_height(px(16.))
+                                    .line_height(ui_rem(16.))
                                     .truncate()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
@@ -915,7 +915,7 @@ fn render_zephyrpass_account_popover(
                         .child(user_avatar(
                             &sess.profile.nickname,
                             avatar_image,
-                            Size::Size(px(32.)),
+                            Size::Size(ui_px(32., cx)),
                             cx,
                         ))
                         .child(
@@ -925,7 +925,7 @@ fn render_zephyrpass_account_popover(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .line_height(px(20.))
+                                        .line_height(ui_rem(20.))
                                         .truncate()
                                         .text_sm()
                                         .font_semibold()
@@ -933,7 +933,7 @@ fn render_zephyrpass_account_popover(
                                 )
                                 .child(
                                     div()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .truncate()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
@@ -942,7 +942,7 @@ fn render_zephyrpass_account_popover(
                                 .when(show_issuer, |col| {
                                     col.child(
                                         div()
-                                            .line_height(px(16.))
+                                            .line_height(ui_rem(16.))
                                             .truncate()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)

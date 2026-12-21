@@ -2,7 +2,7 @@
 
 use crate::fonts::app_root_font;
 use crate::ui::components::hover::{HoverButton, HoverButtonKind, hover_button, set_flag};
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::tokens::{tabular_numerals, ui_rem};
 use client_core::model::CongestionLevel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -12,29 +12,30 @@ use gpui_kit::component::{
     menu::{DropdownMenu as _, PopupMenuItem},
 };
 use gpui_kit::{
-    Anchor, App, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, Styled as _, TextRun, Window, div, prelude::FluentBuilder as _, px,
+    Anchor, App, DefiniteLength, Div, ElementId, FontWeight, Hsla, IntoElement, ParentElement as _,
+    Rems, RenderOnce, SharedString, Styled as _, TextRun, Window, div, prelude::FluentBuilder as _,
+    px,
 };
 use std::rc::Rc;
 
 // Returns the standardized horizontal gap between icon and text for a given component size.
-fn icon_label_gap(size: Size) -> Pixels {
+fn icon_label_gap(size: Size) -> Rems {
     match size {
-        Size::XSmall => px(4.),
-        Size::Small | Size::Medium => px(6.),
-        Size::Large | Size::Size(_) => px(8.),
+        Size::XSmall => ui_rem(4.),
+        Size::Small | Size::Medium => ui_rem(6.),
+        Size::Large | Size::Size(_) => ui_rem(8.),
     }
 }
 
-// Returns an even-pixel line height that fits MiSans's full ascent + descent (`~1.33x`
+// Returns a rem-scaled line height that fits MiSans's full ascent + descent (`~1.33x`
 // font size) so `.truncate()` (`overflow_hidden`) never clips Latin descenders (`g`, `y`,
-// `p`) while still avoiding half-pixel taffy rounding drift inside 20/24/32px buttons.
-fn icon_label_line_height(size: Size) -> Pixels {
+// `p`) while avoiding half-pixel taffy rounding drift inside buttons across all UI scales.
+fn icon_label_line_height(size: Size) -> DefiniteLength {
     match size {
-        Size::XSmall => px(16.),
-        Size::Small | Size::Medium => px(20.),
-        Size::Large => px(24.),
-        Size::Size(px_size) => px_size * 1.35,
+        Size::XSmall => ui_rem(16.).into(),
+        Size::Small | Size::Medium => ui_rem(20.).into(),
+        Size::Large => ui_rem(24.).into(),
+        Size::Size(px_size) => (px_size * 1.35).into(),
     }
 }
 
@@ -232,7 +233,7 @@ fn apply_context_menu_button(
             .child(
                 div()
                     .min_w_0()
-                    .line_height(px(16.))
+                    .line_height(ui_rem(16.))
                     .text_xs()
                     .truncate()
                     .child(label),
@@ -253,7 +254,7 @@ fn apply_context_menu_button(
                 .child(
                     div()
                         .min_w_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .text_xs()
                         .truncate()
                         .child(label),
@@ -324,7 +325,8 @@ where
         const EXPANDED_PAD_PX: f32 = 10.0;
 
         let label_gap = icon_label_gap(Size::Medium);
-        let pad_x = px(COLLAPSED_PAD_PX + (EXPANDED_PAD_PX - COLLAPSED_PAD_PX) * expand_t);
+        let label_gap_px = label_gap.to_pixels(window.rem_size());
+        let pad_x = ui_rem(COLLAPSED_PAD_PX + (EXPANDED_PAD_PX - COLLAPSED_PAD_PX) * expand_t);
         let accessible_label = label.clone();
 
         let content = h_flex()
@@ -332,7 +334,7 @@ where
             .child(Icon::new(icon).with_size(Size::Medium).flex_shrink_0())
             .when(expand_t > 0.0, |row| {
                 let label_w = measure_button_label_width(&label, window);
-                let label_slot_w = px((f32::from(label_gap) + label_w) * expand_t);
+                let label_slot_w = px((f32::from(label_gap_px) + label_w) * expand_t);
                 let label_alpha = ((expand_t - 0.1) / 0.9).clamp(0.0, 1.0);
                 row.child(
                     div()

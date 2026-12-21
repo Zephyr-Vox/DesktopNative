@@ -3,7 +3,7 @@
 
 use crate::ui::components::badges::server_transport_badge;
 use crate::ui::components::labels::localized_server_card_error;
-use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals};
+use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_numerals, ui_rem};
 use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -15,7 +15,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Rems, SharedString, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -45,7 +45,7 @@ pub fn setting_field_row(
         .child(
             div()
                 .text_sm()
-                .line_height(px(20.))
+                .line_height(ui_rem(20.))
                 .flex_shrink_0()
                 .child(label.into()),
         )
@@ -67,16 +67,17 @@ pub fn setting_divided_row(
 }
 
 /// Builds a standardized searchable [`Select`] configured with full-width trigger, match
-/// highlighting, capped popup menu height, disabled state, and localized search placeholder.
+/// highlighting, scaled capped popup menu height, disabled state, and localized search placeholder.
 pub fn searchable_select<D: SelectDelegate + 'static>(
     state: &Entity<SelectState<D>>,
-    menu_max_h: Pixels,
+    menu_max_h: Rems,
     disabled: bool,
     search_placeholder: impl Into<SharedString>,
+    cx: &App,
 ) -> Select<D> {
     Select::new(state)
         .w_full()
-        .menu_max_h(menu_max_h)
+        .menu_max_h(menu_max_h.to_pixels(cx.theme().font_size))
         .disabled(disabled)
         .highlight_matches(true)
         .search_placeholder(search_placeholder.into())
@@ -97,6 +98,7 @@ pub fn setting_select_row<D: SelectDelegate + 'static>(
         SETTINGS_SELECT_MENU_MAX_HEIGHT,
         disabled,
         search_placeholder,
+        cx,
     ));
     let row = setting_field_row(label, control);
     div()
@@ -196,7 +198,7 @@ pub fn status_banner(
         .border_color(border)
         .child(
             div()
-                .mt(px(1.))
+                .mt(ui_rem(1.))
                 .flex_shrink_0()
                 .child(Icon::new(icon).small().text_color(fg)),
         )
@@ -205,7 +207,7 @@ pub fn status_banner(
                 .flex_1()
                 .min_w_0()
                 .text_xs()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .text_color(fg)
                 .child(text.into()),
         )
@@ -221,7 +223,7 @@ pub fn inline_notice(icon: IconName, color: Hsla, text: impl Into<SharedString>)
         .gap_2()
         .child(
             div()
-                .mt(px(2.))
+                .mt(ui_rem(2.))
                 .flex_shrink_0()
                 .child(Icon::new(icon).xsmall().text_color(color)),
         )
@@ -230,7 +232,7 @@ pub fn inline_notice(icon: IconName, color: Hsla, text: impl Into<SharedString>)
                 .flex_1()
                 .min_w_0()
                 .text_xs()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .text_color(color)
                 .child(text.into()),
         )
@@ -264,14 +266,14 @@ pub fn render_server_card_preview(
                             .child(
                                 div()
                                     .text_xs()
-                                    .line_height(px(16.))
+                                    .line_height(ui_rem(16.))
                                     .font_medium()
                                     .text_color(cx.theme().success)
                                     .child(t!("app.onboarding.card_preview_valid")),
                             )
                             .child(server_transport_badge(&parsed)),
                     )
-                    .child(div().text_xs().line_height(px(16.)).child(format!(
+                    .child(div().text_xs().line_height(ui_rem(16.)).child(format!(
                         "{}:{}{}",
                         parsed.host, parsed.port, parsed.base_path
                     )))
@@ -282,7 +284,7 @@ pub fn render_server_card_preview(
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("{}: {sid}", t!("app.onboarding.server_id_label"))),
                         )
@@ -294,7 +296,7 @@ pub fn render_server_card_preview(
                                 .min_w_0()
                                 .truncate()
                                 .text_xs()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .font_features(tabular_numerals())
                                 .text_color(cx.theme().muted_foreground)
                                 .child(format!("SPKI: {fp}")),
@@ -335,7 +337,7 @@ pub fn volume_slider_header(
         .child(
             div()
                 .min_w_0()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .truncate()
                 .text_xs()
                 .when(muted_label, |d| d.text_color(cx.theme().muted_foreground))
@@ -345,7 +347,7 @@ pub fn volume_slider_header(
             div()
                 .flex_shrink_0()
                 .text_xs()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .font_features(tabular_numerals())
                 .text_color(cx.theme().muted_foreground)
                 .child(pct),
@@ -370,7 +372,7 @@ pub fn volume_slider_header_with_action(
         .child(
             div()
                 .min_w_0()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .truncate()
                 .text_xs()
                 .when(muted_label, |d| d.text_color(cx.theme().muted_foreground))
@@ -384,7 +386,7 @@ pub fn volume_slider_header_with_action(
                 .child(
                     div()
                         .text_xs()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .font_features(tabular_numerals())
                         .text_color(cx.theme().muted_foreground)
                         .child(pct),

@@ -9,7 +9,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_body_text, modal_card,
-    modal_heading, modal_icon_heading,
+    modal_heading, modal_icon_heading, ui_px, ui_rem,
 };
 use client_core::model::{
     DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, RegistrationMode, ServerCard, ServerConnectionState,
@@ -26,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -428,7 +428,7 @@ impl OnboardingView {
                         )
                         .child(
                             v_flex()
-                                .w(px(100.))
+                                .w(ui_rem(100.))
                                 .gap_2()
                                 .child(field_label(t!("app.onboarding.port_label")))
                                 .child(Input::new(&self.port_input).disabled(busy)),
@@ -970,7 +970,7 @@ impl OnboardingView {
                                     .child(user_avatar(
                                         &session.profile.nickname,
                                         zp_avatar,
-                                        Size::Size(px(40.)),
+                                        Size::Size(ui_px(40., cx)),
                                         cx,
                                     ))
                                     .child(
@@ -981,7 +981,7 @@ impl OnboardingView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(20.))
+                                                    .line_height(ui_rem(20.))
                                                     .truncate()
                                                     .text_sm()
                                                     .font_semibold()
@@ -990,7 +990,7 @@ impl OnboardingView {
                                             .child(
                                                 div()
                                                     .min_w_0()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .text_color(cx.theme().muted_foreground)

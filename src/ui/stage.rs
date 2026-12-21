@@ -13,8 +13,8 @@ use crate::ui::components::{
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
-    SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
-    meta_text, modal_heading, panel_card, section_heading,
+    SERVER_RAIL_WIDTH, TITLE_BAR_SCALED_HEIGHT, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH,
+    VOICE_LATENCY_BUTTON_WIDTH, meta_text, modal_heading, panel_card, section_heading, ui_rem,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -27,8 +27,8 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
-    h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
+    scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -76,19 +76,22 @@ pub fn render_main_stage(
 // Computes the usable inner width of the center stage after subtracting window shadow paddings,
 // sidebars, and `p_6` horizontal padding.
 fn stage_inner_width(window: &Window, store: &Entity<AppStore>, cx: &App) -> f32 {
+    let rem = window.rem_size();
     let wp = window_paddings(window);
     let viewport_w =
         f32::from(window.viewport_size().width) - f32::from(wp.left) - f32::from(wp.right);
     let state = store.read(cx);
-    let mut reserved = f32::from(SERVER_RAIL_WIDTH) + f32::from(CHANNEL_SIDEBAR_WIDTH);
+    let mut reserved = f32::from(SERVER_RAIL_WIDTH.to_pixels(rem))
+        + f32::from(CHANNEL_SIDEBAR_WIDTH.to_pixels(rem));
     if state.right_sidebar_open() {
-        reserved += f32::from(MEMBER_SIDEBAR_WIDTH);
+        reserved += f32::from(MEMBER_SIDEBAR_WIDTH.to_pixels(rem));
     }
     if state.debug_panel_open() {
-        reserved += f32::from(DEBUG_PANEL_WIDTH);
+        reserved += f32::from(DEBUG_PANEL_WIDTH.to_pixels(rem));
     }
-    // Subtract the stage's `p_6` (`24px * 2`) horizontal padding.
-    (viewport_w - reserved - 48.0).max(1.0)
+    // Subtract the stage's `p_6` (`1.5rem * 2`) horizontal padding.
+    let pad_x = f32::from(ui_rem(48.).to_pixels(rem));
+    (viewport_w - reserved - pad_x).max(1.0)
 }
 
 // Computes the responsive `auto-fill` column count for a pre-measured stage width so cards
@@ -245,8 +248,9 @@ fn render_voice_stage(
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio();
     let telemetry = store_ref.telemetry().read(cx);
-    let gap = 16.0_f32;
-    let min_card_w = f32::from(VOICE_CARD_MIN_WIDTH);
+    let rem = window.rem_size();
+    let gap = f32::from(ui_rem(16.).to_pixels(rem));
+    let min_card_w = f32::from(VOICE_CARD_MIN_WIDTH.to_pixels(rem));
     let inner_w = stage_inner_width(window, store, cx).max(min_card_w);
     let cols = grid_cols_for_width(inner_w, min_card_w, gap);
     let partial_single_row = !members.is_empty() && members.len() < usize::from(cols);
@@ -254,19 +258,21 @@ fn render_voice_stage(
         ((inner_w - gap * f32::from(cols.saturating_sub(1))) / f32::from(cols)).max(min_card_w);
 
     let rows = members.len().div_ceil(usize::from(cols));
-    let content_h =
-        rows as f32 * f32::from(VOICE_CARD_HEIGHT) + rows.saturating_sub(1) as f32 * gap + 48.0;
+    let pad_y = f32::from(ui_rem(48.).to_pixels(rem));
+    let content_h = rows as f32 * f32::from(VOICE_CARD_HEIGHT.to_pixels(rem))
+        + rows.saturating_sub(1) as f32 * gap
+        + pad_y;
     let wp = window_paddings(window);
     let capsule_h = if snap.self_state.voice_authority.is_some() {
-        76.0
+        f32::from(ui_rem(76.).to_pixels(rem))
     } else {
         0.0
     };
     let stage_h = f32::from(window.viewport_size().height)
         - f32::from(wp.top)
         - f32::from(wp.bottom)
-        - f32::from(TITLE_BAR_HEIGHT)
-        - f32::from(HEADER_HEIGHT)
+        - f32::from(TITLE_BAR_SCALED_HEIGHT.to_pixels(rem))
+        - f32::from(HEADER_HEIGHT.to_pixels(rem))
         - capsule_h;
     let fits_stage_vertically = content_h <= stage_h;
     let active_channel_mutes: Vec<&ActiveMute> = snap
@@ -490,7 +496,7 @@ fn render_voice_stage(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .line_height(px(20.))
+                                        .line_height(ui_rem(20.))
                                         .truncate()
                                         .text_sm()
                                         .font_semibold()
@@ -670,7 +676,7 @@ fn render_floating_voice_capsule(
                     let room_pill = h_flex()
                         .items_center()
                         .gap_2()
-                        .max_w(px(164.))
+                        .max_w(ui_rem(164.))
                         .min_w_0()
                         .child(if validating_path {
                             Spinner::new()
@@ -686,7 +692,7 @@ fn render_floating_voice_capsule(
                                 cx.theme().success
                             };
                             div()
-                                .size(px(8.))
+                                .size(ui_rem(8.))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .bg(dot_color)
@@ -695,7 +701,7 @@ fn render_floating_voice_capsule(
                         .child(
                             div()
                                 .min_w_0()
-                                .line_height(px(20.))
+                                .line_height(ui_rem(20.))
                                 .text_sm()
                                 .font_medium()
                                 .when(validating_path, |d| d.text_color(cx.theme().warning))
@@ -723,7 +729,7 @@ fn render_floating_voice_capsule(
                 .child(
                     div()
                         .w(px(1.))
-                        .h(px(20.))
+                        .h(ui_rem(20.))
                         .flex_shrink_0()
                         .bg(cx.theme().border),
                 )
@@ -935,7 +941,7 @@ fn render_floating_voice_capsule(
                             .child(
                                 div()
                                     .min_w_0()
-                                    .line_height(px(16.))
+                                    .line_height(ui_rem(16.))
                                     .text_xs()
                                     .text_color(cx.theme().warning)
                                     .truncate()
@@ -1138,7 +1144,7 @@ fn render_community_overview(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .line_height(px(16.))
+                                                .line_height(ui_rem(16.))
                                                 .truncate()
                                                 .text_xs()
                                                 .text_color(cx.theme().muted_foreground)

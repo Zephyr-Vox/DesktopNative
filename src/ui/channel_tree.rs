@@ -12,7 +12,8 @@ use crate::ui::components::{
     voice_member_mute_icons,
 };
 use crate::ui::tokens::{
-    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals, ui_px,
+    ui_rem,
 };
 use client_core::model::{
     ActivityPrivacy, Channel, ChannelMode, CongestionLevel, PresenceStatus, ServerConnectionState,
@@ -206,7 +207,7 @@ fn render_server_header(
                     .child(
                         div()
                             .min_w_0()
-                            .line_height(px(20.))
+                            .line_height(ui_rem(20.))
                             .truncate()
                             .text_sm()
                             .font_semibold()
@@ -231,7 +232,7 @@ fn render_server_header(
                         let _ = state;
                         let logout_loading = store.read(cx).is_pending(&PendingOp::Logout);
                         v_flex()
-                            .w(px(208.))
+                            .w(ui_rem(208.))
                             .py_0p5()
                             .gap_1()
                             .child(hover_context_menu_button(
@@ -529,7 +530,7 @@ fn render_channel_block(
                                 .id(row_id)
                                 .w_full()
                                 .min_w_0()
-                                .h(px(30.))
+                                .h(ui_rem(30.))
                                 .px_2()
                                 .gap_2()
                                 .items_center()
@@ -581,7 +582,7 @@ fn render_channel_block(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .truncate()
                                         .text_xs()
                                         .when(is_self, |d| d.font_semibold())
@@ -646,7 +647,7 @@ pub fn render_voice_stats_card(
         .child(
             div()
                 .text_xs()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .font_medium()
                 .text_color(cx.theme().muted_foreground)
                 .pb_2()
@@ -718,7 +719,7 @@ fn render_self_user_bar(
     h_flex()
         .h(SELF_BAR_HEIGHT)
         .w_full()
-        .p(px(5.))
+        .p(ui_rem(5.))
         .items_center()
         .border_t_1()
         .border_color(cx.theme().border)
@@ -735,7 +736,7 @@ fn render_self_user_bar(
                         .child(avatar_with_status(
                             &snap.self_state.nickname,
                             self_avatar,
-                            Size::Size(px(32.)),
+                            Size::Size(ui_px(32., cx)),
                             Some(self_presence.status),
                             SpeakingRing::None,
                             cx,
@@ -753,7 +754,7 @@ fn render_self_user_bar(
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .line_height(px(20.))
+                                                .line_height(ui_rem(20.))
                                                 .truncate()
                                                 .text_sm()
                                                 .font_semibold()
@@ -778,7 +779,7 @@ fn render_self_user_bar(
                                 } else {
                                     div()
                                         .w_full()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .truncate()
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
@@ -810,7 +811,7 @@ fn render_self_user_bar(
                         let current_privacy = store.read(cx).activity_privacy();
                         let popover = cx.entity().clone();
                         v_flex()
-                            .w(px(212.))
+                            .w(ui_rem(212.))
                             .py_0p5()
                             .gap_1p5()
                             .child(
@@ -837,10 +838,10 @@ fn render_self_user_bar(
                                             .w_full()
                                             .items_center()
                                             .gap_2()
-                                            .child(status_dot(presence_color(st, cx), px(8.)))
+                                            .child(status_dot(presence_color(st, cx), ui_rem(8.)))
                                             .child(
                                                 div()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .text_xs()
                                                     .child(presence_label(st)),
                                             );
@@ -919,7 +920,7 @@ fn render_self_user_bar(
                                                                 .child(Icon::new(icon).xsmall())
                                                                 .child(
                                                                     div()
-                                                                        .line_height(px(16.))
+                                                                        .line_height(ui_rem(16.))
                                                                         .text_xs()
                                                                         .child(label),
                                                                 ),

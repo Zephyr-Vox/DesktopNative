@@ -8,7 +8,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::rbac::format_scope;
-use crate::ui::tokens::setting_item_row;
+use crate::ui::tokens::{setting_item_row, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -152,7 +152,7 @@ impl ServerSettingsView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .line_height(px(20.))
+                                            .line_height(ui_rem(20.))
                                             .truncate()
                                             .text_sm()
                                             .font_semibold()
@@ -160,14 +160,14 @@ impl ServerSettingsView {
                                     )
                                     .child(
                                         h_flex()
-                                            .w(px(136.))
+                                            .w(ui_rem(136.))
                                             .flex_shrink_0()
                                             .items_center()
                                             .child(accent_tag(binding.role_key.clone())),
                                     )
                                     .child(
                                         h_flex()
-                                            .w(px(184.))
+                                            .w(ui_rem(184.))
                                             .flex_shrink_0()
                                             .items_center()
                                             .child(secondary_tag(scope_label)),
@@ -282,18 +282,24 @@ impl ServerSettingsView {
                                     .child(
                                         Skeleton::new()
                                             .secondary()
-                                            .w(px(210.))
-                                            .h(px(14.))
+                                            .w(ui_rem(210.))
+                                            .h(ui_rem(14.))
                                             .rounded_sm(),
                                     )
                                     .child(
                                         h_flex()
                                             .gap_2()
                                             .child(
-                                                Skeleton::new().w(px(110.)).h(px(32.)).rounded_md(),
+                                                Skeleton::new()
+                                                    .w(ui_rem(110.))
+                                                    .h(ui_rem(32.))
+                                                    .rounded_md(),
                                             )
                                             .child(
-                                                Skeleton::new().w(px(72.)).h(px(32.)).rounded_md(),
+                                                Skeleton::new()
+                                                    .w(ui_rem(72.))
+                                                    .h(ui_rem(32.))
+                                                    .rounded_md(),
                                             ),
                                     ),
                             ),
@@ -314,12 +320,14 @@ impl ServerSettingsView {
                                 h_flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(Skeleton::new().w(px(116.)).h(px(16.)).rounded_sm())
+                                    .child(
+                                        Skeleton::new().w(ui_rem(116.)).h(ui_rem(16.)).rounded_sm(),
+                                    )
                                     .child(
                                         Skeleton::new()
                                             .secondary()
-                                            .w(px(58.))
-                                            .h(px(18.))
+                                            .w(ui_rem(58.))
+                                            .h(ui_rem(18.))
                                             .rounded_md(),
                                     ),
                             )
@@ -331,8 +339,8 @@ impl ServerSettingsView {
                                     .children((0..8).map(|_| {
                                         Skeleton::new()
                                             .secondary()
-                                            .w(px(124.))
-                                            .h(px(18.))
+                                            .w(ui_rem(124.))
+                                            .h(ui_rem(18.))
                                             .rounded_sm()
                                     })),
                             )

@@ -5,14 +5,27 @@
 //! `<resources>/fonts/` so they do not bloat the main executable's `.rodata` section. Rare
 //! characters outside the subset fall back seamlessly to native OS system fonts.
 
+use client_core::model::UiScalePreference;
 use client_platform::resolve_resource_file;
 use gpui_kit::component::Theme;
-use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight};
+use gpui_kit::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, px};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Primary bundled font family covering Latin and common Simplified Chinese glyphs.
 pub const APP_FONT_FAMILY: &str = "MiSans";
+
+/// Base UI font size (`1rem`) at 100% scale, matching `gpui-component`'s theme default.
+pub const BASE_FONT_SIZE_PX: f32 = 16.0;
+
+/// Base monospace font size at 100% scale, matching `gpui-component`'s theme default.
+pub const BASE_MONO_FONT_SIZE_PX: f32 = 13.0;
+
+/// Base component corner radius at 100% scale, matching `gpui-component`'s theme default.
+pub const BASE_RADIUS_PX: f32 = 6.0;
+
+/// Base large surface corner radius at 100% scale, matching `gpui-component`'s theme default.
+pub const BASE_RADIUS_LG_PX: f32 = 8.0;
 
 // External 2-weight MiSans OpenType filenames located under `<resources>/fonts/`.
 const EXTERNAL_FONT_PATHS: [&str; 2] = ["fonts/MiSans-Medium.otf", "fonts/MiSans-Bold.otf"];
@@ -117,12 +130,18 @@ pub fn app_root_font() -> Font {
     }
 }
 
-/// Applies the active primary font family globally to `gpui-component` and `gpui-base` theme tokens.
-pub fn apply_global_font(cx: &mut App) {
+/// Applies the active primary font family and UI scale globally to `gpui-component` and
+/// `gpui-base` theme tokens, refreshing all open windows.
+pub fn apply_global_typography(scale: UiScalePreference, cx: &mut App) {
     let family = active_primary_font_family();
+    let factor = scale.factor();
     Theme::update(cx, |theme| {
         theme.font_family = family.into();
         theme.mono_font_family = family.into();
+        theme.font_size = px(BASE_FONT_SIZE_PX * factor);
+        theme.mono_font_size = px(BASE_MONO_FONT_SIZE_PX * factor);
+        theme.radius = px(BASE_RADIUS_PX * factor);
+        theme.radius_lg = px(BASE_RADIUS_LG_PX * factor);
     });
 }
 

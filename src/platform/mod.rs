@@ -5,7 +5,7 @@
 //! so [`crate::app::AppStore`] and the UI shell remain decoupled from native OS tray crates.
 
 use crate::app::{AppStore, theme_preference_to_mode};
-use crate::fonts::apply_global_font;
+use crate::fonts::apply_global_typography;
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::ui::RootView;
 use crate::ui::dialogs::handle_window_close_request;
@@ -136,7 +136,7 @@ impl DesktopSession {
         let host_trait: Rc<dyn DesktopWindowHost> = host.clone();
         let (runtime, channels) = spawn_runtime(platform);
 
-        // Apply persisted theme and locale before opening the first window to prevent startup flicker.
+        // Apply persisted theme, UI scale, and locale before opening the first window to prevent startup flicker.
         let initial_settings = runtime.initial_settings();
         let effective_locale = initial_settings
             .locale
@@ -144,7 +144,7 @@ impl DesktopSession {
             .map(AppLocale::from_code)
             .unwrap_or(initial_locale);
         Theme::change(theme_preference_to_mode(initial_settings.theme), None, cx);
-        apply_global_font(cx);
+        apply_global_typography(initial_settings.ui_scale, cx);
         set_app_locale(effective_locale);
 
         let store = cx.new(|cx| AppStore::new(runtime, channels, host_trait, effective_locale, cx));

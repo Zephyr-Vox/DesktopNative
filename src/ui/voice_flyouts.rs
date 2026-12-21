@@ -10,7 +10,7 @@ use crate::ui::components::{
     hover_surface, lerp_oklab, noise_suppression_label, noise_suppression_short_label, status_dot,
     volume_slider_header,
 };
-use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals};
+use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals, ui_rem};
 use client_core::model::{
     DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode, LocalInputMode,
     LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT, MAX_DESKTOP_AUDIO_VOLUME_PERCENT,
@@ -329,7 +329,7 @@ pub fn render_mic_flyout(
         ))
         .child(
             v_flex()
-                .max_h(px(208.))
+                .max_h(ui_rem(208.))
                 .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(input_devices.into_iter().enumerate().map(|(idx, dev)| {
@@ -372,7 +372,7 @@ pub fn render_mic_flyout(
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .truncate()
                                         .text_xs()
                                         .child(t!("app.personal_settings.mode_ptt")),
@@ -460,7 +460,7 @@ pub fn render_speaker_flyout(
         ))
         .child(
             v_flex()
-                .max_h(px(208.))
+                .max_h(ui_rem(208.))
                 .overflow_y_scrollbar()
                 .gap_0p5()
                 .children(output_devices.into_iter().enumerate().map(|(idx, dev)| {
@@ -552,7 +552,7 @@ pub fn render_desktop_audio_flyout(
                 .gap_0p5()
                 .child(
                     v_flex()
-                        .max_h(px(240.))
+                        .max_h(ui_rem(240.))
                         .overflow_y_scrollbar()
                         .gap_0p5()
                         .children(quick_sources.into_iter().enumerate().map(|(idx, preset)| {
@@ -617,7 +617,7 @@ pub fn render_desktop_audio_flyout(
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .line_height(px(16.))
+                                            .line_height(ui_rem(16.))
                                             .truncate()
                                             .text_xs()
                                             .when(!has_active_audio && !selected, |d| {
@@ -635,7 +635,7 @@ pub fn render_desktop_audio_flyout(
                                             .text_color(cx.theme().success),
                                     )
                                 } else if has_active_audio {
-                                    row.child(status_dot(cx.theme().success, px(6.)))
+                                    row.child(status_dot(cx.theme().success, ui_rem(6.)))
                                 } else if !is_running {
                                     row.child(
                                         div()
@@ -714,7 +714,7 @@ pub fn render_desktop_audio_flyout(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .child(display_label),
@@ -795,7 +795,7 @@ pub fn render_desktop_audio_flyout(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .child(t!("app.voice.other_sources")),
@@ -812,7 +812,7 @@ pub fn render_desktop_audio_flyout(
                         })
                         .when(other_open, |wrap| {
                             wrap.child(
-                                div().absolute().bottom_0().right(px(-12.)).child(
+                                div().absolute().bottom_0().right(ui_rem(-12.)).child(
                                     deferred(
                                         anchored()
                                             .anchor(Anchor::BottomLeft)
@@ -834,8 +834,8 @@ pub fn render_desktop_audio_flyout(
                                                     })
                                                     .child(
                                                         v_flex()
-                                                            .w(px(236.))
-                                                            .max_h(px(280.))
+                                                            .w(POPOVER_WIDTH)
+                                                            .max_h(ui_rem(280.))
                                                             .overflow_y_scrollbar()
                                                             .popover_style(cx)
                                                             .p_2()
@@ -915,7 +915,7 @@ pub fn render_desktop_audio_flyout(
                                                                                     div()
                                                                                         .flex_1()
                                                                                         .min_w_0()
-                                                                                        .line_height(px(16.))
+                                                                                        .line_height(ui_rem(16.))
                                                                                         .truncate()
                                                                                         .text_xs()
                                                                                         .child(label),
@@ -935,7 +935,7 @@ pub fn render_desktop_audio_flyout(
                                                                                     } else if has_audio {
                                                                                         row.child(status_dot(
                                                                                             cx.theme().success,
-                                                                                            px(6.),
+                                                                                            ui_rem(6.),
                                                                                         ))
                                                                                     } else {
                                                                                         row
@@ -978,7 +978,7 @@ pub fn render_desktop_audio_flyout(
                                 .child(Icon::new(IconName::MonitorOff).small().flex_shrink_0())
                                 .child(
                                     div()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .text_xs()
                                         .child(t!("app.voice.stop_sharing")),
                                 ),
@@ -1010,7 +1010,7 @@ fn flyout_section_heading(title: impl Into<SharedString>, cx: &App) -> impl Into
     div()
         .px_2()
         .text_xs()
-        .line_height(px(16.))
+        .line_height(ui_rem(16.))
         .font_medium()
         .text_color(cx.theme().muted_foreground)
         .child(title.into())
@@ -1050,14 +1050,14 @@ fn render_device_radio_row(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(16.))
+                    .line_height(ui_rem(16.))
                     .truncate()
                     .text_xs()
                     .child(label),
             )
             .child(
                 div()
-                    .size(px(16.))
+                    .size(ui_rem(16.))
                     .flex_shrink_0()
                     .rounded_full()
                     .border_2()
@@ -1070,7 +1070,7 @@ fn render_device_radio_row(
                     .items_center()
                     .justify_center()
                     .when(selected, |ring| {
-                        ring.child(div().size(px(8.)).rounded_full().bg(cx.theme().success))
+                        ring.child(div().size(ui_rem(8.)).rounded_full().bg(cx.theme().success))
                     }),
             )
     })
@@ -1104,7 +1104,7 @@ fn render_flyout_action_row(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .line_height(px(16.))
+                    .line_height(ui_rem(16.))
                     .truncate()
                     .text_xs()
                     .child(label.clone()),
@@ -1173,12 +1173,12 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
                     .items_center()
                     .rounded_md()
                     .bg(cx.theme().secondary)
-                    .child(status_dot(dot_color, px(7.)))
+                    .child(status_dot(dot_color, ui_rem(7.)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .line_height(px(16.))
+                            .line_height(ui_rem(16.))
                             .truncate()
                             .text_xs()
                             .font_medium()
@@ -1344,7 +1344,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .truncate()
                         .text_xs()
                         .font_medium()
@@ -1354,7 +1354,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                 .child(
                     div()
                         .flex_shrink_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(ai_noise_suppression_short_label(selected)),
@@ -1363,8 +1363,8 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
         .child(
             h_flex()
                 .w_full()
-                .p(px(2.))
-                .gap(px(2.))
+                .p(ui_rem(2.))
+                .gap(ui_rem(2.))
                 .rounded_md()
                 .bg(cx.theme().secondary)
                 .opacity(0.6)
@@ -1378,7 +1378,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                             div()
                                 .id(seg_id)
                                 .flex_1()
-                                .h(px(22.))
+                                .h(ui_rem(22.))
                                 .px_1()
                                 .flex()
                                 .items_center()
@@ -1386,7 +1386,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                                 .rounded_sm()
                                 .cursor_default()
                                 .text_xs()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .when(is_active, |el| {
                                     el.bg(cx.theme().background)
                                         .border_1()
@@ -1411,7 +1411,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
         .child(
             div()
                 .text_xs()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .text_color(cx.theme().muted_foreground)
                 .child(hint_text),
         )
@@ -1437,7 +1437,7 @@ fn render_noise_suppression_level_picker(
                 .child(
                     div()
                         .min_w_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .truncate()
                         .text_xs()
                         .child(t!("app.personal_settings.ns_label")),
@@ -1445,7 +1445,7 @@ fn render_noise_suppression_level_picker(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
                         .child(noise_suppression_label(selected)),
@@ -1454,8 +1454,8 @@ fn render_noise_suppression_level_picker(
         .child(
             h_flex()
                 .w_full()
-                .p(px(2.))
-                .gap(px(2.))
+                .p(ui_rem(2.))
+                .gap(ui_rem(2.))
                 .rounded_md()
                 .bg(cx.theme().secondary)
                 .children(LocalNoiseSuppressionLevel::ALL.into_iter().enumerate().map(
@@ -1467,7 +1467,7 @@ fn render_noise_suppression_level_picker(
                             div()
                                 .id(seg_id)
                                 .flex_1()
-                                .h(px(22.))
+                                .h(ui_rem(22.))
                                 .px_1()
                                 .flex()
                                 .items_center()
@@ -1475,7 +1475,7 @@ fn render_noise_suppression_level_picker(
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .text_xs()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .when(is_active, |el| {
                                     el.bg(cx.theme().background)
                                         .border_1()
@@ -1524,7 +1524,7 @@ fn render_flyout_switch_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .line_height(px(16.))
+                .line_height(ui_rem(16.))
                 .truncate()
                 .text_xs()
                 .child(label.into()),
@@ -1564,7 +1564,7 @@ fn render_volume_slider_section(
                 .child(
                     div()
                         .min_w_0()
-                        .line_height(px(16.))
+                        .line_height(ui_rem(16.))
                         .truncate()
                         .text_xs()
                         .child(label.into()),
@@ -1577,7 +1577,7 @@ fn render_volume_slider_section(
                         .child(
                             div()
                                 .text_xs()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .font_features(tabular_numerals())
                                 .text_color(cx.theme().muted_foreground)
                                 .child(pct),

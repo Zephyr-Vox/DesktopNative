@@ -1,11 +1,12 @@
 //! High-contrast semantic status tags, presence color/label helpers, and auth revocation copy.
 
+use crate::ui::tokens::ui_rem;
 use client_core::model::{AuthRevokedReason, PresenceStatus, ServerCard};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, ColorName, Icon, Sizable as _, h_flex, tag::Tag};
 use gpui_kit::{
-    App, Hsla, IntoElement, ParentElement as _, Pixels, SharedString, Styled as _, div,
-    prelude::FluentBuilder as _, px,
+    App, Hsla, IntoElement, ParentElement as _, Rems, SharedString, Styled as _, div,
+    prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -60,7 +61,7 @@ pub fn server_transport_badge(card: &ServerCard) -> Tag {
 }
 
 /// Renders a circular status indicator dot.
-pub fn status_dot(color: Hsla, diameter: Pixels) -> impl IntoElement {
+pub fn status_dot(color: Hsla, diameter: Rems) -> impl IntoElement {
     div()
         .size(diameter)
         .rounded_full()
@@ -120,9 +121,12 @@ pub fn compact_role_tag(role_key: &str, display_name: impl Into<SharedString>) -
         "admin" | "moderator" => Tag::color(ColorName::Blue),
         _ => Tag::secondary(),
     };
-    base.small()
-        .py(px(1.))
-        .child(div().max_w(px(96.)).truncate().child(display_name.into()))
+    base.small().py(ui_rem(1.)).child(
+        div()
+            .max_w(ui_rem(96.))
+            .truncate()
+            .child(display_name.into()),
+    )
 }
 
 /// Visual tone for a voice channel participant's microphone or speaker mute icon.

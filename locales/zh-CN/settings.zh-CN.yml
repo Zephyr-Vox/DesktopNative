@@ -108,6 +108,8 @@ app:
     language_label: "界面语言"
     lang_en: "English"
     lang_zh_cn: "简体中文"
+    ui_scale_label: "界面缩放"
+    ui_scale_desc: "调整当前设备上的界面与文字显示比例"
     close_behavior_label: "关闭主窗口时"
     close_behavior_desc: "选择关闭主窗口时的默认操作"
     close_behavior_ask: "每次询问"

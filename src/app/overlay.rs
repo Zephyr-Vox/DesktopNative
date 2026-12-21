@@ -2,9 +2,11 @@
 //! methods on [`AppStore`].
 
 use crate::app::{ActiveOverlay, AppStore, CapsuleFlyout, MemberContextMenu, ServerContextMenu};
-use crate::fonts::apply_global_font;
+use crate::fonts::apply_global_typography;
 use crate::i18n::{AppLocale, set_app_locale};
-use client_core::model::{CloseWindowAction, CloseWindowBehavior, Permission, SnowflakeId};
+use client_core::model::{
+    CloseWindowAction, CloseWindowBehavior, Permission, SnowflakeId, UiScalePreference,
+};
 use gpui_kit::component::{Theme, ThemeMode, WindowExt as _, notification::Notification};
 use gpui_kit::{App, ClipboardItem, Context, Window};
 use rust_i18n::t;
@@ -557,7 +559,18 @@ impl AppStore {
     pub fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.theme_mode = mode;
         Theme::change(mode, None, cx);
-        apply_global_font(cx);
+        apply_global_typography(self.ui_scale, cx);
+        self.persist_settings();
+        cx.notify();
+    }
+
+    /// Switches the device-local desktop UI scale (`100%`–`200%`) immediately without restart.
+    pub fn set_ui_scale(&mut self, scale: UiScalePreference, cx: &mut Context<Self>) {
+        if self.ui_scale == scale {
+            return;
+        }
+        self.ui_scale = scale;
+        apply_global_typography(scale, cx);
         self.persist_settings();
         cx.notify();
     }

@@ -5,12 +5,47 @@
 //! Dark and Light modes. Centralizing these tokens makes iterative visual tuning a single-site
 //! change.
 
+use crate::fonts::BASE_FONT_SIZE_PX;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
+    App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, Rems, SharedString, Styled as _, div,
+    px, rems,
 };
+use std::ops::Range;
 use std::sync::{Arc, LazyLock};
+
+// ---------------------------------------------------------------------------
+// UI Scale Primitives
+// ---------------------------------------------------------------------------
+
+/// Converts a 100%-scale pixel measurement into GPUI [`Rems`] (`px_at_100 / 16.0`) so layout
+/// scales proportionally with `Theme::font_size` (`16px` @ 100%, `20px` @ 125%, `24px` @ 150%,
+/// `32px` @ 200%) while remaining bit-identical at 100%.
+pub const fn ui_rem(px_at_100: f32) -> Rems {
+    rems(px_at_100 / BASE_FONT_SIZE_PX)
+}
+
+/// Returns the active linear UI scale factor (`cx.theme().font_size / 16.0`).
+pub fn ui_scale_factor(cx: &App) -> f32 {
+    f32::from(cx.theme().font_size) / BASE_FONT_SIZE_PX
+}
+
+/// Scales a 100%-scale pixel measurement into [`Pixels`] for APIs that require `Pixels` directly
+/// (such as `Size::Size(...)`, `Settings::sidebar_width`, and `Select::menu_max_h`).
+pub fn ui_px(px_at_100: f32, cx: &App) -> Pixels {
+    px(px_at_100 * ui_scale_factor(cx))
+}
+
+/// Returns the scaled `(default_width, min..max)` pixel bounds for `gpui-component` `Settings`
+/// navigation sidebars.
+pub fn scaled_settings_sidebar(cx: &App) -> (Pixels, Range<Pixels>) {
+    let rem = cx.theme().font_size;
+    (
+        SETTINGS_SIDEBAR_WIDTH.to_pixels(rem),
+        SETTINGS_SIDEBAR_MIN_WIDTH.to_pixels(rem)..SETTINGS_SIDEBAR_MAX_WIDTH.to_pixels(rem),
+    )
+}
 
 // ---------------------------------------------------------------------------
 // Standard Layout Dimensions
@@ -39,70 +74,73 @@ pub const WINDOW_MIN_WIDTH: Pixels = px(1360.);
 /// without vertical clipping across Windows, macOS, Wayland, and Linux X11 CSD frames.
 pub const WINDOW_MIN_HEIGHT: Pixels = px(720.);
 
-/// Unified height for primary panel headers across the workspace and settings overlays.
-pub const HEADER_HEIGHT: Pixels = px(48.);
+/// Scaled height for the custom application title bar (`34px` at 100% scale).
+pub const TITLE_BAR_SCALED_HEIGHT: Rems = ui_rem(34.);
 
-/// Fixed height for the bottom self-user status bar.
-pub const SELF_BAR_HEIGHT: Pixels = px(56.);
+/// Unified height for primary panel headers across the workspace and settings overlays (`48px` at 100%).
+pub const HEADER_HEIGHT: Rems = ui_rem(48.);
 
-/// Fixed height for two-line member directory rows.
-pub const MEMBER_ROW_HEIGHT: Pixels = px(44.);
+/// Fixed height for the bottom self-user status bar (`56px` at 100%).
+pub const SELF_BAR_HEIGHT: Rems = ui_rem(56.);
 
-/// Fixed width for the far-left server switcher rail.
-pub const SERVER_RAIL_WIDTH: Pixels = px(64.);
+/// Fixed height for two-line member directory rows (`44px` at 100%).
+pub const MEMBER_ROW_HEIGHT: Rems = ui_rem(44.);
 
-/// Fixed width for the left channel tree sidebar.
-pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(256.);
+/// Fixed width for the far-left server switcher rail (`64px` at 100%).
+pub const SERVER_RAIL_WIDTH: Rems = ui_rem(64.);
 
-/// Fixed width for the collapsible right member directory sidebar.
-pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(272.);
+/// Fixed width for the left channel tree sidebar (`256px` at 100%).
+pub const CHANNEL_SIDEBAR_WIDTH: Rems = ui_rem(256.);
 
-/// Default width for the resizable `Settings` navigation sidebar.
-pub const SETTINGS_SIDEBAR_WIDTH: Pixels = px(268.);
+/// Fixed width for the collapsible right member directory sidebar (`272px` at 100%).
+pub const MEMBER_SIDEBAR_WIDTH: Rems = ui_rem(272.);
 
-/// Lower resize bound for the `Settings` navigation sidebar so navigation labels stay legible.
-pub const SETTINGS_SIDEBAR_MIN_WIDTH: Pixels = px(200.);
+/// Default width for the resizable `Settings` navigation sidebar (`268px` at 100%).
+pub const SETTINGS_SIDEBAR_WIDTH: Rems = ui_rem(268.);
 
-/// Upper resize bound for the `Settings` navigation sidebar so dragging it wider cannot
+/// Lower resize bound for the `Settings` navigation sidebar (`200px` at 100%) so navigation labels stay legible.
+pub const SETTINGS_SIDEBAR_MIN_WIDTH: Rems = ui_rem(200.);
+
+/// Upper resize bound for the `Settings` navigation sidebar (`320px` at 100%) so dragging it wider cannot
 /// crush the 3-column Channels/ACL workspace or Members table at [`WINDOW_MIN_WIDTH`].
-pub const SETTINGS_SIDEBAR_MAX_WIDTH: Pixels = px(320.);
+pub const SETTINGS_SIDEBAR_MAX_WIDTH: Rems = ui_rem(320.);
 
-/// Fixed width for the docked Stage-1 UI Debug Panel (`F12`).
-pub const DEBUG_PANEL_WIDTH: Pixels = px(276.);
+/// Fixed width for the docked Stage-1 UI Debug Panel (`F12`, `276px` at 100%).
+pub const DEBUG_PANEL_WIDTH: Rems = ui_rem(276.);
 
-/// Standard width for regular authentication, activation, and action modal cards.
-pub const MODAL_WIDTH_SM: Pixels = px(440.);
+/// Standard width for regular authentication, activation, and action modal cards (`440px` at 100%).
+pub const MODAL_WIDTH_SM: Rems = ui_rem(440.);
 
-/// Unified width for right-click member context menus and floating voice bar flyouts.
-pub const POPOVER_WIDTH: Pixels = px(236.);
+/// Unified width for right-click member context menus and floating voice bar flyouts (`236px` at 100%).
+pub const POPOVER_WIDTH: Rems = ui_rem(236.);
 
 /// Maximum scrollable list height for searchable `Select` popups inside vertically centered
-/// modal dialogs.
+/// modal dialogs (`200px` at 100%).
 ///
 /// `gpui-kit` defaults `Select::menu_max_h` to `20rem` (`320px`) for the list viewport alone
 /// (`~355px` including the search input and borders), which exceeds the remaining space below a
 /// lower-field trigger in a centered dialog at [`WINDOW_MIN_HEIGHT`] (`720px`) and causes
 /// `Positioner` to flip the menu upward over the dialog header. Capping the list height to `200px`
-/// (`~235px` total popup height) keeps every modal dropdown opening downward with room to spare.
-pub const DIALOG_SELECT_MENU_MAX_HEIGHT: Pixels = px(200.);
+/// (`~235px` total popup height at 100%) keeps every modal dropdown opening downward with room to spare.
+pub const DIALOG_SELECT_MENU_MAX_HEIGHT: Rems = ui_rem(200.);
 
 /// Maximum scrollable list height for searchable `Select` popups on full-page Server Settings
-/// forms, preventing lower-row selectors (such as Role Assignments scope or ACL member selectors)
-/// from flipping upward at [`WINDOW_MIN_HEIGHT`] (`720px`) when communities have many entries.
-pub const SETTINGS_SELECT_MENU_MAX_HEIGHT: Pixels = px(240.);
+/// forms (`240px` at 100%), preventing lower-row selectors (such as Role Assignments scope or ACL
+/// member selectors) from flipping upward at [`WINDOW_MIN_HEIGHT`] (`720px`) when communities have many entries.
+pub const SETTINGS_SELECT_MENU_MAX_HEIGHT: Rems = ui_rem(240.);
 
-/// Wider width for information-dense security block and comparison modal cards.
-pub const MODAL_WIDTH_LG: Pixels = px(520.);
+/// Wider width for information-dense security block and comparison modal cards (`520px` at 100%).
+pub const MODAL_WIDTH_LG: Rems = ui_rem(520.);
 
-/// Standard height for active voice participant cards in the center stage grid.
-pub const VOICE_CARD_HEIGHT: Pixels = px(164.);
+/// Standard height for active voice participant cards in the center stage grid (`164px` at 100%).
+pub const VOICE_CARD_HEIGHT: Rems = ui_rem(164.);
 
-/// Minimum column width for responsive voice participant cards before adding another column.
-pub const VOICE_CARD_MIN_WIDTH: Pixels = px(210.);
+/// Minimum column width for responsive voice participant cards before adding another column (`210px` at 100%).
+pub const VOICE_CARD_MIN_WIDTH: Rems = ui_rem(210.);
 
-/// Fixed width for the floating voice bar's latency status button so live RTT updates
+/// Fixed width for the floating voice bar's latency status button (`90px` at 100%) so live RTT updates
 /// never cause the centered control bar to jitter or resize horizontally.
-pub const VOICE_LATENCY_BUTTON_WIDTH: Pixels = px(90.);
+pub const VOICE_LATENCY_BUTTON_WIDTH: Rems = ui_rem(90.);
 
 /// Returns a shared OpenType `tnum` (tabular numerals) feature set supported by MiSans
 /// so live latency, capacity, and metric counters keep identical digit advance widths.
@@ -129,7 +167,7 @@ pub fn field_label(text: impl Into<SharedString>) -> Div {
     div()
         .text_sm()
         .font_medium()
-        .line_height(px(20.))
+        .line_height(ui_rem(20.))
         .child(text.into())
 }
 
@@ -152,7 +190,7 @@ pub fn modal_heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_lg()
         .font_semibold()
-        .line_height(px(24.))
+        .line_height(ui_rem(24.))
         .child(text.into())
 }
 
@@ -169,7 +207,7 @@ pub fn modal_icon_heading(
         .gap_2()
         .child(
             Icon::new(icon)
-                .size(px(20.))
+                .size(ui_rem(20.))
                 .flex_shrink_0()
                 .text_color(icon_color),
         )
@@ -178,7 +216,7 @@ pub fn modal_icon_heading(
                 .min_w_0()
                 .text_lg()
                 .font_semibold()
-                .line_height(px(24.))
+                .line_height(ui_rem(24.))
                 .text_color(text_color)
                 .child(text.into()),
         )
@@ -191,7 +229,7 @@ pub fn modal_body_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .w_full()
         .min_w_0()
         .text_sm()
-        .line_height(px(20.))
+        .line_height(ui_rem(20.))
         .text_color(cx.theme().foreground)
         .child(text.into())
 }
@@ -241,7 +279,7 @@ pub fn compact_card(cx: &App) -> Div {
 }
 
 /// Builds a centered modal / authentication card (`p_6`, `gap_4`, `rounded_xl`, `L4 popover` surface).
-pub fn modal_card(width: Pixels, cx: &App) -> Div {
+pub fn modal_card(width: Rems, cx: &App) -> Div {
     v_flex()
         .w(width)
         .p_6()
@@ -268,11 +306,11 @@ pub fn setting_item_row(
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().text_sm().line_height(px(20.)).child(title.into()));
+        .child(div().text_sm().line_height(ui_rem(20.)).child(title.into()));
     if let Some(desc) = description {
         let mut desc_el = div()
             .text_xs()
-            .line_height(px(16.))
+            .line_height(ui_rem(16.))
             .text_color(cx.theme().muted_foreground)
             .child(desc);
         if single_line_desc {
@@ -310,6 +348,7 @@ mod tests {
 
     #[test]
     fn window_min_size_covers_widest_layouts_and_stays_within_defaults() {
+        let base_rem = px(BASE_FONT_SIZE_PX);
         let def_w = f32::from(WINDOW_DEFAULT_WIDTH);
         let def_h = f32::from(WINDOW_DEFAULT_HEIGHT);
         let min_w = f32::from(WINDOW_MIN_WIDTH);
@@ -319,17 +358,17 @@ mod tests {
         assert!(def_h >= min_h);
 
         // Main 3-column workspace center stage must accommodate the full floating voice capsule
-        // (`~671px`) plus its `px_4` (`32px`) horizontal margins (`703px`).
-        let fixed_sidebars = f32::from(SERVER_RAIL_WIDTH)
-            + f32::from(CHANNEL_SIDEBAR_WIDTH)
-            + f32::from(MEMBER_SIDEBAR_WIDTH);
+        // (`~671px`) plus its `px_4` (`32px`) horizontal margins (`703px`) at 100% scale.
+        let fixed_sidebars = f32::from(SERVER_RAIL_WIDTH.to_pixels(base_rem))
+            + f32::from(CHANNEL_SIDEBAR_WIDTH.to_pixels(base_rem))
+            + f32::from(MEMBER_SIDEBAR_WIDTH.to_pixels(base_rem));
         assert!(min_w - fixed_sidebars >= 704.0);
 
         // Settings sidebar resize bounds must bracket the default width and still leave enough
         // horizontal space for the 3-column Channels + ACL workspace at `WINDOW_MIN_WIDTH`.
-        let sb_min = f32::from(SETTINGS_SIDEBAR_MIN_WIDTH);
-        let sb_def = f32::from(SETTINGS_SIDEBAR_WIDTH);
-        let sb_max = f32::from(SETTINGS_SIDEBAR_MAX_WIDTH);
+        let sb_min = f32::from(SETTINGS_SIDEBAR_MIN_WIDTH.to_pixels(base_rem));
+        let sb_def = f32::from(SETTINGS_SIDEBAR_WIDTH.to_pixels(base_rem));
+        let sb_max = f32::from(SETTINGS_SIDEBAR_MAX_WIDTH.to_pixels(base_rem));
         assert!(sb_min <= sb_def && sb_def <= sb_max);
         let channels_acl_remaining = min_w - sb_max - 32.0 - 196.0 - 216.0;
         assert!(channels_acl_remaining >= 440.0);
@@ -337,6 +376,7 @@ mod tests {
 
     #[test]
     fn select_menu_max_heights_fit_below_triggers_at_min_height() {
+        let base_rem = px(BASE_FONT_SIZE_PX);
         let min_h = f32::from(WINDOW_MIN_HEIGHT);
         let search_bar_and_chrome = 35.0;
         let dropdown_offset_and_margin = 6.0 + 8.0;
@@ -344,13 +384,15 @@ mod tests {
         // Bottom field inside a centered two-field modal dialog (`~296px` tall) sits around
         // `y = 440px` at `WINDOW_MIN_HEIGHT = 720px`, leaving `~266px` below the trigger on
         // server-decorated windows and `~246px` with a `20px` client-side shadow inset.
-        let dialog_popup_h = f32::from(DIALOG_SELECT_MENU_MAX_HEIGHT) + search_bar_and_chrome;
+        let dialog_popup_h =
+            f32::from(DIALOG_SELECT_MENU_MAX_HEIGHT.to_pixels(base_rem)) + search_bar_and_chrome;
         let dialog_available_below_csd = min_h - 440.0 - dropdown_offset_and_margin - 20.0;
         assert!(dialog_popup_h <= dialog_available_below_csd);
 
         // Third-row settings select (Role Assignments scope) sits around `y = 352px` at
         // `WINDOW_MIN_HEIGHT = 720px`.
-        let settings_popup_h = f32::from(SETTINGS_SELECT_MENU_MAX_HEIGHT) + search_bar_and_chrome;
+        let settings_popup_h =
+            f32::from(SETTINGS_SELECT_MENU_MAX_HEIGHT.to_pixels(base_rem)) + search_bar_and_chrome;
         let settings_available_below_csd = min_h - 352.0 - dropdown_offset_and_margin - 20.0;
         assert!(settings_popup_h <= settings_available_below_csd);
     }

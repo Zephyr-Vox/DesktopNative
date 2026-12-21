@@ -5,7 +5,9 @@ use crate::ui::components::{
     IconLabel, SpeakingRing, avatar_with_status, compact_role_tag, format_activity_text,
     hover_surface, lerp_oklab,
 };
-use crate::ui::tokens::{HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label};
+use crate::ui::tokens::{
+    HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label, ui_rem,
+};
 use client_core::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -183,7 +185,7 @@ fn render_member_section(
                                     .child(
                                         div()
                                             .min_w_0()
-                                            .line_height(px(16.))
+                                            .line_height(ui_rem(16.))
                                             .truncate()
                                             .text_xs()
                                             .font_medium()
@@ -206,7 +208,7 @@ fn render_member_section(
                                 } else {
                                     col.child(
                                         div()
-                                            .line_height(px(16.))
+                                            .line_height(ui_rem(16.))
                                             .truncate()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)

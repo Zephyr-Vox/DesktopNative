@@ -15,7 +15,7 @@ use crate::ui::select_items::{
     build_member_options_from_summaries, build_role_options, build_scope_groups, scope_sync_key,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::tabular_numerals;
+use crate::ui::tokens::{tabular_numerals, ui_rem};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -437,7 +437,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     h_flex()
-                                        .w(px(196.))
+                                        .w(ui_rem(196.))
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap_1p5()
@@ -445,7 +445,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     div()
-                                        .w(px(108.))
+                                        .w(ui_rem(108.))
                                         .flex_shrink_0()
                                         .text_xs()
                                         .font_features(tabular_numerals())
@@ -458,7 +458,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     h_flex()
-                                        .w(px(78.))
+                                        .w(ui_rem(78.))
                                         .flex_shrink_0()
                                         .justify_start()
                                         .items_center()
@@ -546,7 +546,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     h_flex()
-                                        .w(px(196.))
+                                        .w(ui_rem(196.))
                                         .flex_shrink_0()
                                         .items_center()
                                         .gap_1p5()
@@ -559,7 +559,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     div()
-                                        .w(px(108.))
+                                        .w(ui_rem(108.))
                                         .flex_shrink_0()
                                         .text_xs()
                                         .font_features(tabular_numerals())
@@ -572,7 +572,7 @@ impl ServerSettingsView {
                                 )
                                 .child(
                                     h_flex()
-                                        .w(px(78.))
+                                        .w(ui_rem(78.))
                                         .flex_shrink_0()
                                         .justify_start()
                                         .items_center()
@@ -711,6 +711,7 @@ impl ServerSettingsView {
                         t!("app.server_settings.rbac.rank"),
                         Input::new(&rank_input).disabled(loading),
                     )),
+                cx,
             )
             .footer(standard_dialog_footer_loading(
                 "rbac-create-cancel",
@@ -779,6 +780,7 @@ impl ServerSettingsView {
                             Input::new(&rank_input).disabled(loading),
                         ))
                     }),
+                cx,
             )
             .footer(standard_dialog_footer_loading(
                 "rbac-edit-cancel",

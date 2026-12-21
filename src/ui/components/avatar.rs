@@ -3,7 +3,7 @@
 
 use crate::ui::components::badges::presence_color;
 use crate::ui::components::hover::{hover_surface, lerp_oklab};
-use crate::ui::tokens::secondary_surface_hover;
+use crate::ui::tokens::{secondary_surface_hover, ui_px, ui_rem, ui_scale_factor};
 use client_core::model::PresenceStatus;
 use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{ActiveTheme as _, Size, theme::oklch};
@@ -91,11 +91,11 @@ pub fn user_avatar(
     cx: &App,
 ) -> impl IntoElement {
     let (diameter, font_size) = match size {
-        Size::XSmall => (px(20.), px(9.)),
-        Size::Small => (px(28.), px(11.)),
-        Size::Medium => (px(48.), px(16.)),
-        Size::Large => (px(64.), px(22.)),
-        Size::Size(d) => (d, (d * 0.375).max(px(9.))),
+        Size::XSmall => (ui_px(20., cx), ui_px(9., cx)),
+        Size::Small => (ui_px(28., cx), ui_px(11., cx)),
+        Size::Medium => (ui_px(48., cx), ui_px(16., cx)),
+        Size::Large => (ui_px(64., cx), ui_px(22., cx)),
+        Size::Size(d) => (d, (d * 0.375).max(ui_px(9., cx))),
     };
     let inner_diameter = (diameter - px(2.)).max(px(1.));
     let initials = avatar_initials(name);
@@ -497,9 +497,10 @@ impl AvatarWithStatus {
 
 impl RenderOnce for AvatarWithStatus {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scale = ui_scale_factor(cx);
         let has_voice_ring = self.status.is_none();
-        let is_compact =
-            matches!(self.size, Size::XSmall) || matches!(self.size, Size::Size(d) if d <= px(22.));
+        let is_compact = matches!(self.size, Size::XSmall)
+            || matches!(self.size, Size::Size(d) if d <= ui_px(22., cx));
         let is_large_voice_avatar = !is_compact && !matches!(self.size, Size::Small);
         let ring_pad = if is_compact { px(1.) } else { px(2.) };
         let dark = cx.theme().is_dark();
@@ -550,7 +551,7 @@ impl RenderOnce for AvatarWithStatus {
             let shadows = vec![BoxShadow {
                 color: accent.opacity(shadow_alpha),
                 offset: point(px(0.), px(0.)),
-                blur_radius: px(shadow_blur),
+                blur_radius: px(shadow_blur * scale),
                 spread_radius: px(0.),
                 inset: false,
             }];
@@ -571,7 +572,7 @@ impl RenderOnce for AvatarWithStatus {
                     .when_some(
                         is_large_voice_avatar.then_some(active_energy).flatten(),
                         |ring, (e, mix, color)| {
-                            let primary_offset = px(-(2.5 + 4.0 * e));
+                            let primary_offset = px(-(2.5 + 4.0 * e) * scale);
                             let primary_alpha = mix
                                 * if dark {
                                     0.10 + 0.24 * e
@@ -579,7 +580,7 @@ impl RenderOnce for AvatarWithStatus {
                                     0.08 + 0.18 * e
                                 };
                             let harmonic = ((e - 0.45) / 0.55).clamp(0.0, 1.0);
-                            let harmonic_offset = px(-(5.5 + 5.5 * harmonic));
+                            let harmonic_offset = px(-(5.5 + 5.5 * harmonic) * scale);
                             ring.child(
                                 div()
                                     .absolute()
@@ -610,7 +611,7 @@ impl RenderOnce for AvatarWithStatus {
                         .absolute()
                         .bottom(px(-1.))
                         .right(px(-1.))
-                        .size(px(10.))
+                        .size(ui_rem(10.))
                         .rounded_full()
                         .bg(presence_color(st, cx))
                         .border_2()

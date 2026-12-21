@@ -18,8 +18,8 @@ use crate::ui::server_settings::members::MembersInvitesState;
 use crate::ui::server_settings::mutes::MutesTabState;
 use crate::ui::server_settings::rbac::RbacTabState;
 use crate::ui::tokens::{
-    SETTINGS_SIDEBAR_MAX_WIDTH, SETTINGS_SIDEBAR_MIN_WIDTH, SETTINGS_SIDEBAR_WIDTH, compact_card,
-    header_bar, meta_text, modal_heading, section_heading, setting_item_row, tabular_numerals,
+    compact_card, header_bar, meta_text, modal_heading, scaled_settings_sidebar, section_heading,
+    setting_item_row, tabular_numerals, ui_px, ui_rem,
 };
 use client_core::model::{Permission, ServerProfile, ServerSnapshot};
 use gpui_kit::assets::IconName;
@@ -38,7 +38,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    StyleRefinement, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -258,7 +258,7 @@ impl ServerSettingsView {
                                     .child(server_icon_view(
                                         &snap.server_name,
                                         icon_image,
-                                        px(40.),
+                                        ui_px(40., cx),
                                         cx.theme().secondary,
                                         cx.theme().secondary_foreground,
                                     ))
@@ -369,7 +369,7 @@ impl ServerSettingsView {
                             if !can_manage {
                                 return div()
                                     .max_w_64()
-                                    .line_height(px(20.))
+                                    .line_height(ui_rem(20.))
                                     .truncate()
                                     .text_sm()
                                     .font_semibold()
@@ -667,7 +667,7 @@ impl ServerSettingsView {
     // Builds the Server Runtime Metrics `SettingPage` (`server.metrics`).
     fn build_metrics_page(&self, cx: &App) -> SettingPage {
         let store = self.store.clone();
-        let header_style = StyleRefinement::default().h(px(56.)).justify_center();
+        let header_style = StyleRefinement::default().h(ui_rem(56.)).justify_center();
 
         let page = SettingPage::new(t!("app.server_settings.tab_metrics").to_string())
             .icon(IconName::Activity)
@@ -768,8 +768,8 @@ impl ServerSettingsView {
                                         store.read(cx).metrics_resource().data().cloned()
                                     else {
                                         return Skeleton::new()
-                                            .w(px(72.))
-                                            .h(px(22.))
+                                            .w(ui_rem(72.))
+                                            .h(ui_rem(22.))
                                             .rounded_md()
                                             .into_any_element();
                                     };
@@ -795,8 +795,8 @@ impl ServerSettingsView {
                                         store.read(cx).metrics_resource().data().cloned()
                                     else {
                                         return Skeleton::new()
-                                            .w(px(220.))
-                                            .h(px(16.))
+                                            .w(ui_rem(220.))
+                                            .h(ui_rem(16.))
                                             .rounded_sm()
                                             .into_any_element();
                                     };
@@ -839,19 +839,24 @@ impl ServerSettingsView {
                                                 .child(
                                                     Skeleton::new()
                                                         .secondary()
-                                                        .w(px(120.))
-                                                        .h(px(12.))
+                                                        .w(ui_rem(120.))
+                                                        .h(ui_rem(12.))
                                                         .rounded_sm(),
                                                 )
                                                 .child(
                                                     Skeleton::new()
                                                         .secondary()
-                                                        .w(px(88.))
-                                                        .h(px(12.))
+                                                        .w(ui_rem(88.))
+                                                        .h(ui_rem(12.))
                                                         .rounded_sm(),
                                                 ),
                                         )
-                                        .child(Skeleton::new().w_full().h(px(8.)).rounded_full())
+                                        .child(
+                                            Skeleton::new()
+                                                .w_full()
+                                                .h(ui_rem(8.))
+                                                .rounded_full(),
+                                        )
                                         .child(
                                             div()
                                                 .w_full()
@@ -872,22 +877,22 @@ impl ServerSettingsView {
                                                                 .child(
                                                                     Skeleton::new()
                                                                         .secondary()
-                                                                        .w(px(48.))
-                                                                        .h(px(12.))
+                                                                        .w(ui_rem(48.))
+                                                                        .h(ui_rem(12.))
                                                                         .rounded_sm(),
                                                                 )
                                                                 .child(
                                                                     Skeleton::new()
                                                                         .secondary()
-                                                                        .w(px(28.))
-                                                                        .h(px(12.))
+                                                                        .w(ui_rem(28.))
+                                                                        .h(ui_rem(12.))
                                                                         .rounded_sm(),
                                                                 ),
                                                         )
                                                         .child(
                                                             Skeleton::new()
                                                                 .w_full()
-                                                                .h(px(4.))
+                                                                .h(ui_rem(4.))
                                                                 .rounded_full(),
                                                         )
                                                 })),
@@ -1095,11 +1100,13 @@ impl Render for ServerSettingsView {
 
         self.sync_selected_page(requested_tab, &visible_tabs, cx);
 
-        let mut settings = Settings::new("server-admin-settings")
+        let ui_scale_pct = u32::from(self.store.read(cx).ui_scale().percent());
+        let (sidebar_w, sidebar_range) = scaled_settings_sidebar(cx);
+        let mut settings = Settings::new(("server-admin-settings", ui_scale_pct))
             .state(&self.settings_state)
             .with_group_variant(GroupBoxVariant::Outline)
-            .sidebar_width(SETTINGS_SIDEBAR_WIDTH)
-            .sidebar_size_range(SETTINGS_SIDEBAR_MIN_WIDTH..SETTINGS_SIDEBAR_MAX_WIDTH)
+            .sidebar_width(sidebar_w)
+            .sidebar_size_range(sidebar_range)
             .section(general_section);
 
         if !community_pages.is_empty() {
@@ -1139,7 +1146,7 @@ impl Render for ServerSettingsView {
                             .child(section_heading(t!("app.server_settings.title")).flex_shrink_0())
                             .child(secondary_tag(
                                 div()
-                                    .max_w(px(260.))
+                                    .max_w(ui_rem(260.))
                                     .truncate()
                                     .child(snap.server_name.clone()),
                             )),
@@ -1222,7 +1229,7 @@ impl Render for ServerSettingsView {
                                 .absolute()
                                 .top_0()
                                 .right_4()
-                                .h(px(56.))
+                                .h(ui_rem(56.))
                                 .flex()
                                 .items_center()
                                 .child(hover_labeled_button(
@@ -1260,7 +1267,7 @@ fn format_middle_ellipsized_fingerprint(fp: &str) -> String {
 fn metric_kpi(label: SharedString, value: String, cx: &App) -> impl IntoElement {
     compact_card(cx)
         .flex_1()
-        .min_w(px(136.))
+        .min_w(ui_rem(136.))
         .gap_1()
         .child(meta_text(label, cx))
         .child(modal_heading(value).font_features(tabular_numerals()))
@@ -1270,14 +1277,14 @@ fn metric_kpi(label: SharedString, value: String, cx: &App) -> impl IntoElement 
 fn metric_kpi_skeleton(cx: &App) -> impl IntoElement {
     compact_card(cx)
         .flex_1()
-        .min_w(px(136.))
+        .min_w(ui_rem(136.))
         .gap_2()
         .child(
             Skeleton::new()
                 .secondary()
-                .w(px(84.))
-                .h(px(12.))
+                .w(ui_rem(84.))
+                .h(ui_rem(12.))
                 .rounded_sm(),
         )
-        .child(Skeleton::new().w(px(54.)).h(px(22.)).rounded_sm())
+        .child(Skeleton::new().w(ui_rem(54.)).h(ui_rem(22.)).rounded_sm())
 }

@@ -6,9 +6,7 @@
 //! image transcoding remain unit-testable without a window.
 
 use crate::ui::components::hover::{HoverButtonKind, hover_button};
-use crate::ui::dialogs::{
-    STANDARD_DIALOG_WIDTH, standard_dialog_footer_loading, standard_dialog_loading,
-};
+use crate::ui::dialogs::{standard_dialog_footer_loading, standard_dialog_loading};
 use client_core::model::{AppError, AvatarImageFormat, AvatarUploadInput, MAX_AVATAR_UPLOAD_BYTES};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -837,25 +835,20 @@ pub fn open_avatar_cropper_dialog(
         let cropper_confirm = cropper.clone();
         let on_confirm = Rc::clone(&on_confirm);
 
-        standard_dialog_loading(
-            dialog.w(STANDARD_DIALOG_WIDTH),
-            title.clone(),
-            None,
-            exporting,
-            cropper.clone(),
+        standard_dialog_loading(dialog, title.clone(), None, exporting, cropper.clone(), cx).footer(
+            standard_dialog_footer_loading(
+                "avatar-crop-cancel",
+                "avatar-crop-confirm",
+                confirm_label.clone(),
+                ButtonVariant::Primary,
+                exporting,
+                move |window, cx| {
+                    cropper_confirm.update(cx, |view, cx| {
+                        view.start_export(output_size, Rc::clone(&on_confirm), window, cx);
+                    });
+                },
+            ),
         )
-        .footer(standard_dialog_footer_loading(
-            "avatar-crop-cancel",
-            "avatar-crop-confirm",
-            confirm_label.clone(),
-            ButtonVariant::Primary,
-            exporting,
-            move |window, cx| {
-                cropper_confirm.update(cx, |view, cx| {
-                    view.start_export(output_size, Rc::clone(&on_confirm), window, cx);
-                });
-            },
-        ))
     });
 }
 

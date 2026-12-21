@@ -10,7 +10,7 @@ use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
     open_rename_member_dialog,
 };
-use crate::ui::tokens::POPOVER_WIDTH;
+use crate::ui::tokens::{POPOVER_WIDTH, ui_px, ui_rem};
 use client_core::model::{
     ActivityPrivacy, AuthSource, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
     ServerSnapshot, SnowflakeId,
@@ -117,8 +117,8 @@ pub fn render_local_user_audio_controls(
             let store = store.clone();
             move |btn| {
                 btn.xsmall()
-                    .h(px(20.))
-                    .w(px(20.))
+                    .h(ui_rem(20.))
+                    .w(ui_rem(20.))
                     .p_0()
                     .accessibility_label(if mic_muted {
                         t!("app.voice.local_unmute_user")
@@ -153,8 +153,8 @@ pub fn render_local_user_audio_controls(
             let store = store.clone();
             move |btn| {
                 btn.xsmall()
-                    .h(px(20.))
-                    .w(px(20.))
+                    .h(ui_rem(20.))
+                    .w(ui_rem(20.))
                     .p_0()
                     .accessibility_label(if desktop_muted {
                         t!("app.voice.local_unmute_user")
@@ -236,11 +236,13 @@ pub fn render_local_user_audio_controls(
                                     .small()
                                     .flex_shrink_0(),
                                 )
-                                .child(div().line_height(px(16.)).text_xs().child(if all_muted {
-                                    t!("app.voice.local_unmute_user")
-                                } else {
-                                    t!("app.voice.local_mute_user")
-                                })),
+                                .child(div().line_height(ui_rem(16.)).text_xs().child(
+                                    if all_muted {
+                                        t!("app.voice.local_unmute_user")
+                                    } else {
+                                        t!("app.voice.local_mute_user")
+                                    },
+                                )),
                         )
                         .on_click(move |_, _, cx| {
                             with_store(&store, cx, |s, cx| {
@@ -440,7 +442,7 @@ pub fn render_member_context_menu(
                             avatar_with_status(
                                 &nick,
                                 avatar_image,
-                                Size::Size(px(36.)),
+                                Size::Size(ui_px(36., cx)),
                                 Some(status),
                                 SpeakingRing::None,
                                 cx,
@@ -471,7 +473,7 @@ pub fn render_member_context_menu(
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .line_height(px(20.))
+                                                .line_height(ui_rem(20.))
                                                 .truncate()
                                                 .text_sm()
                                                 .font_semibold()
@@ -486,7 +488,7 @@ pub fn render_member_context_menu(
                                 )
                                 .child(
                                     div()
-                                        .line_height(px(16.))
+                                        .line_height(ui_rem(16.))
                                         .text_xs()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(presence_label(status)),
@@ -502,7 +504,7 @@ pub fn render_member_context_menu(
                                 .into_any_element()
                         } else {
                             div()
-                                .line_height(px(16.))
+                                .line_height(ui_rem(16.))
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(text)
@@ -526,7 +528,7 @@ pub fn render_member_context_menu(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .line_height(px(16.))
+                                                    .line_height(ui_rem(16.))
                                                     .truncate()
                                                     .text_xs()
                                                     .text_color(cx.theme().success)

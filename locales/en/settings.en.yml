@@ -108,6 +108,8 @@ app:
     language_label: "Language"
     lang_en: "English"
     lang_zh_cn: "简体中文"
+    ui_scale_label: "Interface Scale"
+    ui_scale_desc: "Adjust interface and text size on this device."
     close_behavior_label: "When Closing Window"
     close_behavior_desc: "Choose what happens when closing the main window."
     close_behavior_ask: "Ask Every Time"

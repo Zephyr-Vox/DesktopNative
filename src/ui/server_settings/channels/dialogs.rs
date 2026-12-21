@@ -51,7 +51,7 @@ impl ServerSettingsView {
             let body_save = body.clone();
             let store_save = store.clone();
             let view_save = view.clone();
-            standard_dialog_loading(dialog, title.clone(), None, loading, body.clone()).footer(
+            standard_dialog_loading(dialog, title.clone(), None, loading, body.clone(), cx).footer(
                 standard_dialog_footer_loading(
                     "new-group-cancel",
                     "new-group-confirm",
@@ -152,6 +152,7 @@ impl ServerSettingsView {
                 group_desc.clone(),
                 loading,
                 body.clone(),
+                cx,
             )
             .footer(standard_dialog_footer_loading(
                 "new-ch-cancel",
