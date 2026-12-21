@@ -12,7 +12,6 @@
 pub mod activity;
 pub mod audio_devices;
 pub mod autostart;
-pub mod browser;
 pub mod console;
 pub mod desktop_capture;
 pub mod hotkeys;
@@ -20,6 +19,7 @@ pub mod notifications;
 pub mod power;
 pub mod resources;
 pub mod secrets;
+pub mod shell;
 pub mod storage;
 pub mod tray;
 pub mod uninstall;
@@ -39,7 +39,6 @@ pub use activity::{
 pub use audio_devices::CpalAudioDeviceEnumerator;
 pub use audio_devices::{AudioDeviceEnumerator, AudioDeviceInventory, StubAudioDeviceEnumerator};
 pub use autostart::{AutostartManager, NoopAutostartManager};
-pub use browser::open_url;
 pub use console::{apply_hide_startup_console, is_startup_console_control_supported};
 pub use desktop_capture::{
     DesktopCaptureCapabilities, DesktopCaptureEnumerator, StubDesktopCaptureEnumerator,
@@ -53,6 +52,7 @@ pub use resources::{RESOURCES_DIR_ENV, resolve_resource_file, resource_root_cand
 pub use secrets::{
     FileSecretStore, MemorySecretStore, SecretStore, StoredTokenPair, StoredZephyrPassSession,
 };
+pub use shell::{open_path, open_url};
 pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,
     write_file_atomic,

@@ -98,7 +98,7 @@ pub trait ClientRuntime: Send + Sync + 'static {
     fn set_active_server(&self, server_id: &str);
 
     /// Opens a validated `http://` or `https://` URL in the OS default web browser.
-    fn open_external_url(&self, url: String) -> Result<(), AppError>;
+    fn open_external_url(&self, url: String) -> BoxFuture<'_, Result<(), AppError>>;
 
     // -----------------------------------------------------------------------
     // ZephyrPass OAuth 2.0 & Server Onboarding RPCs
@@ -581,10 +581,12 @@ pub trait ClientRuntime: Send + Sync + 'static {
 
     /// Schedules the staged update package to apply as soon as this process exits and relaunch
     /// the updated application. The caller should initiate graceful app shutdown immediately on `Ok(())`.
-    fn schedule_apply_pending_update_and_restart(&self) -> Result<(), AppError> {
-        Err(AppError::Internal(
-            "automatic updates are not supported in this runtime".into(),
-        ))
+    fn schedule_apply_pending_update_and_restart(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async {
+            Err(AppError::Internal(
+                "automatic updates are not supported in this runtime".into(),
+            ))
+        })
     }
 
     // -----------------------------------------------------------------------

@@ -697,15 +697,21 @@ impl AppStore {
             TrayAction::RestoreWindow => {
                 let host = self.window_host();
                 let store = cx.entity();
-                cx.defer(move |cx| {
-                    host.open_or_restore_main_window(&store, cx);
-                });
+                cx.spawn(async move |_weak, cx| {
+                    cx.update(|cx| {
+                        host.open_or_restore_main_window(&store, cx);
+                    });
+                })
+                .detach();
             }
             TrayAction::QuitApplication => {
                 let host = self.window_host();
-                cx.defer(move |cx| {
-                    host.quit_application(cx);
-                });
+                cx.spawn(async move |_weak, cx| {
+                    cx.update(|cx| {
+                        host.quit_application(cx);
+                    });
+                })
+                .detach();
             }
         }
     }
@@ -1149,36 +1155,50 @@ impl AppStore {
         if self.is_pending(&PendingOp::ApplyUpdate) {
             return;
         }
-        match self.runtime.schedule_apply_pending_update_and_restart() {
-            Ok(()) => {
-                self.in_flight.insert(PendingOp::ApplyUpdate);
-                cx.notify();
-                let host = self.window_host();
-                cx.defer(move |cx| {
-                    host.quit_application(cx);
-                });
+        self.in_flight.insert(PendingOp::ApplyUpdate);
+        cx.notify();
+
+        let runtime = Arc::clone(&self.runtime);
+        let host = self.window_host();
+        cx.spawn_in(window, async move |weak, cx| {
+            let result = runtime.schedule_apply_pending_update_and_restart().await;
+            match result {
+                Ok(()) => {
+                    let _ = cx.update(|_window, cx| {
+                        host.quit_application(cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = weak.update_in(cx, |this, window, cx| {
+                        this.in_flight.remove(&PendingOp::ApplyUpdate);
+                        window.push_notification(
+                            Notification::error(
+                                t!(
+                                    "app.personal_settings.update_apply_failed",
+                                    error = error_message(&err)
+                                )
+                                .to_string(),
+                            ),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                }
             }
-            Err(err) => {
-                window.push_notification(
-                    Notification::error(
-                        t!(
-                            "app.personal_settings.update_apply_failed",
-                            error = error_message(&err)
-                        )
-                        .to_string(),
-                    ),
-                    cx,
-                );
-            }
-        }
+        })
+        .detach();
     }
 
-    /// Updates whether the startup command-line console window is hidden, applies it immediately
-    /// on Windows, and persists the preference.
+    /// Updates whether the startup command-line console window is hidden, applies it asynchronously
+    /// on Windows so focus transitions never re-enter GPUI's `App` borrow, and persists the preference.
     pub fn set_hide_startup_console(&mut self, hide: bool, cx: &mut Context<Self>) {
         if self.hide_startup_console != hide {
             self.hide_startup_console = hide;
-            client_platform::apply_hide_startup_console(hide);
+            cx.background_executor()
+                .spawn(async move {
+                    client_platform::apply_hide_startup_console(hide);
+                })
+                .detach();
             tracing::info!(
                 target: "desktop_native::logging",
                 hide_startup_console = hide,
@@ -1212,7 +1232,8 @@ impl AppStore {
         .detach();
     }
 
-    /// Opens the local diagnostic logs directory in the operating system's file manager.
+    /// Opens the local diagnostic logs directory in the operating system's file manager on a
+    /// background thread so Win32 `ShellExecuteW` never re-enters GPUI's active `App` borrow.
     pub fn open_logs_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = logging::logs_dir() else {
             window.push_notification(
@@ -1221,20 +1242,34 @@ impl AppStore {
             );
             return;
         };
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            tracing::warn!(
-                target: "desktop_native::logging",
-                path = %dir.display(),
-                %err,
-                "failed to create logs directory before opening"
-            );
-            window.push_notification(
-                Notification::error(t!("app.personal_settings.logs_unavailable").to_string()),
-                cx,
-            );
-            return;
-        }
-        cx.open_with_system(&dir);
+        cx.spawn_in(window, async move |weak, cx| {
+            let open_dir = dir.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::create_dir_all(&open_dir)
+                        .map_err(|err| format!("create logs directory: {err}"))?;
+                    client_platform::open_path(&open_dir).map_err(|err| err.to_string())
+                })
+                .await;
+            if let Err(err) = result {
+                tracing::warn!(
+                    target: "desktop_native::logging",
+                    path = %dir.display(),
+                    %err,
+                    "failed to open logs directory"
+                );
+                let _ = weak.update_in(cx, |_this, window, cx| {
+                    window.push_notification(
+                        Notification::error(
+                            t!("app.personal_settings.logs_unavailable").to_string(),
+                        ),
+                        cx,
+                    );
+                });
+            }
+        })
+        .detach();
     }
 
     /// Prompts the user for a destination `.zip` path and exports all persisted logs plus a

@@ -223,12 +223,17 @@ impl ZephyrPassManager {
             }
         }
 
-        if let Err(err) = open_url(authorize_url.as_str()) {
+        let url_to_open = authorize_url.as_str().to_owned();
+        let open_res = tokio::task::spawn_blocking(move || open_url(&url_to_open))
+            .await
+            .map_err(|err| AppError::ZephyrPassAuthFailed(err.to_string()))
+            .and_then(|res| res.map_err(|err| AppError::ZephyrPassAuthFailed(err.to_string())));
+        if let Err(err) = open_res {
             self.pending_cancels
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&normalized_issuer);
-            return Err(AppError::ZephyrPassAuthFailed(err.to_string()));
+            return Err(err);
         }
 
         let code_res = loopback

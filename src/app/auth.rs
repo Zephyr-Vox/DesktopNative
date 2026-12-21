@@ -12,13 +12,21 @@ use client_core::runtime::LocalAudioCommand;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::{Context, PathPromptOptions, Window};
 use rust_i18n::t;
+use std::sync::Arc;
 
 impl AppStore {
     /// Opens a validated `http://` or `https://` URL in the OS default browser.
-    pub fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(err) = self.runtime.open_external_url(url.to_owned()) {
-            self.handle_error(err, window, cx);
-        }
+    pub fn open_external_url(&self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let runtime = Arc::clone(&self.runtime);
+        let url = url.to_owned();
+        cx.spawn_in(window, async move |weak, cx| {
+            if let Err(err) = runtime.open_external_url(url).await {
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.handle_error(err, window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Launches an interactive browser OAuth 2.0 + PKCE login flow for `issuer`.

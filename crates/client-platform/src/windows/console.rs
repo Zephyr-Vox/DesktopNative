@@ -2,6 +2,7 @@
 
 use crate::windows::win32::to_wide_null;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Console::{
     AllocConsole, CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, FreeConsole, GetConsoleMode,
@@ -23,11 +24,16 @@ struct ConsoleState {
 static CONSOLE_STATE: Mutex<ConsoleState> = Mutex::new(ConsoleState {
     allocated_by_app: false,
 });
+static DESIRED_HIDE: AtomicBool = AtomicBool::new(false);
 
 /// Shows or hides the process console window on Windows.
+///
+/// Always converges to the most recent requested visibility even when invoked concurrently from
+/// background tasks after rapid UI switch toggles.
 pub(crate) fn apply_hide_startup_console(hide: bool) {
+    DESIRED_HIDE.store(hide, Ordering::Release);
     let mut state = CONSOLE_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if hide {
+    if DESIRED_HIDE.load(Ordering::Acquire) {
         hide_console(&mut state);
     } else {
         show_console(&mut state);

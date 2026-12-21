@@ -407,8 +407,13 @@ impl ClientRuntime for SdkRuntime {
         }
     }
 
-    fn open_external_url(&self, url: String) -> Result<(), AppError> {
-        client_platform::open_url(&url).map_err(|err| AppError::Internal(err.to_string()))
+    fn open_external_url(&self, url: String) -> BoxFuture<'_, Result<(), AppError>> {
+        on_tokio(&self.shared, async move {
+            tokio::task::spawn_blocking(move || client_platform::open_url(&url))
+                .await
+                .map_err(|err| AppError::Internal(err.to_string()))?
+                .map_err(|err| AppError::Internal(err.to_string()))
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -2224,11 +2229,17 @@ impl ClientRuntime for SdkRuntime {
         self.shared.updater.trigger_check(&self.shared);
     }
 
-    fn schedule_apply_pending_update_and_restart(&self) -> Result<(), AppError> {
-        let preference = self.shared.settings.snapshot().update_source;
-        self.shared
-            .updater
-            .schedule_apply_pending_update_and_restart(preference)
+    fn schedule_apply_pending_update_and_restart(&self) -> BoxFuture<'_, Result<(), AppError>> {
+        let shared = Arc::clone(&self.shared);
+        on_tokio(&self.shared, async move {
+            let preference = shared.settings.snapshot().update_source;
+            let updater = Arc::clone(&shared.updater);
+            tokio::task::spawn_blocking(move || {
+                updater.schedule_apply_pending_update_and_restart(preference)
+            })
+            .await
+            .map_err(|err| AppError::Internal(err.to_string()))?
+        })
     }
 }
 

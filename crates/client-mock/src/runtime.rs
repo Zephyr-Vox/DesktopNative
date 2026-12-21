@@ -477,16 +477,18 @@ impl ClientRuntime for MockRuntime {
         Box::pin(async {})
     }
 
-    fn open_external_url(&self, url: String) -> Result<(), AppError> {
-        if url.bytes().any(|b| b.is_ascii_control()) {
-            return Err(AppError::InvalidInput);
-        }
-        let trimmed = url.trim();
-        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            Ok(())
-        } else {
-            Err(AppError::InvalidInput)
-        }
+    fn open_external_url(&self, url: String) -> BoxFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if url.bytes().any(|b| b.is_ascii_control()) {
+                return Err(AppError::InvalidInput);
+            }
+            let trimmed = url.trim();
+            if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+                Ok(())
+            } else {
+                Err(AppError::InvalidInput)
+            }
+        })
     }
 
     fn start_zephyrpass_login(

@@ -382,7 +382,18 @@ impl DesktopWindowHost for PlatformWindowHost {
             window.set_window_title("ZephyrVox");
             let close_store = store.clone();
             window.on_window_should_close(cx, move |window, cx| {
-                handle_window_close_request(&close_store, window, cx);
+                // Schedule close handling onto the next event-loop tick so `WM_CLOSE` returns
+                // cleanly before activating/minimizing/destroying the window or opening a dialog.
+                let window_handle = window.window_handle();
+                let store = close_store.clone();
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            handle_window_close_request(&store, window, cx);
+                        });
+                    });
+                })
+                .detach();
                 false
             });
             cx.new(|cx| RootView::new(store, window, cx))
