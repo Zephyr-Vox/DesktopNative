@@ -1,4 +1,4 @@
-//! Far-left 56px server switcher rail for client-local multi-community navigation.
+//! Far-left 64px server switcher rail for client-local multi-community navigation.
 
 use crate::app::{
     ActiveOverlay, AppSettingsTab, AppStore, PendingOp, ServerContextMenu, with_store,
@@ -24,13 +24,16 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-/// Uniform square tile dimension (`38x38px`) shared by server switcher items and bottom rail tools.
-const RAIL_TILE_SIZE: gpui_kit::Pixels = px(38.);
+/// Uniform square tile dimension (`40x40px`) shared by server switcher items and bottom rail tools.
+const RAIL_TILE_SIZE: gpui_kit::Pixels = px(40.);
+
+/// Uniform icon glyph size (`20px`) inside rail tool buttons (`1:2` proportion with `RAIL_TILE_SIZE`).
+const RAIL_TOOL_ICON_SIZE: gpui_kit::Pixels = px(20.);
 
 /// Width of the bottom-left ZephyrPass account popover.
 const ZEPHYRPASS_POPOVER_WIDTH: gpui_kit::Pixels = px(256.);
 
-/// Renders the fixed 56px server switcher rail on the far left of the window.
+/// Renders the fixed 64px server switcher rail on the far left of the window.
 pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElement {
     let state = store.read(cx);
     let servers = state.servers().to_vec();
@@ -66,7 +69,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                 .flex_1()
                 .w_full()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .overflow_y_scrollbar()
                 .children(servers.into_iter().enumerate().map(|(idx, srv)| {
                     let is_active = srv.id == active_id;
@@ -121,17 +124,6 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 });
                             }
                         })
-                        .when(is_active, |this| {
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .w(px(3.))
-                                    .h(px(24.))
-                                    .rounded_r_full()
-                                    .bg(cx.theme().primary),
-                            )
-                        })
                         .child({
                             hover_surface(("server-rail-tile", idx), move |t, cx| {
                                 let bg = if is_active {
@@ -148,56 +140,75 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                         t,
                                     )
                                 };
+                                let ring_color = if is_active {
+                                    cx.theme().primary
+                                } else {
+                                    lerp_oklab(cx.theme().transparent, cx.theme().border, t)
+                                };
+                                // Symmetric concentric outer ring (`40px` tile + `2px` gap + `2px`
+                                // stroke = `48px` box, `8 + 2 + 2 = 12px` radius) so the active
+                                // indicator stays optically centered inside the `64px` rail.
                                 div()
                                     .id(("server-rail-tile", idx))
-                                    .relative()
-                                    .size(RAIL_TILE_SIZE)
-                                    .rounded_lg()
-                                    .child(server_icon_view(
-                                        &display_name_tile,
-                                        icon_image.clone(),
-                                        RAIL_TILE_SIZE,
-                                        bg,
-                                        fg,
-                                    ))
-                                    .when_some(badge_color, |this, color| {
-                                        this.child(
-                                            div()
-                                                .absolute()
-                                                .top(px(-2.))
-                                                .right(px(-2.))
-                                                .size(px(10.))
-                                                .rounded_full()
-                                                .bg(color)
-                                                .border_2()
-                                                .border_color(cx.theme().title_bar),
-                                        )
-                                    })
+                                    .p(px(2.))
+                                    .rounded(px(12.))
+                                    .border_2()
+                                    .border_color(ring_color)
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .size(RAIL_TILE_SIZE)
+                                            .rounded_lg()
+                                            .child(server_icon_view(
+                                                &display_name_tile,
+                                                icon_image.clone(),
+                                                RAIL_TILE_SIZE,
+                                                bg,
+                                                fg,
+                                            ))
+                                            .when_some(badge_color, |this, color| {
+                                                this.child(
+                                                    div()
+                                                        .absolute()
+                                                        .top(px(-2.))
+                                                        .right(px(-2.))
+                                                        .size(px(10.))
+                                                        .rounded_full()
+                                                        .bg(color)
+                                                        .border_2()
+                                                        .border_color(cx.theme().title_bar),
+                                                )
+                                            }),
+                                    )
                             })
                             .enabled(!is_active)
                         })
                 }))
                 .child({
                     let store = store.clone();
-                    hover_button("rail-add-server", HoverButtonKind::Outline, move |btn| {
-                        btn.size(RAIL_TILE_SIZE)
-                            .rounded_lg()
-                            .icon(Icon::new(IconName::Plus).size(px(18.)))
-                            .tooltip(t!("app.rail.add_server"))
-                            .on_click(move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.set_overlay(ActiveOverlay::AddServer, cx);
-                                });
-                            })
-                    })
+                    div().p(px(4.)).child(hover_button(
+                        "rail-add-server",
+                        HoverButtonKind::Outline,
+                        move |btn| {
+                            btn.size(RAIL_TILE_SIZE)
+                                .rounded_lg()
+                                .icon(Icon::new(IconName::Plus).size(RAIL_TOOL_ICON_SIZE))
+                                .tooltip(t!("app.rail.add_server"))
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_overlay(ActiveOverlay::AddServer, cx);
+                                    });
+                                })
+                        },
+                    ))
                 }),
         )
         .child(
             v_flex()
                 .w_full()
                 .items_center()
-                .gap_0()
-                .pt_1()
+                .gap_1()
+                .pt_2()
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .map(|this| {
@@ -215,7 +226,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                                 move |btn| {
                                     btn.size(RAIL_TILE_SIZE)
                                         .rounded_lg()
-                                        .icon(Icon::new(IconName::Bug).size(px(18.)))
+                                        .icon(Icon::new(IconName::Bug).size(RAIL_TOOL_ICON_SIZE))
                                         .tooltip(t!("app.rail.debug_panel"))
                                         .on_click(move |_, _, cx| {
                                             with_store(&store, cx, |s, cx| {
@@ -236,7 +247,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                     hover_button("rail-theme-toggle", HoverButtonKind::RailTool, move |btn| {
                         btn.size(RAIL_TILE_SIZE)
                             .rounded_lg()
-                            .icon(Icon::new(theme_icon).size(px(18.)))
+                            .icon(Icon::new(theme_icon).size(RAIL_TOOL_ICON_SIZE))
                             .tooltip(t!("app.title_bar.toggle_theme"))
                             .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
@@ -262,7 +273,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             move |btn| {
                                 btn.size(RAIL_TILE_SIZE)
                                     .rounded_lg()
-                                    .icon(Icon::new(IconName::Settings).size(px(18.)))
+                                    .icon(Icon::new(IconName::Settings).size(RAIL_TOOL_ICON_SIZE))
                                     .tooltip(t!("app.rail.app_settings"))
                                     .on_click(move |_, _, cx| {
                                         with_store(&store, cx, |s, cx| {
@@ -278,8 +289,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, cx: &App) -> impl IntoElemen
                             this.child(
                                 div()
                                     .absolute()
-                                    .top(px(4.))
-                                    .right(px(4.))
+                                    .top(px(5.))
+                                    .right(px(5.))
                                     .size(px(9.))
                                     .rounded_full()
                                     .bg(cx.theme().primary)
@@ -590,7 +601,7 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
         user_avatar(
             &sess.profile.nickname,
             avatar_image,
-            Size::Size(px(24.)),
+            Size::Size(px(28.)),
             cx,
         )
         .into_any_element()
@@ -629,7 +640,7 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
                         if let Some(avatar) = trigger_avatar {
                             btn.p_0().child(avatar)
                         } else {
-                            btn.icon(Icon::new(IconName::CircleUser).size(px(18.)))
+                            btn.icon(Icon::new(IconName::CircleUser).size(RAIL_TOOL_ICON_SIZE))
                         }
                     },
                 ))
@@ -640,12 +651,12 @@ fn render_zephyrpass_rail_slot(store: &Entity<AppStore>, cx: &App) -> impl IntoE
                             .absolute()
                             .map(|d| {
                                 if is_signed_in {
-                                    d.bottom(px(4.))
+                                    d.bottom(px(3.))
                                 } else {
-                                    d.top(px(4.))
+                                    d.top(px(5.))
                                 }
                             })
-                            .right(px(4.))
+                            .right(px(3.))
                             .size(px(9.))
                             .rounded_full()
                             .bg(color)

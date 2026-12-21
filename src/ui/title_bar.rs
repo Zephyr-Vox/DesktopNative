@@ -1,11 +1,13 @@
 //! Custom cross-platform desktop window title bar built on `gpui-kit`'s native `TitleBar`.
 
 use crate::app::{ActiveOverlay, AppStore, with_store};
-use crate::ui::components::{HoverButtonKind, IconLabel, hover_button};
+use crate::ui::components::{HoverButtonKind, hover_button};
 use crate::ui::dialogs::handle_window_close_request;
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, TitleBar, h_flex, spinner::Spinner};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar, h_flex, spinner::Spinner,
+};
 use gpui_kit::{
     App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
     Styled as _, div, prelude::FluentBuilder as _, px,
@@ -70,18 +72,39 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                 .mr_2()
                 .overflow_hidden()
                 .child(
-                    div().flex_shrink_0().child(
-                        IconLabel::new(IconName::AudioLines, t!("app.name"))
-                            .xsmall()
-                            .icon_color(cx.theme().primary)
-                            .text_color(cx.theme().foreground)
-                            .font_semibold()
-                            .no_truncate(),
-                    ),
+                    h_flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            // Lucide `audio-lines` sits ~0.5 viewBox units high and MiSans Latin
+                            // cap-height sits ~0.75px below the 16px line-box midpoint; a +1px
+                            // optical nudge locks the waveform midline onto "ZephyrVox".
+                            div()
+                                .relative()
+                                .top(px(1.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    Icon::new(IconName::AudioLines)
+                                        .size(px(14.))
+                                        .text_color(cx.theme().primary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .line_height(px(16.))
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().foreground)
+                                .child(t!("app.name")),
+                        ),
                 )
                 .when_some(context_label, |row, label| {
                     row.child(
                         div()
+                            .line_height(px(16.))
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .flex_shrink_0()
@@ -177,6 +200,7 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                         HoverButtonKind::Ghost,
                                         move |btn| {
                                             btn.xsmall()
+                                                .px_2()
                                                 .tooltip(if voice_validating {
                                                     t!("app.voice.validating_path")
                                                 } else {

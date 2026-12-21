@@ -23,10 +23,10 @@ pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
 pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
 
 /// Minimum desktop window width (`1360px`) derived from the widest fixed layouts:
-/// - Main 3-column workspace (`56 + 256 + 272 = 584px`) plus the full floating voice
-///   capsule (`~671px` + `32px` margins = `703px`, total `1287px`).
-/// - Server Settings Channels & ACL 3-column workspace (`236..260px` sidebar + `32px`
-///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1117..1141px`).
+/// - Main 3-column workspace (`64 + 256 + 272 = 592px`) plus the full floating voice
+///   capsule (`~671px` + `32px` margins = `703px`, total `1295px`).
+/// - Server Settings Channels & ACL 3-column workspace (`268..320px` sidebar + `32px`
+///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1148..1200px`).
 /// - Server Settings Members table (`237 + 32 + 34 + 32 + 196 + 348 = 879px` fixed plus
 ///   comfortable display-name width) and 5 single-row Metrics KPI cards (`1031px`).
 ///
@@ -42,14 +42,14 @@ pub const WINDOW_MIN_HEIGHT: Pixels = px(720.);
 /// Unified height for primary panel headers across the workspace and settings overlays.
 pub const HEADER_HEIGHT: Pixels = px(48.);
 
-/// Fixed height for the bottom self-user status bar (aligned with `SERVER_RAIL_WIDTH`).
+/// Fixed height for the bottom self-user status bar.
 pub const SELF_BAR_HEIGHT: Pixels = px(56.);
 
 /// Fixed height for two-line member directory rows.
 pub const MEMBER_ROW_HEIGHT: Pixels = px(44.);
 
 /// Fixed width for the far-left server switcher rail.
-pub const SERVER_RAIL_WIDTH: Pixels = px(56.);
+pub const SERVER_RAIL_WIDTH: Pixels = px(64.);
 
 /// Fixed width for the left channel tree sidebar.
 pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(256.);
@@ -58,14 +58,14 @@ pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(256.);
 pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(272.);
 
 /// Default width for the resizable `Settings` navigation sidebar.
-pub const SETTINGS_SIDEBAR_WIDTH: Pixels = px(236.);
+pub const SETTINGS_SIDEBAR_WIDTH: Pixels = px(268.);
 
 /// Lower resize bound for the `Settings` navigation sidebar so navigation labels stay legible.
-pub const SETTINGS_SIDEBAR_MIN_WIDTH: Pixels = px(180.);
+pub const SETTINGS_SIDEBAR_MIN_WIDTH: Pixels = px(200.);
 
 /// Upper resize bound for the `Settings` navigation sidebar so dragging it wider cannot
 /// crush the 3-column Channels/ACL workspace or Members table at [`WINDOW_MIN_WIDTH`].
-pub const SETTINGS_SIDEBAR_MAX_WIDTH: Pixels = px(260.);
+pub const SETTINGS_SIDEBAR_MAX_WIDTH: Pixels = px(320.);
 
 /// Fixed width for the docked Stage-1 UI Debug Panel (`F12`).
 pub const DEBUG_PANEL_WIDTH: Pixels = px(276.);
