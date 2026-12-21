@@ -103,6 +103,21 @@ impl RecordingSettings {
         self.auto_record_channels.retain(|_, set| !set.is_empty());
     }
 
+    /// Returns `true` when all parameters consumed by the audio recorder engine (`output_dir`,
+    /// pre-record window, bitrate, duration/storage limits, desktop mix) match `other`.
+    ///
+    /// Excludes `auto_record_channels`, which is evaluated exclusively by the session coordinator
+    /// on voice channel entry and never needs to reconfigure the recorder thread.
+    pub fn engine_config_eq(&self, other: &Self) -> bool {
+        self.save_dir == other.save_dir
+            && self.pre_record_enabled == other.pre_record_enabled
+            && self.pre_record_secs == other.pre_record_secs
+            && self.bitrate_kbps == other.bitrate_kbps
+            && self.max_duration_secs == other.max_duration_secs
+            && self.max_storage_mb == other.max_storage_mb
+            && self.include_desktop_audio == other.include_desktop_audio
+    }
+
     /// Returns the configured maximum storage quota in bytes.
     pub const fn max_storage_bytes(&self) -> u64 {
         self.max_storage_mb.saturating_mul(1024 * 1024)

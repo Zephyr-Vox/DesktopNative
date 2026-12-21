@@ -27,8 +27,8 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT, h_flex,
-    scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT,
+    h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -795,6 +795,7 @@ fn render_floating_voice_capsule(
                 .child({
                     let store_btn = store.clone();
                     let record_open = active_flyout == Some(CapsuleFlyout::Record);
+                    let leaving_voice = store.read(cx).is_pending(&PendingOp::VoiceLeave);
                     let rec_status = store.read(cx).recording_status().clone();
                     let is_recording = rec_status.is_recording();
                     let (kind, icon, label) = match rec_status.elapsed_ms() {
@@ -815,9 +816,13 @@ fn render_floating_voice_capsule(
                         Anchor::BottomLeft,
                         store,
                         hover_expand_button("capsule-record", kind, icon, label, move |btn| {
-                            btn.on_click(move |_, _, cx| {
-                                with_store(&store_btn, cx, |s, cx| s.toggle_recording(cx));
-                            })
+                            btn.disabled(leaving_voice)
+                                .when(is_recording, |btn| {
+                                    btn.tooltip(t!("app.voice.stop_recording"))
+                                })
+                                .on_click(move |_, _, cx| {
+                                    with_store(&store_btn, cx, |s, cx| s.toggle_recording(cx));
+                                })
                         })
                         .keep_expanded(is_recording || record_open),
                         record_flyout,

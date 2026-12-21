@@ -11,17 +11,35 @@ pub const fn is_startup_console_control_supported() -> bool {
     cfg!(target_os = "windows")
 }
 
-/// Applies the user's startup console visibility preference (`true` = hidden, `false` = visible).
-///
-/// On Windows, takes effect immediately via Win32 console allocation/detachment; on other
-/// operating systems this is a safe no-op.
-pub fn apply_hide_startup_console(hide: bool) {
+/// Records the latest requested startup console visibility (`true` = hidden, `false` = visible)
+/// synchronously on the caller thread so subsequent [`sync_hide_startup_console`] calls executed
+/// on unordered background tasks always converge to the newest UI toggle state.
+pub fn set_desired_hide_startup_console(hide: bool) {
     #[cfg(target_os = "windows")]
     {
-        crate::windows::console::apply_hide_startup_console(hide);
+        crate::windows::console::set_desired_hide_startup_console(hide);
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = hide;
     }
+}
+
+/// Applies the latest desired startup console visibility set by [`set_desired_hide_startup_console`].
+///
+/// Safe to run on a background worker thread on Windows; no-op on other operating systems.
+pub fn sync_hide_startup_console() {
+    #[cfg(target_os = "windows")]
+    {
+        crate::windows::console::sync_hide_startup_console();
+    }
+}
+
+/// Applies the user's startup console visibility preference (`true` = hidden, `false` = visible).
+///
+/// On Windows, takes effect immediately via Win32 console allocation/detachment; on other
+/// operating systems this is a safe no-op.
+pub fn apply_hide_startup_console(hide: bool) {
+    set_desired_hide_startup_console(hide);
+    sync_hide_startup_console();
 }

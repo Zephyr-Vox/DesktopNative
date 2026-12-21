@@ -71,6 +71,33 @@ pub enum AppSettingsTab {
     About,
 }
 
+impl AppSettingsTab {
+    /// Returns the zero-based `Settings` page index corresponding to this tab.
+    pub const fn page_index(self) -> usize {
+        match self {
+            Self::Appearance => 0,
+            Self::Audio => 1,
+            Self::Recording => 2,
+            Self::ZephyrPass => 3,
+            Self::Developer => 4,
+            Self::About => 5,
+        }
+    }
+
+    /// Resolves a zero-based `Settings` page index back to its [`AppSettingsTab`].
+    pub const fn from_page_index(index: usize) -> Option<Self> {
+        match index {
+            0 => Some(Self::Appearance),
+            1 => Some(Self::Audio),
+            2 => Some(Self::Recording),
+            3 => Some(Self::ZephyrPass),
+            4 => Some(Self::Developer),
+            5 => Some(Self::About),
+            _ => None,
+        }
+    }
+}
+
 /// Tabs inside the per-server Account Settings overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountSettingsTab {
@@ -188,6 +215,7 @@ pub struct AppStore {
     pub(super) recording: RecordingSettings,
     pub(super) recording_status: RecordingStatus,
     pub(super) recording_stats: RecordingStorageStats,
+    pub(super) recording_stats_gen: u64,
     pub(super) default_recordings_dir: String,
     pub(super) pending_recording_notices: VecDeque<RecordingNotice>,
     pub(super) input_devices: Vec<AudioDeviceEntry>,
@@ -344,6 +372,7 @@ impl AppStore {
             recording: settings.recording,
             recording_status,
             recording_stats: RecordingStorageStats::default(),
+            recording_stats_gen: 0,
             default_recordings_dir,
             pending_recording_notices: VecDeque::new(),
             input_devices,
@@ -378,11 +407,6 @@ impl AppStore {
         store.sync_hotkey_bindings();
         store.runtime.send_audio_command(
             client_core::runtime::LocalAudioCommand::UpdateAudioSettings(store.local_audio.clone()),
-        );
-        store.runtime.send_audio_command(
-            client_core::runtime::LocalAudioCommand::UpdateRecordingSettings(
-                store.recording.clone(),
-            ),
         );
         if let Some(active_mix) = store.user_audio.get(&store.active_server_id) {
             for (&user_id, &audio) in active_mix {
@@ -1218,29 +1242,39 @@ impl AppStore {
 
         let runtime = Arc::clone(&self.runtime);
         let host = self.window_host();
-        cx.spawn_in(window, async move |weak, cx| {
+        let window_handle = window.window_handle();
+        // Run on app context (not window-bound `spawn_in`) so hiding to tray mid-operation still
+        // quits the process cleanly on success and clears `PendingOp::ApplyUpdate` on failure.
+        cx.spawn(async move |weak, cx| {
             let result = runtime.schedule_apply_pending_update_and_restart().await;
             match result {
                 Ok(()) => {
-                    let _ = cx.update(|_window, cx| {
+                    cx.update(|cx| {
                         host.quit_application(cx);
                     });
                 }
                 Err(err) => {
-                    let _ = weak.update_in(cx, |this, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
                         this.in_flight.remove(&PendingOp::ApplyUpdate);
-                        window.push_notification(
-                            Notification::error(
-                                t!(
-                                    "app.personal_settings.update_apply_failed",
-                                    error = error_message(&err)
-                                )
-                                .to_string(),
-                            ),
-                            cx,
-                        );
                         cx.notify();
                     });
+                    let msg = t!(
+                        "app.personal_settings.update_apply_failed",
+                        error = error_message(&err)
+                    )
+                    .to_string();
+                    let pushed = window_handle
+                        .update(cx, |_, window, cx| {
+                            window.push_notification(Notification::error(msg.clone()), cx);
+                        })
+                        .is_ok();
+                    if !pushed {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.pending_background_errors
+                                .push_back(AppError::Internal(msg));
+                            cx.notify();
+                        });
+                    }
                 }
             }
         })
@@ -1252,9 +1286,12 @@ impl AppStore {
     pub fn set_hide_startup_console(&mut self, hide: bool, cx: &mut Context<Self>) {
         if self.hide_startup_console != hide {
             self.hide_startup_console = hide;
+            // Record desired visibility synchronously on the UI thread before spawning so rapid
+            // toggles executed out-of-order on worker threads always converge to the newest state.
+            client_platform::set_desired_hide_startup_console(hide);
             cx.background_executor()
                 .spawn(async move {
-                    client_platform::apply_hide_startup_console(hide);
+                    client_platform::sync_hide_startup_console();
                 })
                 .detach();
             tracing::info!(
@@ -1290,44 +1327,49 @@ impl AppStore {
         .detach();
     }
 
-    /// Opens the local diagnostic logs directory in the operating system's file manager on a
-    /// background thread so Win32 `ShellExecuteW` never re-enters GPUI's active `App` borrow.
-    pub fn open_logs_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(dir) = logging::logs_dir() else {
-            window.push_notification(
-                Notification::error(t!("app.personal_settings.logs_unavailable").to_string()),
-                cx,
-            );
-            return;
-        };
+    /// Ensures `dir` exists and opens it in the operating system's file manager on a background
+    /// thread so Win32 `ShellExecuteW` never re-enters GPUI's active `App` borrow.
+    pub(super) fn open_local_dir(
+        &self,
+        dir: std::path::PathBuf,
+        unavailable_msg: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |weak, cx| {
             let open_dir = dir.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     std::fs::create_dir_all(&open_dir)
-                        .map_err(|err| format!("create logs directory: {err}"))?;
+                        .map_err(|err| format!("create directory: {err}"))?;
                     client_platform::open_path(&open_dir).map_err(|err| err.to_string())
                 })
                 .await;
             if let Err(err) = result {
                 tracing::warn!(
-                    target: "desktop_native::logging",
+                    target: "desktop_native::platform",
                     path = %dir.display(),
                     %err,
-                    "failed to open logs directory"
+                    "failed to open local directory"
                 );
                 let _ = weak.update_in(cx, |_this, window, cx| {
-                    window.push_notification(
-                        Notification::error(
-                            t!("app.personal_settings.logs_unavailable").to_string(),
-                        ),
-                        cx,
-                    );
+                    window.push_notification(Notification::error(unavailable_msg), cx);
                 });
             }
         })
         .detach();
+    }
+
+    /// Opens the local diagnostic logs directory in the operating system's file manager on a
+    /// background thread so Win32 `ShellExecuteW` never re-enters GPUI's active `App` borrow.
+    pub fn open_logs_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let unavailable = t!("app.personal_settings.logs_unavailable").to_string();
+        let Some(dir) = logging::logs_dir() else {
+            window.push_notification(Notification::error(unavailable), cx);
+            return;
+        };
+        self.open_local_dir(dir, unavailable, window, cx);
     }
 
     /// Prompts the user for a destination `.zip` path and exports all persisted logs plus a
@@ -1803,16 +1845,6 @@ impl AppStore {
     pub fn clear_created_invite_reveal(&mut self, cx: &mut Context<Self>) {
         self.created_invite_reveal = None;
         cx.notify();
-    }
-
-    /// Resolves the highest-rank [`Role`] for `user_id` when available from `self_state` or
-    /// cached admin user details.
-    pub fn user_primary_role<'a>(
-        &self,
-        snap: &'a ServerSnapshot,
-        user_id: SnowflakeId,
-    ) -> Option<&'a Role> {
-        snap.user_primary_role(user_id)
     }
 
     /// Returns cached detailed member metadata for `user_id` without issuing any runtime read

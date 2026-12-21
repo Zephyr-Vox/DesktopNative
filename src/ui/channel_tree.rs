@@ -698,7 +698,7 @@ fn render_self_user_bar(
     let self_presence = snap.self_state.presence.clone();
     let store_ref = store.read(cx);
     let self_avatar = store_ref.avatar_source(snap.self_state.avatar.as_deref());
-    let self_role = store_ref.user_primary_role(snap, snap.self_state.id);
+    let self_role = snap.user_primary_role(snap.self_state.id);
     let subtitle = self_presence
         .activity
         .as_ref()

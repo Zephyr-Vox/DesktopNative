@@ -82,11 +82,11 @@ pub struct RuntimeShared {
     >,
     /// Latest enumerated running desktop windows eligible for process loopback capture.
     pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
-    /// Server ID currently owning [`Self::audio`]'s attached `VoiceSession`, if any.
-    pub voice_owner_server_id: StdMutex<Option<String>>,
-    /// `(server_id, channel_id)` currently attached on [`Self::audio`], used to detect seamless
-    /// in-session channel switches and trigger per-channel auto-recording cleanly once per join.
-    pub voice_owner_channel: StdMutex<Option<(String, SnowflakeId)>>,
+    /// Serializes voice attach/detach/channel-switch transitions across Tokio tasks without
+    /// blocking re-entrant reads of [`Self::voice_owner`] from synchronous audio callbacks.
+    pub voice_transition_lock: StdMutex<()>,
+    /// `(server_id, channel_id)` currently owning [`Self::audio`]'s attached `VoiceSession`.
+    pub voice_owner: StdMutex<Option<(String, SnowflakeId)>>,
     /// Latest client-local `(self_muted, self_deafened)` flags synchronized from `LocalAudioSettings`.
     pub audio_self_state: StdMutex<(bool, bool)>,
     /// Whether the local microphone capture gate is currently actively transmitting speech.
@@ -464,10 +464,11 @@ impl RuntimeShared {
 
     /// Returns the server ID that currently owns [`Self::audio`]'s attached voice session.
     pub fn voice_owner_server_id(&self) -> Option<String> {
-        self.voice_owner_server_id
+        self.voice_owner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .as_ref()
+            .map(|(sid, _)| sid.clone())
     }
 
     /// Resolves the effective local recordings directory (custom override or `data_dir/recordings`).
@@ -483,11 +484,8 @@ impl RuntimeShared {
             .unwrap_or_else(|| self.default_recordings_dir.clone())
     }
 
-    /// Starts local Ogg Opus recording for `(server_id, channel_id)` using human-readable server
-    /// and channel labels plus a local wall-clock `YYYYMMDD-HHMMSS` timestamp.
-    pub fn start_recording_for(&self, server_id: &str, channel_id: SnowflakeId) {
-        let (server_name, channel_name) = self
-            .slot(server_id)
+    fn recording_labels_for(&self, server_id: &str, channel_id: SnowflakeId) -> (String, String) {
+        self.slot(server_id)
             .map(|slot| {
                 let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
                 let srv_name = st.profile.display_name.clone();
@@ -504,7 +502,13 @@ impl RuntimeShared {
                     server_id.to_owned(),
                     format!("channel-{}", channel_id.raw()),
                 )
-            });
+            })
+    }
+
+    /// Starts local Ogg Opus recording for `(server_id, channel_id)` using human-readable server
+    /// and channel labels plus a local wall-clock `YYYYMMDD-HHMMSS` timestamp.
+    pub fn start_recording_for(&self, server_id: &str, channel_id: SnowflakeId) {
+        let (server_name, channel_name) = self.recording_labels_for(server_id, channel_id);
         let ts = local_recording_timestamp();
         self.audio
             .start_recording(server_name, channel_name, Some(ts));
@@ -515,43 +519,44 @@ impl RuntimeShared {
     /// per-channel auto-recording when configured.
     pub fn attach_voice_session_for(&self, server_id: &str, session: sdk::VoiceSession) {
         let next_channel_id = crate::convert::sdk_snowflake_to_core(session.channel_id());
-        let (channel_changed, had_previous_channel) = {
-            let mut owner_ch = self
-                .voice_owner_channel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let prev = owner_ch.clone();
-            let next = Some((server_id.to_owned(), next_channel_id));
-            let changed = prev != next;
-            let had_prev = prev.is_some();
-            *owner_ch = next;
-            (changed, had_prev)
-        };
-        *self
-            .voice_owner_server_id
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(server_id.to_owned());
-        if channel_changed && had_previous_channel {
-            self.audio.reset_recorder_for_channel_switch();
-        }
+        // Read settings and server/channel labels BEFORE acquiring `voice_owner` so lock order
+        // stays strictly `voice_owner -> audio` with zero inversion risk.
         let snapshot_settings = self.settings.snapshot();
         let mixes = snapshot_settings
             .user_audio
             .get(server_id)
             .cloned()
             .unwrap_or_default();
+        let auto_record = snapshot_settings
+            .recording
+            .is_auto_record_channel(server_id, next_channel_id);
+        let auto_labels =
+            auto_record.then(|| self.recording_labels_for(server_id, next_channel_id));
+
+        let _tx = self
+            .voice_transition_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (channel_changed, had_previous_channel) = {
+            let mut owner = self.voice_owner.lock().unwrap_or_else(|e| e.into_inner());
+            let next = Some((server_id.to_owned(), next_channel_id));
+            let had_prev = owner.is_some();
+            let changed = *owner != next;
+            *owner = next;
+            (changed, had_prev)
+        };
+        if channel_changed && had_previous_channel {
+            self.audio.reset_recorder_for_channel_switch();
+        }
         self.audio.replace_peer_mixes(&mixes);
         self.audio.attach_voice_session(Some(session));
-        if channel_changed
-            && snapshot_settings
-                .recording
-                .is_auto_record_channel(server_id, next_channel_id)
-        {
-            self.start_recording_for(server_id, next_channel_id);
+        if channel_changed && let Some((server_name, channel_name)) = auto_labels {
+            let ts = local_recording_timestamp();
+            self.audio
+                .start_recording(server_name, channel_name, Some(ts));
         }
     }
 
-    /// Detaches [`Self::audio`]'s active voice session ONLY if `server_id` currently owns it.
     /// Returns the latest client-local `(self_muted, self_deafened)` audio state.
     pub fn current_audio_self_state(&self) -> (bool, bool) {
         *self
@@ -560,24 +565,22 @@ impl RuntimeShared {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Detaches [`Self::audio`]'s active voice session ONLY if `server_id` currently owns it.
     pub fn detach_voice_session_for(&self, server_id: &str) {
+        let _tx = self
+            .voice_transition_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let was_owner = {
-            let mut guard = self
-                .voice_owner_server_id
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if guard.as_deref() == Some(server_id) {
-                *guard = None;
+            let mut owner = self.voice_owner.lock().unwrap_or_else(|e| e.into_inner());
+            if owner.as_ref().is_some_and(|(sid, _)| sid == server_id) {
+                *owner = None;
                 true
             } else {
                 false
             }
         };
         if was_owner {
-            *self
-                .voice_owner_channel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = None;
             self.local_speaking.store(false, Ordering::Release);
             self.local_input_dbfs_bits
                 .store(f32::NAN.to_bits(), Ordering::Release);
@@ -684,17 +687,13 @@ impl RuntimeShared {
         }
 
         {
-            let mut owner = self
-                .voice_owner_server_id
+            let _tx = self
+                .voice_transition_lock
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            *owner = None;
+            *self.voice_owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.audio.attach_voice_session(None);
         }
-        *self
-            .voice_owner_channel
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
-        self.audio.attach_voice_session(None);
 
         let shutdown_tasks: Vec<_> = clients_to_shutdown
             .into_iter()

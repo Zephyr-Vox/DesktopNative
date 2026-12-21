@@ -491,11 +491,6 @@ impl AppStore {
         self.recording_stats
     }
 
-    /// Returns the default client-local recordings directory (`data_dir/recordings`).
-    pub fn default_recordings_dir(&self) -> &str {
-        &self.default_recordings_dir
-    }
-
     /// Returns the currently active save directory (custom path or default `data_dir/recordings`).
     pub fn effective_recordings_dir(&self) -> &str {
         self.recording
@@ -542,7 +537,8 @@ impl AppStore {
         cx.notify();
     }
 
-    /// Mutates device-local recording settings, pushes them to the recorder worker, and persists.
+    /// Mutates device-local recording settings and persists them (the runtime applies any
+    /// recorder-engine parameter changes once inside `save_settings`).
     pub fn update_recording_settings(
         &mut self,
         f: impl FnOnce(&mut RecordingSettings),
@@ -551,10 +547,6 @@ impl AppStore {
         let prev_dir = self.recording.save_dir.clone();
         f(&mut self.recording);
         self.recording.sanitize();
-        self.runtime
-            .send_audio_command(LocalAudioCommand::UpdateRecordingSettings(
-                self.recording.clone(),
-            ));
         self.persist_settings();
         if self.recording.save_dir != prev_dir {
             self.refresh_recording_stats(cx);
@@ -580,13 +572,15 @@ impl AppStore {
 
     /// Refreshes cached disk usage statistics for the active recordings directory in the background.
     pub fn refresh_recording_stats(&mut self, cx: &mut Context<Self>) {
+        self.recording_stats_gen = self.recording_stats_gen.wrapping_add(1);
+        let gen_id = self.recording_stats_gen;
         let runtime = self.runtime.clone();
         cx.spawn(async move |weak, cx| {
             let Ok(stats) = runtime.recording_storage_stats().await else {
                 return;
             };
             let _ = weak.update(cx, |this, cx| {
-                if this.recording_stats != stats {
+                if this.recording_stats_gen == gen_id && this.recording_stats != stats {
                     this.recording_stats = stats;
                     cx.notify();
                 }
@@ -635,43 +629,13 @@ impl AppStore {
 
     /// Opens the active recordings directory in the OS file manager on a background thread.
     pub fn open_recordings_folder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let raw = self.effective_recordings_dir().trim().to_owned();
+        let unavailable = t!("app.personal_settings.rec_dir_unavailable").to_string();
+        let raw = self.effective_recordings_dir().trim();
         if raw.is_empty() {
-            window.push_notification(
-                Notification::error(t!("app.personal_settings.rec_dir_unavailable").to_string()),
-                cx,
-            );
+            window.push_notification(Notification::error(unavailable), cx);
             return;
         }
-        let dir = PathBuf::from(raw);
-        cx.spawn_in(window, async move |weak, cx| {
-            let open_dir = dir.clone();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    std::fs::create_dir_all(&open_dir)
-                        .map_err(|err| format!("create recordings directory: {err}"))?;
-                    client_platform::open_path(&open_dir).map_err(|err| err.to_string())
-                })
-                .await;
-            if let Err(err) = result {
-                tracing::warn!(
-                    target: "desktop_native::recording",
-                    path = %dir.display(),
-                    %err,
-                    "failed to open recordings directory"
-                );
-                let _ = weak.update_in(cx, |_this, window, cx| {
-                    window.push_notification(
-                        Notification::error(
-                            t!("app.personal_settings.rec_dir_unavailable").to_string(),
-                        ),
-                        cx,
-                    );
-                });
-            }
-        })
-        .detach();
+        self.open_local_dir(PathBuf::from(raw), unavailable, window, cx);
     }
 
     /// Deletes all app-managed `.opus` recording files (excluding any active recording) on a
@@ -687,33 +651,48 @@ impl AppStore {
         }
 
         let runtime = self.runtime.clone();
-        cx.spawn_in(window, async move |weak, cx| {
+        let window_handle = window.window_handle();
+        // Run on app context so hiding to tray mid-deletion never strands `PendingOp::ClearRecordings`.
+        cx.spawn(async move |weak, cx| {
             let result = runtime.clear_recordings().await;
-            let _ = weak.update_in(cx, |this, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
                 this.in_flight.remove(&PendingOp::ClearRecordings);
-                match result {
+                match &result {
                     Ok(report) => {
+                        this.recording_stats_gen = this.recording_stats_gen.wrapping_add(1);
                         this.recording_stats = report.remaining;
+                    }
+                    Err(_) => {
+                        // Partial deletions may have occurred before an open-file error; rescan.
+                        this.refresh_recording_stats(cx);
+                    }
+                }
+                cx.notify();
+            });
+            let _ = window_handle.update(cx, |_, window, cx| {
+                match &result {
+                    Ok(report) => {
                         window.close_dialog(cx);
                         let size = logging::format_bytes(report.freed_bytes);
-                        window.push_notification(
-                            Notification::success(
-                                t!(
-                                    "app.personal_settings.rec_clear_success",
-                                    count = report.deleted_files,
-                                    size = size
-                                )
-                                .to_string(),
-                            ),
-                            cx,
-                        );
+                        let message = if report.deleted_files == 1 {
+                            t!("app.personal_settings.rec_clear_success_one", size = size)
+                                .to_string()
+                        } else {
+                            t!(
+                                "app.personal_settings.rec_clear_success",
+                                count = report.deleted_files,
+                                size = size
+                            )
+                            .to_string()
+                        };
+                        window.push_notification(Notification::success(message), cx);
                     }
                     Err(err) => {
                         window.push_notification(
                             Notification::error(
                                 t!(
                                     "app.personal_settings.rec_clear_failed",
-                                    error = crate::app::error_message(&err)
+                                    error = crate::app::error_message(err)
                                 )
                                 .to_string(),
                             ),
@@ -721,7 +700,6 @@ impl AppStore {
                         );
                     }
                 }
-                cx.notify();
                 if window.has_active_dialog(cx) {
                     window.refresh();
                 }

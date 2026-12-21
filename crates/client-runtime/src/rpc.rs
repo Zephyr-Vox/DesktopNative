@@ -330,15 +330,18 @@ impl ClientRuntime for SdkRuntime {
     }
 
     fn clear_recordings(&self) -> BoxFuture<'_, Result<ClearRecordingsReport, AppError>> {
-        let dir = self.shared.effective_recordings_dir();
-        let active_file = self
-            .shared
-            .audio
-            .recording_status()
-            .active_file
-            .map(std::path::PathBuf::from);
+        let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             tokio::task::spawn_blocking(move || {
+                // Capture directory and active file right before scanning so recording starts
+                // raced onto the worker pool cannot be missed and the UI thread never blocks on
+                // the audio engine mutex.
+                let dir = shared.effective_recordings_dir();
+                let active_file = shared
+                    .audio
+                    .recording_status()
+                    .active_file
+                    .map(std::path::PathBuf::from);
                 let (deleted_files, freed_bytes) =
                     audiokit_engine::clear_managed_recordings(&dir, active_file.as_deref())
                         .map_err(AppError::Internal)?;
@@ -409,12 +412,6 @@ impl ClientRuntime for SdkRuntime {
             LocalAudioCommand::PlaySoundCue(cue) => {
                 self.shared.audio.play_cue(cue);
             }
-            LocalAudioCommand::UpdateRecordingSettings(recording) => {
-                self.shared.audio.apply_recording_settings(
-                    recording,
-                    self.shared.default_recordings_dir.clone(),
-                );
-            }
             LocalAudioCommand::StartRecording {
                 server_id,
                 channel_id,
@@ -433,10 +430,10 @@ impl ClientRuntime for SdkRuntime {
         let next_portable = SyncedSettingsPayload::from_client_settings(&settings);
         let sync_disabled = previous.cloud_sync.enabled && !settings.cloud_sync.enabled;
         let portable_changed = prev_portable != next_portable;
-        let recording_changed = previous.recording != settings.recording;
+        let recording_engine_changed = !previous.recording.engine_config_eq(&settings.recording);
         let next_recording = settings.recording.clone();
         self.shared.settings.update(settings);
-        if recording_changed {
+        if recording_engine_changed {
             self.shared.audio.apply_recording_settings(
                 next_recording,
                 self.shared.default_recordings_dir.clone(),

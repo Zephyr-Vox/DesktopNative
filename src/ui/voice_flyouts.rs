@@ -1076,14 +1076,16 @@ fn render_device_radio_row(
     })
 }
 
-// Renders the "More Audio Settings" navigation row jumping directly to App Settings -> Audio.
-fn render_more_audio_settings_row(
+// Renders one clickable 32px navigation/action row inside a capsule hover flyout.
+fn render_flyout_action_row(
     id: &'static str,
-    store: &Entity<AppStore>,
-    _cx: &App,
+    label: impl Into<SharedString>,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let store = store.clone();
+    let label = label.into();
+    let on_click = std::rc::Rc::new(on_click);
     hover_surface(id, move |t, cx| {
+        let on_click = on_click.clone();
         h_flex()
             .id(id)
             .w_full()
@@ -1097,12 +1099,7 @@ fn render_more_audio_settings_row(
                 cx.theme().sidebar_accent,
                 t,
             ))
-            .on_click(move |_, _, cx| {
-                with_store(&store, cx, |s, cx| {
-                    s.close_capsule_flyout(cx);
-                    s.set_overlay(ActiveOverlay::AppSettings(AppSettingsTab::Audio), cx);
-                });
-            })
+            .on_click(move |_, window, cx| on_click(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -1110,8 +1107,23 @@ fn render_more_audio_settings_row(
                     .line_height(px(16.))
                     .truncate()
                     .text_xs()
-                    .child(t!("app.voice.more_audio_settings")),
+                    .child(label.clone()),
             )
+    })
+}
+
+// Renders the "More Audio Settings" navigation row jumping directly to App Settings -> Audio.
+fn render_more_audio_settings_row(
+    id: &'static str,
+    store: &Entity<AppStore>,
+    _cx: &App,
+) -> impl IntoElement {
+    let store = store.clone();
+    render_flyout_action_row(id, t!("app.voice.more_audio_settings"), move |_, cx| {
+        with_store(&store, cx, |s, cx| {
+            s.close_capsule_flyout(cx);
+            s.set_overlay(ActiveOverlay::AppSettings(AppSettingsTab::Audio), cx);
+        });
     })
 }
 
@@ -1137,7 +1149,7 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
             cx.theme().primary,
             t!(
                 "app.voice.recording_status_prerecord",
-                buffered = buffered_secs,
+                buffered = buffered_secs.min(rec.pre_record_secs),
                 max = rec.pre_record_secs
             )
             .to_string(),
@@ -1178,7 +1190,7 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .gap_0p5()
-                .child(render_audio_proc_switch_row(
+                .child(render_flyout_switch_row(
                     "flyout-pre-record-switch",
                     t!("app.voice.pre_record_toggle", secs = rec.pre_record_secs).to_string(),
                     rec.pre_record_enabled,
@@ -1192,7 +1204,7 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
                         }
                     },
                 ))
-                .child(render_audio_proc_switch_row(
+                .child(render_flyout_switch_row(
                     "flyout-auto-record-channel-switch",
                     t!("app.voice.auto_record_channel"),
                     auto_record,
@@ -1211,77 +1223,35 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .gap_0p5()
-                .child(hover_surface("record-more-settings", {
-                    let store = store.clone();
-                    move |t, cx| {
+                .child(render_flyout_action_row(
+                    "record-more-settings",
+                    t!("app.voice.more_recording_settings"),
+                    {
                         let store = store.clone();
-                        h_flex()
-                            .id("record-more-settings")
-                            .w_full()
-                            .h_8()
-                            .px_2()
-                            .items_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(lerp_oklab(
-                                cx.theme().transparent,
-                                cx.theme().sidebar_accent,
-                                t,
-                            ))
-                            .on_click(move |_, _, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.close_capsule_flyout(cx);
-                                    s.set_overlay(
-                                        ActiveOverlay::AppSettings(AppSettingsTab::Recording),
-                                        cx,
-                                    );
-                                });
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(px(16.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(t!("app.voice.more_recording_settings")),
-                            )
-                    }
-                }))
-                .child(hover_surface("record-open-folder", {
-                    let store = store.clone();
-                    move |t, cx| {
+                        move |_, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.close_capsule_flyout(cx);
+                                s.set_overlay(
+                                    ActiveOverlay::AppSettings(AppSettingsTab::Recording),
+                                    cx,
+                                );
+                            });
+                        }
+                    },
+                ))
+                .child(render_flyout_action_row(
+                    "record-open-folder",
+                    t!("app.voice.open_recordings_folder"),
+                    {
                         let store = store.clone();
-                        h_flex()
-                            .id("record-open-folder")
-                            .w_full()
-                            .h_8()
-                            .px_2()
-                            .items_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .bg(lerp_oklab(
-                                cx.theme().transparent,
-                                cx.theme().sidebar_accent,
-                                t,
-                            ))
-                            .on_click(move |_, window, cx| {
-                                with_store(&store, cx, |s, cx| {
-                                    s.close_capsule_flyout(cx);
-                                    s.open_recordings_folder(window, cx);
-                                });
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_height(px(16.))
-                                    .truncate()
-                                    .text_xs()
-                                    .child(t!("app.voice.open_recordings_folder")),
-                            )
-                    }
-                })),
+                        move |window, cx| {
+                            with_store(&store, cx, |s, cx| {
+                                s.close_capsule_flyout(cx);
+                                s.open_recordings_folder(window, cx);
+                            });
+                        }
+                    },
+                )),
         )
         .into_any_element()
 }
@@ -1302,7 +1272,7 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
         .child(
             v_flex()
                 .gap_0p5()
-                .child(render_audio_proc_switch_row(
+                .child(render_flyout_switch_row(
                     "flyout-aec-switch",
                     t!("app.personal_settings.aec_label"),
                     audio.aec_enabled,
@@ -1316,7 +1286,7 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
                         }
                     },
                 ))
-                .child(render_audio_proc_switch_row(
+                .child(render_flyout_switch_row(
                     "flyout-agc-switch",
                     t!("app.personal_settings.agc_label"),
                     audio.agc_enabled,
@@ -1536,8 +1506,8 @@ fn render_noise_suppression_level_picker(
         )
 }
 
-// Renders one 32px switch row inside the audio enhancement flyout.
-fn render_audio_proc_switch_row(
+// Renders one 32px switch row inside a capsule hover flyout.
+fn render_flyout_switch_row(
     id: &'static str,
     label: impl Into<SharedString>,
     checked: bool,

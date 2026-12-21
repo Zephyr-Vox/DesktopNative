@@ -287,9 +287,11 @@ fn measure_button_label_width(label: &SharedString, window: &Window) -> f32 {
     if label.is_empty() {
         return 0.0;
     }
+    let mut font = app_root_font();
+    font.features = tabular_numerals();
     let run = TextRun {
         len: label.len(),
-        font: app_root_font(),
+        font,
         color: Hsla::default(),
         background_color: None,
         underline: None,
@@ -347,7 +349,7 @@ where
                                         .flex_shrink_0()
                                         .line_height(icon_label_line_height(Size::Medium))
                                         .text_sm()
-                                        .font_features(crate::ui::tokens::tabular_numerals())
+                                        .font_features(tabular_numerals())
                                         .whitespace_nowrap()
                                         .child(label),
                                 ),

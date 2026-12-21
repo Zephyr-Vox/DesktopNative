@@ -3,8 +3,8 @@
 use crate::model::{
     AppError, AppUpdateState, AudioDeviceEntry, ClientSettings, CloudSyncStatus,
     DebugSimulationState, DesktopAudioSourceEntry, LocalAudioSettings, LocalUserAudio,
-    RecordingFinishedReport, RecordingSettings, RecordingStatus, ScopeRef, ServerProfile,
-    ServerSnapshot, SnowflakeId, SoundCue, VoiceStats, ZephyrPassSessionSummary,
+    RecordingFinishedReport, RecordingStatus, ScopeRef, ServerProfile, ServerSnapshot, SnowflakeId,
+    SoundCue, VoiceStats, ZephyrPassSessionSummary,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -173,8 +173,6 @@ pub enum LocalAudioCommand {
     SetPushToTalkActive(bool),
     /// Plays a discrete UI sound cue through the runtime's unified output audio device.
     PlaySoundCue(SoundCue),
-    /// Applies updated client-local voice recording settings to the audio recorder worker.
-    UpdateRecordingSettings(RecordingSettings),
     /// Starts local Ogg Opus recording for the active voice channel on `(server_id, channel_id)`.
     StartRecording {
         /// Local server profile identifier owning the active voice channel.

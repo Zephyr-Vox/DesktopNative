@@ -31,6 +31,7 @@ app:
     audio_settings: "音频设置"
     share_audio: "共享音频"
     record: "录音"
+    stop_recording: "停止录音"
     recording_status_live: "正在录音 · %{duration} · %{kbps} kbps"
     recording_status_prerecord: "预录音缓冲 · %{buffered}s / %{max}s"
     pre_record_toggle: "预录音（%{secs}s）"

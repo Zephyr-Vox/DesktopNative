@@ -170,6 +170,7 @@ struct MockRuntimeInner {
     recording_status: Mutex<RecordingStatus>,
     recording_gen: AtomicU64,
     recording_stats: Mutex<RecordingStorageStats>,
+    active_voice_channel: Mutex<Option<(String, SnowflakeId)>>,
     zephyrpass_sessions: Mutex<BTreeMap<String, ZephyrPassSessionSummary>>,
     cloud_sync_status: Mutex<CloudSyncStatus>,
     avatars: Mutex<BTreeMap<(String, String), AvatarAsset>>,
@@ -213,6 +214,225 @@ impl MockRuntimeInner {
             desktop_audio_users: snap.desktop_audio_users,
             local_input_dbfs: None,
             stats: Some(snap.voice_stats),
+        }
+    }
+
+    fn apply_recording_settings(self: &Arc<Self>, rec: &RecordingSettings) {
+        let in_voice = self
+            .active_voice_channel
+            .lock()
+            .expect("mock active voice mutex poisoned")
+            .is_some();
+        let next_status = {
+            let mut status = self
+                .recording_status
+                .lock()
+                .expect("mock recording status mutex poisoned");
+            status.include_desktop_audio = rec.include_desktop_audio;
+            status.bitrate_kbps = rec.bitrate_kbps;
+            if !status.is_recording() {
+                status.phase = if in_voice && rec.pre_record_enabled {
+                    RecordingPhase::PreRecording { buffered_secs: 0 }
+                } else {
+                    RecordingPhase::Idle
+                };
+            }
+            status.clone()
+        };
+        self.events_tx
+            .send(RuntimeEvent::RecordingStatusChanged(next_status));
+    }
+
+    fn start_recording(self: &Arc<Self>, channel_id: SnowflakeId) {
+        let in_voice = self
+            .active_voice_channel
+            .lock()
+            .expect("mock active voice mutex poisoned")
+            .is_some();
+        if !in_voice {
+            return;
+        }
+        let rec_cfg = self
+            .settings
+            .lock()
+            .expect("mock settings mutex poisoned")
+            .recording
+            .clone();
+        let started = {
+            let mut status = self
+                .recording_status
+                .lock()
+                .expect("mock recording status mutex poisoned");
+            if status.is_recording() {
+                return;
+            }
+            let pre_recorded_secs = if rec_cfg.pre_record_enabled {
+                rec_cfg.pre_record_secs.min(15)
+            } else {
+                0
+            };
+            let path = format!("mock-recording-{}.opus", channel_id.raw());
+            *status = RecordingStatus {
+                phase: RecordingPhase::Recording {
+                    elapsed_ms: u64::from(pre_recorded_secs) * 1_000,
+                    bytes_written: 4_096,
+                    pre_recorded_secs,
+                },
+                active_file: Some(path),
+                include_desktop_audio: rec_cfg.include_desktop_audio,
+                bitrate_kbps: rec_cfg.bitrate_kbps,
+            };
+            status.clone()
+        };
+        let rec_gen = self
+            .recording_gen
+            .fetch_add(1, AtomicOrdering::SeqCst)
+            .wrapping_add(1);
+        self.events_tx
+            .send(RuntimeEvent::RecordingStatusChanged(started));
+
+        fn schedule_tick(weak: std::sync::Weak<MockRuntimeInner>, rec_gen: u64) {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let weak_next = weak.clone();
+            inner.scheduler.schedule(Duration::from_secs(1), move || {
+                let Some(inner) = weak_next.upgrade() else {
+                    return;
+                };
+                if inner.recording_gen.load(AtomicOrdering::SeqCst) != rec_gen {
+                    return;
+                }
+                let max_ms = u64::from(
+                    inner
+                        .settings
+                        .lock()
+                        .expect("mock settings mutex poisoned")
+                        .recording
+                        .max_duration_secs,
+                ) * 1_000;
+                let (updated, hit_limit) = {
+                    let mut status = inner
+                        .recording_status
+                        .lock()
+                        .expect("mock recording status mutex poisoned");
+                    if let RecordingPhase::Recording {
+                        elapsed_ms,
+                        bytes_written,
+                        ..
+                    } = &mut status.phase
+                    {
+                        *elapsed_ms += 1_000;
+                        *bytes_written += 8_000;
+                        let reached = *elapsed_ms >= max_ms;
+                        (Some(status.clone()), reached)
+                    } else {
+                        (None, false)
+                    }
+                };
+                if hit_limit {
+                    inner.stop_recording(RecordingStopReason::MaxDurationReached, true);
+                } else if let Some(st) = updated {
+                    inner
+                        .events_tx
+                        .send(RuntimeEvent::RecordingStatusChanged(st));
+                    schedule_tick(weak_next, rec_gen);
+                }
+            });
+        }
+        schedule_tick(Arc::downgrade(self), rec_gen);
+    }
+
+    fn stop_recording(self: &Arc<Self>, reason: RecordingStopReason, still_in_channel: bool) {
+        self.recording_gen.fetch_add(1, AtomicOrdering::SeqCst);
+        let rec_cfg = self
+            .settings
+            .lock()
+            .expect("mock settings mutex poisoned")
+            .recording
+            .clone();
+        let (finished, next_status) = {
+            let mut status = self
+                .recording_status
+                .lock()
+                .expect("mock recording status mutex poisoned");
+            let fin = match status.phase {
+                RecordingPhase::Recording {
+                    elapsed_ms,
+                    bytes_written,
+                    pre_recorded_secs,
+                } => status
+                    .active_file
+                    .take()
+                    .map(|file_path| RecordingFinishedReport {
+                        file_path,
+                        duration_ms: elapsed_ms,
+                        bytes_written,
+                        pre_recorded_secs,
+                        stop_reason: reason,
+                    }),
+                _ => None,
+            };
+            status.phase = if still_in_channel && rec_cfg.pre_record_enabled {
+                RecordingPhase::PreRecording { buffered_secs: 0 }
+            } else {
+                RecordingPhase::Idle
+            };
+            (fin, status.clone())
+        };
+        if let Some(report) = finished {
+            let mut stats = self
+                .recording_stats
+                .lock()
+                .expect("mock recording stats mutex poisoned");
+            stats.file_count += 1;
+            stats.total_bytes += report.bytes_written;
+            self.events_tx.send(RuntimeEvent::RecordingFinished(report));
+        }
+        self.events_tx
+            .send(RuntimeEvent::RecordingStatusChanged(next_status));
+    }
+
+    fn on_voice_channel_joined(self: &Arc<Self>, server_id: &str, channel_id: SnowflakeId) {
+        let changed = {
+            let mut active = self
+                .active_voice_channel
+                .lock()
+                .expect("mock active voice mutex poisoned");
+            let next = Some((server_id.to_owned(), channel_id));
+            let changed = *active != next;
+            *active = next;
+            changed
+        };
+        if changed {
+            self.stop_recording(RecordingStopReason::ChannelLeft, true);
+            let auto_record = self
+                .settings
+                .lock()
+                .expect("mock settings mutex poisoned")
+                .recording
+                .is_auto_record_channel(server_id, channel_id);
+            if auto_record {
+                self.start_recording(channel_id);
+            }
+        }
+    }
+
+    fn on_voice_channel_left(self: &Arc<Self>, server_id: &str) {
+        let was_owner = {
+            let mut active = self
+                .active_voice_channel
+                .lock()
+                .expect("mock active voice mutex poisoned");
+            if active.as_ref().is_some_and(|(sid, _)| sid == server_id) {
+                *active = None;
+                true
+            } else {
+                false
+            }
+        };
+        if was_owner {
+            self.stop_recording(RecordingStopReason::ChannelLeft, false);
         }
     }
 
@@ -372,6 +592,7 @@ impl MockRuntime {
             recording_status: Mutex::new(RecordingStatus::default()),
             recording_gen: AtomicU64::new(0),
             recording_stats: Mutex::new(RecordingStorageStats::default()),
+            active_voice_channel: Mutex::new(None),
             zephyrpass_sessions: Mutex::new(BTreeMap::new()),
             cloud_sync_status: Mutex::new(CloudSyncStatus::default()),
             avatars: Mutex::new(BTreeMap::new()),
@@ -506,159 +727,18 @@ impl ClientRuntime for MockRuntime {
 
     fn send_audio_command(&self, command: LocalAudioCommand) {
         match command {
-            LocalAudioCommand::UpdateRecordingSettings(rec) => {
-                let mut status = self
-                    .inner
-                    .recording_status
-                    .lock()
-                    .expect("mock recording status mutex poisoned");
-                status.include_desktop_audio = rec.include_desktop_audio;
-                status.bitrate_kbps = rec.bitrate_kbps;
-                if !status.is_recording() {
-                    status.phase = if rec.pre_record_enabled {
-                        RecordingPhase::PreRecording { buffered_secs: 0 }
-                    } else {
-                        RecordingPhase::Idle
-                    };
-                }
-                self.inner
-                    .events_tx
-                    .send(RuntimeEvent::RecordingStatusChanged(status.clone()));
-            }
             LocalAudioCommand::StartRecording { channel_id, .. } => {
-                let rec_cfg = self
-                    .inner
-                    .settings
-                    .lock()
-                    .expect("mock settings mutex poisoned")
-                    .recording
-                    .clone();
-                let pre_recorded_secs = if rec_cfg.pre_record_enabled {
-                    rec_cfg.pre_record_secs.min(15)
-                } else {
-                    0
-                };
-                let path = format!("mock-recording-{}.opus", channel_id.raw());
-                let rec_gen = self
-                    .inner
-                    .recording_gen
-                    .fetch_add(1, AtomicOrdering::SeqCst)
-                    .wrapping_add(1);
-                let next_status = RecordingStatus {
-                    phase: RecordingPhase::Recording {
-                        elapsed_ms: u64::from(pre_recorded_secs) * 1_000,
-                        bytes_written: 4_096,
-                        pre_recorded_secs,
-                    },
-                    active_file: Some(path),
-                    include_desktop_audio: rec_cfg.include_desktop_audio,
-                    bitrate_kbps: rec_cfg.bitrate_kbps,
-                };
-                *self
-                    .inner
-                    .recording_status
-                    .lock()
-                    .expect("mock recording status mutex poisoned") = next_status.clone();
-                self.inner
-                    .events_tx
-                    .send(RuntimeEvent::RecordingStatusChanged(next_status));
-
-                fn schedule_tick(weak: std::sync::Weak<MockRuntimeInner>, rec_gen: u64) {
-                    let Some(inner) = weak.upgrade() else {
-                        return;
-                    };
-                    let weak_next = weak.clone();
-                    inner.scheduler.schedule(Duration::from_secs(1), move || {
-                        let Some(inner) = weak_next.upgrade() else {
-                            return;
-                        };
-                        if inner.recording_gen.load(AtomicOrdering::SeqCst) != rec_gen {
-                            return;
-                        }
-                        let updated = {
-                            let mut status = inner
-                                .recording_status
-                                .lock()
-                                .expect("mock recording status mutex poisoned");
-                            if let RecordingPhase::Recording {
-                                elapsed_ms,
-                                bytes_written,
-                                ..
-                            } = &mut status.phase
-                            {
-                                *elapsed_ms += 1_000;
-                                *bytes_written += 8_000;
-                                Some(status.clone())
-                            } else {
-                                None
-                            }
-                        };
-                        if let Some(st) = updated {
-                            inner
-                                .events_tx
-                                .send(RuntimeEvent::RecordingStatusChanged(st));
-                            schedule_tick(weak_next, rec_gen);
-                        }
-                    });
-                }
-                schedule_tick(Arc::downgrade(&self.inner), rec_gen);
+                self.inner.start_recording(channel_id);
             }
             LocalAudioCommand::StopRecording => {
-                self.inner
-                    .recording_gen
-                    .fetch_add(1, AtomicOrdering::SeqCst);
-                let rec_cfg = self
+                let in_voice = self
                     .inner
-                    .settings
+                    .active_voice_channel
                     .lock()
-                    .expect("mock settings mutex poisoned")
-                    .recording
-                    .clone();
-                let finished = {
-                    let mut status = self
-                        .inner
-                        .recording_status
-                        .lock()
-                        .expect("mock recording status mutex poisoned");
-                    let fin = match status.phase {
-                        RecordingPhase::Recording {
-                            elapsed_ms,
-                            bytes_written,
-                            pre_recorded_secs,
-                        } => status
-                            .active_file
-                            .take()
-                            .map(|file_path| RecordingFinishedReport {
-                                file_path,
-                                duration_ms: elapsed_ms,
-                                bytes_written,
-                                pre_recorded_secs,
-                                stop_reason: RecordingStopReason::Manual,
-                            }),
-                        _ => None,
-                    };
-                    status.phase = if rec_cfg.pre_record_enabled {
-                        RecordingPhase::PreRecording { buffered_secs: 0 }
-                    } else {
-                        RecordingPhase::Idle
-                    };
-                    (fin, status.clone())
-                };
-                if let Some(report) = finished.0 {
-                    let mut stats = self
-                        .inner
-                        .recording_stats
-                        .lock()
-                        .expect("mock recording stats mutex poisoned");
-                    stats.file_count += 1;
-                    stats.total_bytes += report.bytes_written;
-                    self.inner
-                        .events_tx
-                        .send(RuntimeEvent::RecordingFinished(report));
-                }
+                    .expect("mock active voice mutex poisoned")
+                    .is_some();
                 self.inner
-                    .events_tx
-                    .send(RuntimeEvent::RecordingStatusChanged(finished.1));
+                    .stop_recording(RecordingStopReason::Manual, in_voice);
             }
             _ => {}
         }
@@ -666,11 +746,19 @@ impl ClientRuntime for MockRuntime {
 
     fn save_settings(&self, mut settings: ClientSettings) {
         settings.sanitize();
-        *self
-            .inner
-            .settings
-            .lock()
-            .expect("mock settings mutex poisoned") = settings;
+        let rec_changed = {
+            let mut guard = self
+                .inner
+                .settings
+                .lock()
+                .expect("mock settings mutex poisoned");
+            let changed = !guard.recording.engine_config_eq(&settings.recording);
+            *guard = settings.clone();
+            changed
+        };
+        if rec_changed {
+            self.inner.apply_recording_settings(&settings.recording);
+        }
     }
 
     fn flush_settings(&self) {}
@@ -1297,6 +1385,7 @@ impl ClientRuntime for MockRuntime {
             };
             if result.is_ok() {
                 inner.voice_val_gen.fetch_add(1, AtomicOrdering::SeqCst);
+                inner.on_voice_channel_joined(&server_id, channel_id);
                 inner
                     .events_tx
                     .send(RuntimeEvent::VoicePathValidatingChanged {
@@ -1327,6 +1416,7 @@ impl ClientRuntime for MockRuntime {
                             .voice_val_gen
                             .fetch_add(1, AtomicOrdering::SeqCst)
                             .wrapping_add(1);
+                        inner.on_voice_channel_joined(&server_id, channel_id);
                         inner
                             .events_tx
                             .send(RuntimeEvent::VoicePathValidatingChanged {
@@ -1368,6 +1458,7 @@ impl ClientRuntime for MockRuntime {
                 .lock()
                 .expect("mock backend mutex poisoned")
                 .leave_voice_channel(&server_id)?;
+            inner.on_voice_channel_left(&server_id);
             inner
                 .events_tx
                 .send(RuntimeEvent::VoicePathValidatingChanged {

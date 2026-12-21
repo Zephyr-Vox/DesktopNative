@@ -106,8 +106,8 @@ fn render_member_section(
                 .as_ref()
                 .map(|a| format_activity_text(&a.activity_type, &a.name, " · "));
             let nick = user.nickname.clone();
-            let primary_role = store_ref
-                .user_primary_role(snap, uid)
+            let primary_role = snap
+                .user_primary_role(uid)
                 .map(|role| (role.key.clone(), role.display_name.clone()));
             let avatar_name = if is_self {
                 snap.self_state.avatar.as_deref()

@@ -26,18 +26,29 @@ static CONSOLE_STATE: Mutex<ConsoleState> = Mutex::new(ConsoleState {
 });
 static DESIRED_HIDE: AtomicBool = AtomicBool::new(false);
 
-/// Shows or hides the process console window on Windows.
-///
-/// Always converges to the most recent requested visibility even when invoked concurrently from
-/// background tasks after rapid UI switch toggles.
-pub(crate) fn apply_hide_startup_console(hide: bool) {
+/// Records the latest requested startup console visibility synchronously on the caller thread
+/// before dispatching [`sync_hide_startup_console`] to a background worker.
+pub(crate) fn set_desired_hide_startup_console(hide: bool) {
     DESIRED_HIDE.store(hide, Ordering::Release);
+}
+
+/// Applies the most recently recorded startup console visibility on Windows.
+///
+/// Serialized by `CONSOLE_STATE` so concurrent background tasks always converge to the latest
+/// value stored by [`set_desired_hide_startup_console`].
+pub(crate) fn sync_hide_startup_console() {
     let mut state = CONSOLE_STATE.lock().unwrap_or_else(|e| e.into_inner());
     if DESIRED_HIDE.load(Ordering::Acquire) {
         hide_console(&mut state);
     } else {
         show_console(&mut state);
     }
+}
+
+/// Shows or hides the process console window on Windows synchronously.
+pub(crate) fn apply_hide_startup_console(hide: bool) {
+    set_desired_hide_startup_console(hide);
+    sync_hide_startup_console();
 }
 
 fn show_console(state: &mut ConsoleState) {

@@ -20,7 +20,7 @@ pub fn render_resource_error(
     id: impl Into<SharedString>,
     err: &AppError,
     on_retry: impl Fn(&mut Window, &mut App) + 'static,
-    _cx: &App,
+    cx: &App,
 ) -> AnyElement {
     let id = id.into();
     let retry_id: SharedString = format!("{id}-retry").into();
@@ -33,7 +33,7 @@ pub fn render_resource_error(
             id,
             BannerTone::Danger,
             error_message(err),
-            _cx,
+            cx,
         )))
         .child(hover_labeled_button(
             retry_id,

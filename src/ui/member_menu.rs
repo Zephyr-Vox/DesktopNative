@@ -435,109 +435,63 @@ pub fn render_member_context_menu(
                         }
                         with_store(&store_out, cx, |s, cx| s.close_member_menu(cx));
                     })
-                    .child(if menu.show_directory_details {
-                        h_flex()
-                            .items_center()
-                            .gap_2p5()
-                            .child(avatar_with_status(
+                    .child({
+                        let avatar_el = if menu.show_directory_details {
+                            avatar_with_status(
                                 &nick,
-                                avatar_image.clone(),
+                                avatar_image,
                                 Size::Size(px(36.)),
                                 Some(status),
                                 SpeakingRing::None,
                                 cx,
-                            ))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .line_height(px(20.))
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child(nick),
-                                            )
-                                            .when_some(
-                                                primary_role.clone(),
-                                                |row, (role_key, role_name)| {
-                                                    row.child(
-                                                        compact_role_tag(&role_key, role_name)
-                                                            .flex_shrink_0(),
-                                                    )
-                                                },
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .line_height(px(16.))
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(presence_label(status)),
-                                    ),
                             )
                             .into_any_element()
-                    } else {
-                        h_flex()
-                            .items_center()
-                            .gap_2p5()
-                            .child(
-                                avatar_with_status(
-                                    &nick,
-                                    avatar_image,
-                                    Size::Small,
-                                    None,
-                                    speaking_ring,
-                                    cx,
+                        } else {
+                            avatar_with_status(
+                                &nick,
+                                avatar_image,
+                                Size::Small,
+                                None,
+                                speaking_ring,
+                                cx,
+                            )
+                            .speaking_id(("member-menu-avatar", uid.raw() as u64))
+                            .into_any_element()
+                        };
+                        h_flex().items_center().gap_2p5().child(avatar_el).child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .line_height(px(20.))
+                                                .truncate()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .child(nick),
+                                        )
+                                        .when_some(primary_role, |row, (role_key, role_name)| {
+                                            row.child(
+                                                compact_role_tag(&role_key, role_name)
+                                                    .flex_shrink_0(),
+                                            )
+                                        }),
                                 )
-                                .speaking_id(("member-menu-avatar", uid.raw() as u64)),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .line_height(px(20.))
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child(nick),
-                                            )
-                                            .when_some(
-                                                primary_role.clone(),
-                                                |row, (role_key, role_name)| {
-                                                    row.child(
-                                                        compact_role_tag(&role_key, role_name)
-                                                            .flex_shrink_0(),
-                                                    )
-                                                },
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .line_height(px(16.))
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(presence_label(status)),
-                                    ),
-                            )
-                            .into_any_element()
+                                .child(
+                                    div()
+                                        .line_height(px(16.))
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(presence_label(status)),
+                                ),
+                        )
                     })
                     .when_some(act_text, |card, text| {
                         card.child(if is_private_act {

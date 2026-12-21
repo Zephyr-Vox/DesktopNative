@@ -39,7 +39,10 @@ pub use activity::{
 pub use audio_devices::CpalAudioDeviceEnumerator;
 pub use audio_devices::{AudioDeviceEnumerator, AudioDeviceInventory, StubAudioDeviceEnumerator};
 pub use autostart::{AutostartManager, NoopAutostartManager};
-pub use console::{apply_hide_startup_console, is_startup_console_control_supported};
+pub use console::{
+    apply_hide_startup_console, is_startup_console_control_supported,
+    set_desired_hide_startup_console, sync_hide_startup_console,
+};
 pub use desktop_capture::{
     DesktopCaptureCapabilities, DesktopCaptureEnumerator, StubDesktopCaptureEnumerator,
 };
