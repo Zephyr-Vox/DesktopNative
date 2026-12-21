@@ -9,9 +9,9 @@ pub mod rbac;
 use crate::app::{ActiveOverlay, AppStore, PendingOp, ServerSettingsTab, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, hover_button, hover_labeled_button, localized_auth_mode,
-    localized_feature_name, render_resource_error, secondary_tag, server_icon_view,
-    server_transport_badge, success_tag, warning_tag,
+    BannerTone, HoverButtonKind, IconLabel, hover_button, hover_labeled_button,
+    localized_auth_mode, localized_feature_name, render_resource_error, secondary_tag,
+    server_icon_view, server_transport_badge, status_banner, success_tag, warning_tag,
 };
 use crate::ui::server_settings::channels::ChannelsTabState;
 use crate::ui::server_settings::members::MembersInvitesState;
@@ -25,7 +25,6 @@ use client_core::model::{Permission, ServerProfile, ServerSnapshot};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
-    alert::Alert,
     group_box::GroupBoxVariant,
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -214,10 +213,12 @@ impl ServerSettingsView {
 
         if !is_tls {
             info_group = info_group.item(
-                SettingItem::render(|_, _, _| {
-                    Alert::warning(
+                SettingItem::render(|_, _, cx| {
+                    status_banner(
                         "overview-plain-warn",
-                        t!("app.banner.plaintext_mode").to_string(),
+                        BannerTone::Warning,
+                        t!("app.banner.plaintext_mode"),
+                        cx,
                     )
                 })
                 .id("overview-plaintext-alert")
@@ -446,7 +447,7 @@ impl ServerSettingsView {
             .item(
                 SettingItem::new(
                     t!("app.server_settings.overview.auth_mode").to_string(),
-                    SettingField::render(move |_, _, _| {
+                    SettingField::render(move |_, _, cx| {
                         h_flex()
                             .flex_wrap()
                             .items_center()
@@ -456,6 +457,7 @@ impl ServerSettingsView {
                                 row.child(
                                     div()
                                         .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
                                         .child(issuer),
                                 )
                             })
@@ -1174,10 +1176,12 @@ impl Render for ServerSettingsView {
                         .border_b_1()
                         .border_color(cx.theme().warning)
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(t!("app.banner.precondition_failed")),
+                            IconLabel::new(
+                                IconName::TriangleAlert,
+                                t!("app.banner.precondition_failed"),
+                            )
+                            .xsmall()
+                            .color(cx.theme().warning),
                         )
                         .child({
                             let on_reload = cx.listener(|this, _, window, cx| {

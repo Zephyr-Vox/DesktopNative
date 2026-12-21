@@ -7,15 +7,15 @@ use crate::ui::tokens::{SETTINGS_SELECT_MENU_MAX_HEIGHT, field_label, tabular_nu
 use client_core::model::{ServerCard, ServerCardError, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    ActiveTheme as _, ColorName, Disableable as _, Icon, Sizable as _, StyledExt as _,
     button::{Toggle, ToggleGroup, ToggleVariants as _},
     h_flex,
     select::{Select, SelectDelegate, SelectState},
     v_flex,
 };
 use gpui_kit::{
-    App, Div, ElementId, Entity, Hsla, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    App, Div, ElementId, Entity, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, Stateful, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 
@@ -141,6 +141,74 @@ pub fn visibility_toggle_group(
                 on_change(&Visibility::Private, window, cx);
             }
         })
+}
+
+/// Visual severity tone for inline [`status_banner`] callouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerTone {
+    /// Informational accent banner (`Blue` scale).
+    Info,
+    /// Non-blocking caution banner (`Amber` scale).
+    Warning,
+    /// Error or destructive-state banner (`Red` scale).
+    Danger,
+}
+
+/// Renders a high-contrast boxed status banner locked to the unified `text_xs` (`12px`, `16px`
+/// line height) scale across Dark and Light modes.
+pub fn status_banner(
+    id: impl Into<ElementId>,
+    tone: BannerTone,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let (icon, color_name) = match tone {
+        BannerTone::Info => (IconName::Info, ColorName::Blue),
+        BannerTone::Warning => (IconName::TriangleAlert, ColorName::Amber),
+        BannerTone::Danger => (IconName::CircleX, ColorName::Red),
+    };
+    let is_dark = cx.theme().is_dark();
+    let (bg, fg, border) = if is_dark {
+        (
+            color_name.scale(950).opacity(0.5),
+            color_name.scale(300),
+            color_name.scale(800),
+        )
+    } else {
+        (
+            color_name.scale(50),
+            color_name.scale(700),
+            color_name.scale(200),
+        )
+    };
+
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .px_3()
+        .py_2()
+        .gap_2()
+        .rounded_lg()
+        .border_1()
+        .bg(bg)
+        .border_color(border)
+        .child(
+            div()
+                .mt(px(1.))
+                .flex_shrink_0()
+                .child(Icon::new(icon).small().text_color(fg)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .line_height(px(16.))
+                .text_color(fg)
+                .child(text.into()),
+        )
 }
 
 /// Renders an unboxed multi-line inline notice (`12px` icon aligned to the first line +

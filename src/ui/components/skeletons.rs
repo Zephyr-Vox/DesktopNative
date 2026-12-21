@@ -1,15 +1,13 @@
 //! Animated loading skeletons mirroring administrative lists and the full 3-column workspace.
 
 use crate::app::error_message;
-use crate::ui::components::{HoverButtonKind, hover_labeled_button};
+use crate::ui::components::{BannerTone, HoverButtonKind, hover_labeled_button, status_banner};
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card,
 };
 use client_core::model::AppError;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme as _, Size, alert::Alert, h_flex, skeleton::Skeleton, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Size, h_flex, skeleton::Skeleton, v_flex};
 use gpui_kit::{
     AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
@@ -31,12 +29,12 @@ pub fn render_resource_error(
         .items_center()
         .justify_between()
         .gap_3()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(Alert::error(id, error_message(err))),
-        )
+        .child(div().flex_1().min_w_0().child(status_banner(
+            id,
+            BannerTone::Danger,
+            error_message(err),
+            _cx,
+        )))
         .child(hover_labeled_button(
             retry_id,
             HoverButtonKind::Outline,

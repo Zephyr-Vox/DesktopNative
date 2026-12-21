@@ -5,7 +5,8 @@
 //! Dark and Light modes. Centralizing these tokens makes iterative visual tuning a single-site
 //! change.
 
-use gpui_kit::component::{ActiveTheme as _, Colorize as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
     App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, px,
 };
@@ -146,9 +147,41 @@ pub fn section_heading(text: impl Into<SharedString>) -> Div {
     div().text_sm().font_semibold().child(text.into())
 }
 
-/// Renders a `text_lg` (`18px`, `600`) modal title, reveal heading, or KPI readout.
+/// Renders a `text_lg` (`18px`, `600`, `24px` line height) modal title, reveal heading, or KPI readout.
 pub fn modal_heading(text: impl Into<SharedString>) -> Div {
-    div().text_lg().font_semibold().child(text.into())
+    div()
+        .text_lg()
+        .font_semibold()
+        .line_height(px(24.))
+        .child(text.into())
+}
+
+/// Renders a `text_lg` (`18px`, `600`, `24px` line height) modal title paired with a leading icon.
+pub fn modal_icon_heading(
+    icon: IconName,
+    text: impl Into<SharedString>,
+    icon_color: Hsla,
+    text_color: Hsla,
+) -> Div {
+    h_flex()
+        .min_w_0()
+        .items_center()
+        .gap_2()
+        .child(
+            Icon::new(icon)
+                .size(px(20.))
+                .flex_shrink_0()
+                .text_color(icon_color),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_lg()
+                .font_semibold()
+                .line_height(px(24.))
+                .text_color(text_color)
+                .child(text.into()),
+        )
 }
 
 /// Renders `text_sm` (`14px`, `400`, `20px` line height) primary body copy directly inside modals

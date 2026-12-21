@@ -120,11 +120,7 @@ pub fn compact_role_tag(role_key: &str, display_name: impl Into<SharedString>) -
         "admin" | "moderator" => Tag::color(ColorName::Blue),
         _ => Tag::secondary(),
     };
-    base.text_size(px(10.))
-        .line_height(px(14.))
-        .px_1p5()
-        .py(px(1.))
-        .child(display_name.into())
+    base.small().py(px(1.)).child(display_name.into())
 }
 
 /// Visual tone for a voice channel participant's microphone or speaker mute icon.

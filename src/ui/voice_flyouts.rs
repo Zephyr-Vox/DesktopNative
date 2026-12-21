@@ -1205,7 +1205,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                         .line_height(px(16.))
                         .truncate()
                         .text_xs()
-                        .font_semibold()
+                        .font_medium()
                         .text_color(cx.theme().muted_foreground)
                         .child(t!("app.personal_settings.ai_ns_label")),
                 )
@@ -1244,7 +1244,7 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                                 .rounded_sm()
                                 .cursor_default()
                                 .text_xs()
-                                .line_height(px(14.))
+                                .line_height(px(16.))
                                 .when(is_active, |el| {
                                     el.bg(cx.theme().background)
                                         .border_1()
@@ -1333,7 +1333,7 @@ fn render_noise_suppression_level_picker(
                                 .rounded_sm()
                                 .cursor_pointer()
                                 .text_xs()
-                                .line_height(px(14.))
+                                .line_height(px(16.))
                                 .when(is_active, |el| {
                                     el.bg(cx.theme().background)
                                         .border_1()

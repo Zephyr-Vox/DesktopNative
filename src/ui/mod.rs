@@ -36,7 +36,7 @@ use crate::ui::server_rail::{render_server_context_menu, render_server_rail};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::stage::render_main_stage;
 use crate::ui::title_bar::render_title_bar;
-use crate::ui::tokens::{MODAL_WIDTH_SM, modal_body_text, modal_card};
+use crate::ui::tokens::{MODAL_WIDTH_SM, modal_body_text, modal_card, modal_icon_heading};
 use client_core::model::{AuthRevokedReason, ServerConnectionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -163,13 +163,12 @@ impl RootView {
             .child(
                 modal_card(MODAL_WIDTH_SM, cx)
                     .border_color(cx.theme().danger)
-                    .child(
-                        IconLabel::new(IconName::ShieldOff, t!("app.auth_revoked.title"))
-                            .large()
-                            .icon_color(cx.theme().danger)
-                            .font_semibold()
-                            .no_truncate(),
-                    )
+                    .child(modal_icon_heading(
+                        IconName::ShieldOff,
+                        t!("app.auth_revoked.title"),
+                        cx.theme().danger,
+                        cx.theme().foreground,
+                    ))
                     .child(modal_body_text(auth_revoked_message(reason), cx))
                     .child(
                         hover_button("auth-revoked-return", HoverButtonKind::Primary, {

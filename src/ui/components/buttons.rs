@@ -135,7 +135,7 @@ impl RenderOnce for IconLabel {
             .map(|this| match self.size {
                 Size::XSmall => this.text_xs(),
                 Size::Small | Size::Medium => this.text_sm(),
-                Size::Large => this.text_lg(),
+                Size::Large => this.text_base(),
                 Size::Size(px_size) => this.text_size(px_size),
             })
             .when_some(self.font_weight, |this, weight| this.font_weight(weight))
@@ -181,7 +181,7 @@ fn apply_labeled_button(
                 .map(|this| match size {
                     Size::XSmall => this.text_xs(),
                     Size::Small | Size::Medium => this.text_sm(),
-                    Size::Large => this.text_lg(),
+                    Size::Large => this.text_base(),
                     Size::Size(px_size) => this.text_size(px_size),
                 })
                 .truncate()
@@ -428,7 +428,7 @@ pub fn signal_status_content(
         .map(|this| match size {
             Size::XSmall => this.text_xs(),
             Size::Small | Size::Medium => this.text_sm(),
-            Size::Large => this.text_lg(),
+            Size::Large => this.text_base(),
             Size::Size(px_size) => this.text_size(px_size),
         })
         .truncate()

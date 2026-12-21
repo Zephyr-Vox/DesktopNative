@@ -29,11 +29,13 @@
 
 | 语义角色 | 字号令牌 | 字重 | 典型场景 |
 | :--- | :--- | :--- | :--- |
-| `Meta / Caption` | `text_xs` (`12px`) | `font_normal` (`400`) | 辅助说明、人数、时间戳、次行活动、状态横幅 |
-| `Field / Group` | `text_xs` (`12px`) | `font_medium` (`500`) | 表单字段名、分组名、目录分区标题、调试区小节标题 |
-| `Body / Control` | `text_sm` (`14px`) | `font_normal` (`400`) | 正文、输入框、频道行、小/中号按钮 |
-| `Section / Header` | `text_sm` (`14px`) | `font_semibold` (`600`) | 一级顶栏标题、卡片/面板标题、角色与成员主名 |
-| `Modal / KPI` | `text_lg` (`18px`) | `font_semibold` (`600`) | 认证/阻断弹窗标题、邀请码明文、指标读数、居中空态标题 |
+| `Meta / Caption` | `text_xs` (`12px`) | `font_normal` (`400`) | 辅助说明、人数、时间戳、次行活动、状态横幅（`status_banner` / `inline_notice`） |
+| `Group` | `text_xs` (`12px`) | `font_medium` (`500`) | 分组名、目录分区标题、浮层小节标题（`group_label`）、调试区小节标题 |
+| `Field` | `text_sm` (`14px`) | `font_medium` (`500`) | 模态框与引导页堆叠表单字段名（`field_label`） |
+| `Body / Control` | `text_sm` (`14px`) | `font_normal` (`400`) | 正文、输入框、频道行、设置行标题、空状态提示、小/中号按钮 |
+| `Section / Header` | `text_sm` (`14px`) | `font_semibold` (`600`) | 一级顶栏标题、卡片/面板标题、角色与成员主名、概览与关于页只读值 |
+| `Large Control` | `text_base` (`16px`) | `font_normal` (`400`) | 大号按钮、输入框与 `IconLabel::large()`（与 `gpui-kit` `Size::Large` 对齐） |
+| `Modal / KPI` | `text_lg` (`18px`) | `font_semibold` (`600`) | 原生与自定义弹窗标题（`DialogTitle` / `modal_heading` / `modal_icon_heading`）、邀请码明文、指标读数、居中空态标题 |
 | `Page Hero` | `text_xl` (`20px`) | `font_semibold` (`600`) | 预留欢迎页与首屏展示标题（`text_2xl` `24px` 预留特大空态） |
 
 ### 间距密度、圆角与标准尺寸（`4px` 网格）
@@ -50,8 +52,8 @@
 
 - **图标 + 文本原语**：所有「左图标 + 右文本」组合强制经由 `src/ui/common.rs` 的 `IconLabel` / `labeled_button` / `labeled_menu_button` / `icon_label_button` / `signal_status_button` 渲染，统一间距阶梯（`xs = 4px`、`sm/md = 6px`、`lg = 8px`）与安全偶数行高网格（`xs = 16px`、`sm/md = 20px`、`lg = 24px`），完整容纳 MiSans 下伸部且消除浮点行高带来的纵向取整偏移
 - **弹出菜单与浮层标准**：所有下拉菜单与浮层内的可点击选项统一采用 `32px` 行高（`h_8()`）、`10px` 水平留白（`px_2p5()`）、`14px` 图标（或 `8px` 状态圆点）、`8px` 间距（`gap_2()`）与 `12px` 字号（`text_xs`，行高 `16px`），经由 `src/ui/common.rs` 的 `context_menu_button` 统一输出；常规项与危险项/扩展分区之间使用 `1px` 分割线分隔；资料卡、混音浮层与网络诊断浮层统一采用 `236px` 宽度
-- **设置页表单标准**：所有全屏设置页表单统一遵循 `gpui-kit Settings` 原生两栏范式（`SettingGroup` / `GroupBox::outline` 铺满容器宽度，左侧标签与次行说明、右侧控件与按钮，输入框与滑块对齐 `w_64()` / `256px`，动作按钮统一继承 `options.size()` 保持等高右齐）；提交前风险说明使用行内 `description`（或 `Alert::warning`），仅真实错误态才使用 `Alert::error`
-- **状态标签对比度标准**：所有语义状态标签统一经由 `src/ui/common.rs` 的 `warning_tag`（`Amber`）、`success_tag`（`Green`）、`danger_tag`（`Red`）、`accent_tag`（`Blue`）基于 `gpui-kit` `Tag::color(ColorName)` 渲染（暗色模式深底高明度前景、亮色模式浅底深色前景），禁止使用对比度偏低的实心 `Tag::warning/success/danger/primary`
+- **设置页表单标准**：所有全屏设置页表单统一遵循 `gpui-kit Settings` 原生两栏范式（`SettingGroup` / `GroupBox::outline` 铺满容器宽度，左侧标签与次行说明、右侧控件与按钮，输入框与滑块对齐 `w_64()` / `256px`，动作按钮统一继承 `options.size()` 保持等高右齐）；带说明文字的设置项统一经由 `setting_item_row(...)`（配合 `setting_dropdown_button(...)`）渲染以锁定 `12px`（`text_xs`）次行说明，避免原生 `SettingItem::description` 的 `14px` 偏差；提交前风险说明使用行内说明或 `status_banner(..., BannerTone::Warning, ...)`，错误态使用 `status_banner(..., BannerTone::Danger, ...)`，全应用横幅统一锁定 `12px`（`text_xs`）
+- **状态标签对比度标准**：所有语义状态标签统一经由 `src/ui/components/badges.rs` 的 `warning_tag`（`Amber`）、`success_tag`（`Green`）、`danger_tag`（`Red`）、`accent_tag`（`Blue`）基于 `gpui-kit` `Tag::color(ColorName)` 渲染（暗色模式深底高明度前景、亮色模式浅底深色前景），禁止使用对比度偏低的实心 `Tag::warning/success/danger/primary`；行内紧凑角色徽标 `compact_role_tag` 统一使用 `Tag::small()`（`0.625rem`），禁止手写固定像素字号
 - **按钮变体与尺寸**：`primary` 仅用于当前区块唯一主 CTA；`secondary` 用于常驻非危险状态开关；`outline` 用于次要操作与筛选选项组；`ghost` 用于图标按钮、菜单项与行内次要动作；`danger` 行内移除配 `ghost`/`outline`，高危不可逆动作使用实心 `danger`。尺寸分 `XSmall (20px)` 行内/标题栏、`Small (24px)` 常规/工具栏、`Medium (32px)` 主表单提交与悬浮语音控制栏
 - **可点击反馈、等宽数字与截断纪律**：所有可点击自定义行/卡片必须同时具备 `cursor_pointer()` 与 `hover` 态反馈；实时跳动的延迟/人数/指标统一启用 MiSans OpenType 等宽数字（`tabular_numerals()` / `tnum`），悬浮控制栏中的延迟按钮另设固定宽度（`VOICE_LATENCY_BUTTON_WIDTH = 90px`）避免数值跳动引发整条工具栏横向缩放；横向 flex 内的动态文本统一配父级 `min_w_0()` + 子级 `truncate()`，图标/徽标/按钮配 `flex_shrink_0()`
 

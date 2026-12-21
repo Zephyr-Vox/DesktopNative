@@ -7,19 +7,18 @@ use crate::ui::dialogs::{
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::ManagedTarget;
+use crate::ui::tokens::setting_item_row;
 use client_core::model::*;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
+    Disableable as _, WindowExt as _,
     button::ButtonVariant,
-    h_flex,
     input::{Input, InputState},
     radio::{Radio, RadioGroup},
     switch::Switch,
-    v_flex,
 };
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    Window, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -295,43 +294,19 @@ impl Render for CreateChannelDialogBody {
                     })),
             ))
             .when(is_voice && self.can_create_temporary, |col| {
-                col.child(
-                    h_flex()
-                        .w_full()
-                        .justify_between()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_medium()
-                                        .child(t!("app.server_settings.channels.temporary_voice")),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .line_height(px(16.))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(t!(
-                                            "app.server_settings.channels.temporary_voice_desc"
-                                        )),
-                                ),
-                        )
-                        .child(
-                            Switch::new("new-ch-temp-switch")
-                                .checked(self.temporary)
-                                .disabled(temp_locked || loading)
-                                .on_change(cx.listener(|this, val, _, cx| {
-                                    this.temporary = *val;
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                col.child(setting_item_row(
+                    t!("app.server_settings.channels.temporary_voice"),
+                    Some(t!("app.server_settings.channels.temporary_voice_desc").into()),
+                    false,
+                    Switch::new("new-ch-temp-switch")
+                        .checked(self.temporary)
+                        .disabled(temp_locked || loading)
+                        .on_change(cx.listener(|this, val, _, cx| {
+                            this.temporary = *val;
+                            cx.notify();
+                        })),
+                    cx,
+                ))
             })
             .child(dialog_field(
                 t!("app.server_settings.channels.visibility"),

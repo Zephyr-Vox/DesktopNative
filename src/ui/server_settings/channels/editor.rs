@@ -2,9 +2,9 @@
 
 use crate::app::{AppStore, PendingOp, with_store};
 use crate::ui::components::{
-    HoverButtonKind, hover_button, hover_labeled_button, render_list_skeleton,
+    BannerTone, HoverButtonKind, hover_button, hover_labeled_button, render_list_skeleton,
     render_resource_error, searchable_select, secondary_tag, setting_divided_row,
-    setting_field_row, visibility_toggle_group, warning_tag,
+    setting_field_row, status_banner, visibility_toggle_group, warning_tag,
 };
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::server_settings::channels::{AclTrigger, ManagedTarget};
@@ -12,8 +12,8 @@ use crate::ui::tokens::SETTINGS_SELECT_MENU_MAX_HEIGHT;
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Size, alert::Alert, checkbox::Checkbox, h_flex,
-    input::Input, switch::Switch, v_flex,
+    ActiveTheme as _, Disableable as _, Size, checkbox::Checkbox, h_flex, input::Input,
+    switch::Switch, v_flex,
 };
 use gpui_kit::{
     Context, Entity, IntoElement, ParentElement as _, Styled as _, div,
@@ -178,10 +178,11 @@ impl ServerSettingsView {
                                 )),
                             ))
                             .when(moving_group, |box_el| {
-                                box_el.child(Alert::warning(
+                                box_el.child(status_banner(
                                     "move-group-warn",
-                                    t!("app.server_settings.channels.move_group_warning")
-                                        .to_string(),
+                                    BannerTone::Warning,
+                                    t!("app.server_settings.channels.move_group_warning"),
+                                    cx,
                                 ))
                             }),
                     )

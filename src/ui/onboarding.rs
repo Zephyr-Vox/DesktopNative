@@ -3,13 +3,13 @@
 use crate::app::{ActiveOverlay, AppStore, PendingOp, with_store};
 use crate::i18n::AppLocale;
 use crate::ui::components::{
-    HoverButtonKind, IconLabel, hover_button, hover_labeled_button, inline_notice,
-    render_server_card_preview, secondary_tag, stacked_field, user_avatar, warning_tag,
+    HoverButtonKind, hover_button, hover_labeled_button, inline_notice, render_server_card_preview,
+    secondary_tag, stacked_field, user_avatar, warning_tag,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_body_text, modal_card,
-    modal_heading,
+    modal_heading, modal_icon_heading,
 };
 use client_core::model::{
     DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, RegistrationMode, ServerCard, ServerConnectionState,
@@ -663,16 +663,12 @@ impl OnboardingView {
 
         modal_card(MODAL_WIDTH_LG, cx)
             .border_color(cx.theme().danger)
-            .child(
-                IconLabel::new(
-                    IconName::ShieldAlert,
-                    t!("app.onboarding.fingerprint_mismatch_title"),
-                )
-                .large()
-                .color(cx.theme().danger)
-                .font_semibold()
-                .no_truncate(),
-            )
+            .child(modal_icon_heading(
+                IconName::ShieldAlert,
+                t!("app.onboarding.fingerprint_mismatch_title"),
+                cx.theme().danger,
+                cx.theme().danger,
+            ))
             .child(modal_body_text(
                 t!("app.onboarding.fingerprint_mismatch_desc"),
                 cx,
@@ -735,16 +731,12 @@ impl OnboardingView {
     ) -> impl IntoElement {
         modal_card(MODAL_WIDTH_SM, cx)
             .border_color(cx.theme().danger)
-            .child(
-                IconLabel::new(
-                    IconName::CircleX,
-                    t!("app.onboarding.protocol_mismatch_title"),
-                )
-                .large()
-                .icon_color(cx.theme().danger)
-                .font_semibold()
-                .no_truncate(),
-            )
+            .child(modal_icon_heading(
+                IconName::CircleX,
+                t!("app.onboarding.protocol_mismatch_title"),
+                cx.theme().danger,
+                cx.theme().foreground,
+            ))
             .child(modal_body_text(
                 t!(
                     "app.onboarding.protocol_mismatch_desc",
@@ -790,13 +782,12 @@ impl OnboardingView {
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(
-                        IconLabel::new(IconName::TriangleAlert, t!("app.onboarding.offline_title"))
-                            .large()
-                            .icon_color(cx.theme().warning)
-                            .font_semibold()
-                            .no_truncate(),
-                    )
+                    .child(modal_icon_heading(
+                        IconName::TriangleAlert,
+                        t!("app.onboarding.offline_title"),
+                        cx.theme().warning,
+                        cx.theme().foreground,
+                    ))
                     .child(secondary_tag(profile.display_name.clone()).flex_shrink_0()),
             )
             .child(

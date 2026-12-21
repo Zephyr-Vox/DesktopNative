@@ -1594,14 +1594,9 @@ impl AppSettingsView {
                                     None,
                                     false,
                                     div()
-                                        .px_2p5()
-                                        .py_1()
-                                        .rounded_md()
-                                        .bg(cx.theme().secondary)
-                                        .text_xs()
-                                        .font_medium()
+                                        .text_sm()
+                                        .font_semibold()
                                         .font_features(tabular_numerals())
-                                        .text_color(cx.theme().secondary_foreground)
                                         .child(version_text.clone()),
                                     cx,
                                 )
@@ -1610,35 +1605,60 @@ impl AppSettingsView {
                         .id("about-app-version")
                         .keywords([title.to_string(), version_text.to_string(), "version".into()])
                     })
-                    .item(
-                        SettingItem::new(
-                            t!("app.personal_settings.update_source_label").to_string(),
-                            SettingField::dropdown(
-                                source_options,
-                                {
-                                    let store = store.clone();
-                                    move |cx| {
-                                        SharedString::from(
-                                            store.read(cx).update_source().as_str(),
-                                        )
-                                    }
-                                },
-                                {
-                                    let store = store.clone();
-                                    move |val, cx| {
-                                        let pref =
-                                            UpdateSourcePreference::from_str_key(val.as_ref());
-                                        with_store(&store, cx, |s, cx| {
-                                            s.set_update_source(pref, cx);
-                                        });
-                                    }
-                                },
-                            )
-                            .default_value(UpdateSourcePreference::GithubDirect.as_str()),
+                    .item({
+                        let title: SharedString =
+                            t!("app.personal_settings.update_source_label").into();
+                        let desc: SharedString =
+                            t!("app.personal_settings.update_source_desc").into();
+                        let default_source = UpdateSourcePreference::GithubDirect;
+                        SettingItem::render({
+                            let store = store.clone();
+                            let source_options = source_options.clone();
+                            let title = title.clone();
+                            let desc = desc.clone();
+                            move |options, _, cx| {
+                                let current: SharedString =
+                                    store.read(cx).update_source().as_str().into();
+                                let store = store.clone();
+                                setting_item_row(
+                                    title.clone(),
+                                    Some(desc.clone()),
+                                    false,
+                                    setting_dropdown_button(
+                                        "about-update-source-btn",
+                                        title.clone(),
+                                        source_options.clone(),
+                                        current,
+                                        options.size(),
+                                        move |val, cx| {
+                                            let pref =
+                                                UpdateSourcePreference::from_str_key(val.as_ref());
+                                            with_store(&store, cx, |s, cx| {
+                                                s.set_update_source(pref, cx);
+                                            });
+                                        },
+                                    ),
+                                    cx,
+                                )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| store.read(cx).update_source() != default_source
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_update_source(default_source, cx);
+                                    });
+                                }
+                            },
                         )
-                        .description(t!("app.personal_settings.update_source_desc").to_string())
-                        .id("about-update-source"),
-                    )
+                        .id("about-update-source")
+                        .keywords([title.to_string(), desc.to_string()])
+                    })
                     .item({
                         let title: SharedString =
                             t!("app.personal_settings.update_status_label").into();

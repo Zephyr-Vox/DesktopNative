@@ -13,7 +13,8 @@ use crate::ui::select_items::{
 };
 use crate::ui::server_settings::mutes::mute_kind_label;
 use crate::ui::tokens::{
-    DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, secondary_surface_hover,
+    DIALOG_SELECT_MENU_MAX_HEIGHT, field_label, modal_body_text, modal_heading,
+    secondary_surface_hover,
 };
 use client_core::model::{
     CloseWindowAction, CreateMuteInput, DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, Mute, MuteKind,
@@ -62,7 +63,7 @@ pub fn standard_dialog(
     dialog
         .w(STANDARD_DIALOG_WIDTH)
         .centered()
-        .title(title.into())
+        .title(modal_heading(title.into()))
         .child(
             v_flex()
                 .w_full()

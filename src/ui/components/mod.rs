@@ -35,8 +35,8 @@ pub use buttons::{
     setting_dropdown_button, signal_status_content,
 };
 pub use forms::{
-    inline_notice, render_server_card_preview, searchable_select, setting_divided_row,
-    setting_field_row, setting_select_row, stacked_field, visibility_toggle_group,
+    BannerTone, inline_notice, render_server_card_preview, searchable_select, setting_divided_row,
+    setting_field_row, setting_select_row, stacked_field, status_banner, visibility_toggle_group,
     volume_slider_header, volume_slider_header_with_action,
 };
 pub use games::{localized_game_name, localized_game_name_for_locale};

@@ -6,9 +6,10 @@ use crate::app::{
     with_store,
 };
 use crate::ui::components::{
-    HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag, avatar_with_status,
-    danger_tag, hover_button, hover_expand_button, hover_labeled_button, hover_surface, lerp_oklab,
-    secondary_tag, signal_status_content, speaking_card_surface, voice_member_mute_icons,
+    BannerTone, HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, accent_tag,
+    avatar_with_status, danger_tag, hover_button, hover_expand_button, hover_labeled_button,
+    hover_surface, lerp_oklab, secondary_tag, signal_status_content, speaking_card_surface,
+    status_banner, voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
@@ -22,8 +23,8 @@ use crate::ui::voice_flyouts::{
 use client_core::model::{ActiveMute, Channel, ChannelMode, MuteKind, ServerSnapshot, Visibility};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT, alert::Alert,
-    h_flex, scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, TITLE_BAR_HEIGHT, h_flex,
+    scroll::ScrollableElement as _, spinner::Spinner, v_flex, window_paddings,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -276,13 +277,12 @@ fn render_voice_stage(
         .min_h_0()
         .justify_between()
         .when_some(self_mute_banner, |col, msg| {
-            col.child(
-                div()
-                    .px_6()
-                    .pt_4()
-                    .flex_shrink_0()
-                    .child(Alert::warning("voice-self-muted-banner", msg)),
-            )
+            col.child(div().px_6().pt_4().flex_shrink_0().child(status_banner(
+                "voice-self-muted-banner",
+                BannerTone::Warning,
+                msg,
+                cx,
+            )))
         })
         .child(if members.is_empty() {
             v_flex()

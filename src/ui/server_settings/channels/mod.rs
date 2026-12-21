@@ -572,7 +572,7 @@ impl ServerSettingsView {
                                     div()
                                         .px_2()
                                         .py_3()
-                                        .text_xs()
+                                        .text_sm()
                                         .text_color(cx.theme().muted_foreground)
                                         .child(t!("app.server_settings.channels.empty_channels")),
                                 )
