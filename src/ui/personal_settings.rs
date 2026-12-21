@@ -1305,7 +1305,9 @@ impl AppSettingsView {
     // Builds the client-local Developer & Debug `SettingPage` with log level, export, and cleanup.
     fn build_developer_page(&self) -> SettingPage {
         let store = self.store.clone();
-        SettingPage::new(t!("app.personal_settings.tab_developer").to_string()).group(
+        SettingPage::new(t!("app.personal_settings.tab_developer").to_string())
+            .icon(IconName::Bug)
+            .group(
             SettingGroup::new()
                 .title(t!("app.personal_settings.group_diagnostics").to_string())
                 .item({
