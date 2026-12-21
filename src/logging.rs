@@ -600,8 +600,8 @@ fn open_initial_log_file(logs_dir: &Path, today: &str) -> io::Result<ActiveLogFi
             };
             if idx >= best_index {
                 best_index = idx;
+                best_size = live_file_metadata(&path).map(|m| m.len()).unwrap_or(0);
                 best_path = path;
-                best_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             }
         }
     }
@@ -725,6 +725,7 @@ fn run_log_writer_loop(
             LogMsg::Flush(ack) => {
                 if let Some(file) = active.as_mut() {
                     let _ = file.writer.flush();
+                    let _ = file.writer.get_ref().sync_data();
                 }
                 dirty = false;
                 last_flush = Instant::now();
@@ -805,6 +806,18 @@ fn is_managed_log_filename(name: &str) -> bool {
         && (name.starts_with(LOG_FILE_PREFIX) || name.starts_with(CRASH_FILE_PREFIX))
 }
 
+/// Queries live file metadata, opening a shared read handle on Windows so NTFS reports the
+/// current `EndOfFile` even while the background log writer still holds the file handle open.
+fn live_file_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    #[cfg(windows)]
+    {
+        if let Ok(file) = File::open(path) {
+            return file.metadata();
+        }
+    }
+    fs::metadata(path)
+}
+
 fn list_managed_log_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -821,7 +834,7 @@ fn list_managed_log_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
         if !is_managed_log_filename(name) {
             continue;
         }
-        let Ok(meta) = entry.metadata() else {
+        let Ok(meta) = live_file_metadata(&path) else {
             continue;
         };
         let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
