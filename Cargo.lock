@@ -651,8 +651,8 @@ dependencies = [
 
 [[package]]
 name = "audiokit"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#56d65cb88a23ef5eaf02b40eb7f3e8b54984e7de"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#18c4de8d965b9aa722218a8d4a90998083ddcaca"
 dependencies = [
  "audioadapter-buffers",
  "rubato",
@@ -662,8 +662,8 @@ dependencies = [
 
 [[package]]
 name = "audiokit-codec-opus"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#56d65cb88a23ef5eaf02b40eb7f3e8b54984e7de"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#18c4de8d965b9aa722218a8d4a90998083ddcaca"
 dependencies = [
  "audiokit",
  "opus",
@@ -673,8 +673,8 @@ dependencies = [
 
 [[package]]
 name = "audiokit-engine"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#56d65cb88a23ef5eaf02b40eb7f3e8b54984e7de"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#18c4de8d965b9aa722218a8d4a90998083ddcaca"
 dependencies = [
  "audiokit",
  "audiokit-codec-opus",
@@ -686,8 +686,8 @@ dependencies = [
 
 [[package]]
 name = "audiokit-platform"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#56d65cb88a23ef5eaf02b40eb7f3e8b54984e7de"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#18c4de8d965b9aa722218a8d4a90998083ddcaca"
 dependencies = [
  "audiokit",
  "cpal",
@@ -699,8 +699,8 @@ dependencies = [
 
 [[package]]
 name = "audiokit-processing-sonora"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#56d65cb88a23ef5eaf02b40eb7f3e8b54984e7de"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#18c4de8d965b9aa722218a8d4a90998083ddcaca"
 dependencies = [
  "audiokit",
  "serde",
@@ -2332,7 +2332,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.57.0",
 ]
 
 [[package]]
@@ -8564,7 +8564,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -9659,8 +9659,8 @@ checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zephyrvox-http"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "bytes",
  "getrandom 0.4.4",
@@ -9677,8 +9677,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-pass"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -9697,8 +9697,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-realtime"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "futures-util",
  "getrandom 0.4.4",
@@ -9714,8 +9714,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-sdk"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "base64 0.23.1",
  "thiserror 2.0.21",
@@ -9730,8 +9730,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-testkit"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "bytes",
  "serde",
@@ -9747,8 +9747,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-types"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "bytes",
  "serde",
@@ -9759,8 +9759,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-voice"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -9776,8 +9776,8 @@ dependencies = [
 
 [[package]]
 name = "zephyrvox-wire"
-version = "0.1.0"
-source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#ba9222f28bc478c4d8faeccc344307d73f98f2cb"
+version = "0.0.1"
+source = "git+https://github.com/Zephyr-Vox/RustSDK.git?branch=main#e8adb7bcd07c0b53ed8bb26575b8ee8bbb06693f"
 dependencies = [
  "rustls",
  "rustls-native-certs",
