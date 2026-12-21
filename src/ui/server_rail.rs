@@ -24,11 +24,37 @@ use gpui_kit::{
 };
 use rust_i18n::t;
 
-/// Uniform square tile dimension (`40x40px` at 100%) shared by server switcher items and bottom rail tools.
-const RAIL_TILE_SIZE: Rems = ui_rem(40.);
+/// Square server tile dimension (`40x40px` at 100%); paired with the concentric `2px` gap and
+/// `2px` ring stroke (`48x48px` outer slot), leaving symmetric `~8px` horizontal margins inside
+/// the `64px` rail.
+const RAIL_SERVER_TILE_SIZE: Rems = ui_rem(40.);
 
-/// Uniform icon glyph size (`20px` at 100%) inside rail tool buttons (`1:2` proportion with `RAIL_TILE_SIZE`).
-const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(20.);
+/// Icon glyph size (`20px` at 100%) inside the `40x40px` Add Server button (`1:2` proportion).
+const RAIL_ADD_ICON_SIZE: Rems = ui_rem(20.);
+
+/// Square hitbox dimension (`44x44px` at 100%) for bottom rail tool buttons, leaving symmetric
+/// `~10px` horizontal margins inside the `64px` rail.
+const RAIL_TOOL_SIZE: Rems = ui_rem(44.);
+
+/// Icon glyph size (`22px` at 100%) inside `44x44px` bottom rail tool buttons (`1:2` proportion).
+const RAIL_TOOL_ICON_SIZE: Rems = ui_rem(22.);
+
+/// Circular ZephyrPass avatar diameter (`34px` at 100%) inside its `44x44px` rail tool button.
+const RAIL_AVATAR_SIZE_PX: f32 = 34.;
+
+/// Vertical edge padding (`8px` at 100%) for the scrollable server list, matching the `~8px`
+/// horizontal inset of `48x48px` outer server rings.
+const RAIL_TOP_PADDING: Rems = ui_rem(8.);
+
+/// Vertical edge padding (`10px` at 100%) above and below the bottom tool strip, matching the
+/// `~10px` horizontal inset of `44x44px` bottom tool buttons.
+const RAIL_BOTTOM_PADDING: Rems = ui_rem(10.);
+
+/// Vertical gap (`4px` at 100%) between `48x48px` server ring slots (`12px` core-to-core).
+const RAIL_SERVER_GAP: Rems = ui_rem(4.);
+
+/// Vertical gap (`6px` at 100%) between `44x44px` bottom rail tool buttons.
+const RAIL_TOOL_GAP: Rems = ui_rem(6.);
 
 /// Width of the bottom-left ZephyrPass account popover (`256px` at 100%).
 const ZEPHYRPASS_POPOVER_WIDTH: Rems = ui_rem(256.);
@@ -61,154 +87,204 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
         .bg(cx.theme().title_bar)
         .border_r_1()
         .border_color(cx.theme().border)
-        .py_2()
-        .items_center()
-        .justify_between()
         .child(
-            v_flex()
+            // Scrollable server list: uses native GPUI `overflow_y_scroll()` without an overlaid
+            // scrollbar wrapper so the narrow 64px rail keeps identical horizontal centering to
+            // the bottom tool strip while still scrolling smoothly with wheel/trackpad input.
+            div()
+                .id("server-rail-scroll")
                 .flex_1()
+                .min_h_0()
                 .w_full()
-                .items_center()
-                .gap_1()
-                .overflow_y_scrollbar()
-                .children(servers.into_iter().enumerate().map(|(idx, srv)| {
-                    let is_active = srv.id == active_id;
-                    let badge_color = match srv.connection {
-                        ServerConnectionState::FingerprintMismatch { .. }
-                        | ServerConnectionState::ProtocolMismatch { .. }
-                        | ServerConnectionState::Offline { .. }
-                        | ServerConnectionState::Revoked(_) => Some(cx.theme().danger),
-                        ServerConnectionState::Syncing
-                        | ServerConnectionState::Reconnecting
-                        | ServerConnectionState::ActivationRequired => Some(cx.theme().warning),
-                        ServerConnectionState::Ready if !srv.card.tls => Some(cx.theme().warning),
-                        _ => None,
-                    };
-                    let srv_id = srv.id.clone();
-                    let srv_id_right = srv.id.clone();
-                    let tooltip_name = srv.display_name.clone();
-                    let icon_image = state.media_source(&srv.id, srv.icon.as_deref());
-                    let display_name_tile = srv.display_name.clone();
-
-                    div()
-                        .id(("server-rail-item", idx))
-                        .relative()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .child(
+                    v_flex()
                         .w_full()
-                        .flex()
+                        .py(RAIL_TOP_PADDING)
                         .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .tooltip(move |window, cx| {
-                            Tooltip::new(tooltip_name.clone()).build(window, cx)
-                        })
-                        .on_click({
-                            let store = store.clone();
-                            move |_, _, cx| {
-                                let srv_id = srv_id.clone();
-                                with_store(&store, cx, |s, cx| s.select_server(srv_id, cx));
-                            }
-                        })
-                        .on_mouse_down(MouseButton::Right, {
-                            let store = store.clone();
-                            move |event, _, cx| {
-                                cx.stop_propagation();
-                                let srv_id = srv_id_right.clone();
-                                with_store(&store, cx, |s, cx| {
-                                    s.open_server_menu(
-                                        ServerContextMenu {
-                                            server_id: srv_id,
-                                            position: event.position,
-                                        },
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
-                        .child({
-                            hover_surface(("server-rail-tile", idx), move |t, cx| {
-                                let bg = if is_active {
-                                    cx.theme().primary
-                                } else {
-                                    lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t)
-                                };
-                                let fg = if is_active {
-                                    cx.theme().primary_foreground
-                                } else {
-                                    lerp_oklab(
-                                        cx.theme().secondary_foreground,
-                                        cx.theme().foreground,
-                                        t,
-                                    )
-                                };
-                                let ring_color = if is_active {
-                                    cx.theme().primary
-                                } else {
-                                    lerp_oklab(cx.theme().transparent, cx.theme().border, t)
-                                };
-                                // Symmetric concentric outer ring (`40px` tile + `2px` gap + `2px`
-                                // stroke = `48px` box, `8 + 2 + 2 = 12px` radius) so the active
-                                // indicator stays optically centered inside the `64px` rail.
-                                div()
-                                    .id(("server-rail-tile", idx))
-                                    .p(ui_rem(2.))
-                                    .rounded(ui_rem(12.))
-                                    .border_2()
-                                    .border_color(ring_color)
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .size(RAIL_TILE_SIZE)
-                                            .rounded_lg()
-                                            .child(server_icon_view(
-                                                &display_name_tile,
-                                                icon_image.clone(),
-                                                RAIL_TILE_SIZE.to_pixels(cx.theme().font_size),
-                                                bg,
-                                                fg,
-                                            ))
-                                            .when_some(badge_color, |this, color| {
-                                                this.child(
-                                                    div()
-                                                        .absolute()
-                                                        .top(ui_rem(-2.))
-                                                        .right(ui_rem(-2.))
-                                                        .size(ui_rem(10.))
-                                                        .rounded_full()
-                                                        .bg(color)
-                                                        .border_2()
-                                                        .border_color(cx.theme().title_bar),
-                                                )
-                                            }),
-                                    )
-                            })
-                            .enabled(!is_active)
-                        })
-                }))
-                .child({
-                    let store = store.clone();
-                    div().p(ui_rem(4.)).child(hover_button(
-                        "rail-add-server",
-                        HoverButtonKind::Outline,
-                        move |btn| {
-                            btn.size(RAIL_TILE_SIZE)
-                                .rounded_lg()
-                                .icon(Icon::new(IconName::Plus).size(RAIL_TOOL_ICON_SIZE))
-                                .tooltip(t!("app.rail.add_server"))
-                                .on_click(move |_, _, cx| {
-                                    with_store(&store, cx, |s, cx| {
-                                        s.set_overlay(ActiveOverlay::AddServer, cx);
-                                    });
+                        .gap(RAIL_SERVER_GAP)
+                        .children(servers.into_iter().enumerate().map(|(idx, srv)| {
+                            let is_active = srv.id == active_id;
+                            let badge_color = match srv.connection {
+                                ServerConnectionState::FingerprintMismatch { .. }
+                                | ServerConnectionState::ProtocolMismatch { .. }
+                                | ServerConnectionState::Offline { .. }
+                                | ServerConnectionState::Revoked(_) => Some(cx.theme().danger),
+                                ServerConnectionState::Syncing
+                                | ServerConnectionState::Reconnecting
+                                | ServerConnectionState::ActivationRequired => {
+                                    Some(cx.theme().warning)
+                                }
+                                ServerConnectionState::Ready if !srv.card.tls => {
+                                    Some(cx.theme().warning)
+                                }
+                                _ => None,
+                            };
+                            let srv_id = srv.id.clone();
+                            let srv_id_right = srv.id.clone();
+                            let tooltip_name = srv.display_name.clone();
+                            let icon_image = state.media_source(&srv.id, srv.icon.as_deref());
+                            let display_name_tile = srv.display_name.clone();
+
+                            div()
+                                .id(("server-rail-item", idx))
+                                .relative()
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip_name.clone()).build(window, cx)
                                 })
-                        },
-                    ))
-                }),
+                                .on_click({
+                                    let store = store.clone();
+                                    move |_, _, cx| {
+                                        let srv_id = srv_id.clone();
+                                        with_store(&store, cx, |s, cx| s.select_server(srv_id, cx));
+                                    }
+                                })
+                                .on_mouse_down(MouseButton::Right, {
+                                    let store = store.clone();
+                                    move |event, _, cx| {
+                                        cx.stop_propagation();
+                                        let srv_id = srv_id_right.clone();
+                                        with_store(&store, cx, |s, cx| {
+                                            s.open_server_menu(
+                                                ServerContextMenu {
+                                                    server_id: srv_id,
+                                                    position: event.position,
+                                                },
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .child({
+                                    hover_surface(("server-rail-tile", idx), move |t, cx| {
+                                        let bg = if is_active {
+                                            cx.theme().primary
+                                        } else {
+                                            lerp_oklab(
+                                                cx.theme().secondary,
+                                                secondary_surface_hover(cx),
+                                                t,
+                                            )
+                                        };
+                                        let fg = if is_active {
+                                            cx.theme().primary_foreground
+                                        } else {
+                                            lerp_oklab(
+                                                cx.theme().secondary_foreground,
+                                                cx.theme().foreground,
+                                                t,
+                                            )
+                                        };
+                                        let ring_color = if is_active {
+                                            cx.theme().primary
+                                        } else {
+                                            lerp_oklab(cx.theme().transparent, cx.theme().border, t)
+                                        };
+                                        // Symmetric concentric outer ring (`40px` tile + `2px` gap
+                                        // + `2px` stroke = `48px` box, `8 + 2 + 2 = 12px` radius)
+                                        // so the active indicator stays centered inside the `64px`
+                                        // rail with symmetric `~8px` insets.
+                                        div()
+                                            .id(("server-rail-tile", idx))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .p(ui_rem(2.))
+                                            .rounded(ui_rem(12.))
+                                            .border_2()
+                                            .border_color(ring_color)
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .size(RAIL_SERVER_TILE_SIZE)
+                                                    .rounded_lg()
+                                                    .child(server_icon_view(
+                                                        &display_name_tile,
+                                                        icon_image.clone(),
+                                                        RAIL_SERVER_TILE_SIZE
+                                                            .to_pixels(cx.theme().font_size),
+                                                        bg,
+                                                        fg,
+                                                    ))
+                                                    .when_some(badge_color, |this, color| {
+                                                        this.child(
+                                                            div()
+                                                                .absolute()
+                                                                .top(ui_rem(-2.))
+                                                                .right(ui_rem(-2.))
+                                                                .size(ui_rem(10.))
+                                                                .rounded_full()
+                                                                .bg(color)
+                                                                .border_2()
+                                                                .border_color(cx.theme().title_bar),
+                                                        )
+                                                    }),
+                                            )
+                                    })
+                                    .enabled(!is_active)
+                                })
+                        }))
+                        .child({
+                            let store = store.clone();
+                            // Mirrors the server tile's transparent concentric ring footprint
+                            // (`p(2px) + border_2()`) so the `+` tile shares identical horizontal
+                            // centering and vertical rhythm with server tiles at every UI scale.
+                            // Pass `Icon` as a direct child with `.p_0()` instead of `Button::icon`
+                            // so `Button::render` does not override the glyph size back to 16px.
+                            div()
+                                .w_full()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .p(ui_rem(2.))
+                                        .border_2()
+                                        .border_color(cx.theme().transparent)
+                                        .child(hover_button(
+                                            "rail-add-server",
+                                            HoverButtonKind::Outline,
+                                            move |btn| {
+                                                btn.size(RAIL_SERVER_TILE_SIZE)
+                                                    .p_0()
+                                                    .rounded_lg()
+                                                    .tooltip(t!("app.rail.add_server"))
+                                                    .on_click(move |_, _, cx| {
+                                                        with_store(&store, cx, |s, cx| {
+                                                            s.set_overlay(
+                                                                ActiveOverlay::AddServer,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    })
+                                                    .child(
+                                                        Icon::new(IconName::Plus)
+                                                            .size(RAIL_ADD_ICON_SIZE),
+                                                    )
+                                            },
+                                        )),
+                                )
+                        }),
+                ),
         )
         .child(
             v_flex()
                 .w_full()
+                .flex_shrink_0()
                 .items_center()
-                .gap_1()
-                .pt_2()
+                .py(RAIL_BOTTOM_PADDING)
+                .gap(RAIL_TOOL_GAP)
                 .border_t_1()
                 .border_color(cx.theme().border)
                 .map(|this| {
@@ -224,15 +300,16 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                     HoverButtonKind::RailTool
                                 },
                                 move |btn| {
-                                    btn.size(RAIL_TILE_SIZE)
+                                    btn.size(RAIL_TOOL_SIZE)
+                                        .p_0()
                                         .rounded_lg()
-                                        .icon(Icon::new(IconName::Bug).size(RAIL_TOOL_ICON_SIZE))
                                         .tooltip(t!("app.rail.debug_panel"))
                                         .on_click(move |_, _, cx| {
                                             with_store(&store, cx, |s, cx| {
                                                 s.toggle_debug_panel(cx)
                                             });
                                         })
+                                        .child(Icon::new(IconName::Bug).size(RAIL_TOOL_ICON_SIZE))
                                 },
                             ))
                         })
@@ -245,15 +322,16 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .child({
                     let store = store.clone();
                     hover_button("rail-theme-toggle", HoverButtonKind::RailTool, move |btn| {
-                        btn.size(RAIL_TILE_SIZE)
+                        btn.size(RAIL_TOOL_SIZE)
+                            .p_0()
                             .rounded_lg()
-                            .icon(Icon::new(theme_icon).size(RAIL_TOOL_ICON_SIZE))
                             .tooltip(t!("app.title_bar.toggle_theme"))
                             .on_click(move |_, _, cx| {
                                 with_store(&store, cx, |s, cx| {
                                     s.set_theme_mode(next_theme, cx);
                                 });
                             })
+                            .child(Icon::new(theme_icon).size(RAIL_TOOL_ICON_SIZE))
                     })
                 })
                 .child(render_zephyrpass_rail_slot(store, window, cx))
@@ -266,14 +344,14 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                     };
                     div()
                         .relative()
-                        .size(RAIL_TILE_SIZE)
+                        .size(RAIL_TOOL_SIZE)
                         .child(hover_button(
                             "rail-app-settings",
                             HoverButtonKind::RailTool,
                             move |btn| {
-                                btn.size(RAIL_TILE_SIZE)
+                                btn.size(RAIL_TOOL_SIZE)
+                                    .p_0()
                                     .rounded_lg()
-                                    .icon(Icon::new(IconName::Settings).size(RAIL_TOOL_ICON_SIZE))
                                     .tooltip(t!("app.rail.app_settings"))
                                     .on_click(move |_, _, cx| {
                                         with_store(&store, cx, |s, cx| {
@@ -283,14 +361,15 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                             );
                                         });
                                     })
+                                    .child(Icon::new(IconName::Settings).size(RAIL_TOOL_ICON_SIZE))
                             },
                         ))
                         .when(has_ready_update, |this| {
                             this.child(
                                 div()
                                     .absolute()
-                                    .top(ui_rem(5.))
-                                    .right(ui_rem(5.))
+                                    .top(ui_rem(6.))
+                                    .right(ui_rem(6.))
                                     .size(ui_rem(9.))
                                     .rounded_full()
                                     .bg(cx.theme().primary)
@@ -605,7 +684,7 @@ fn render_zephyrpass_rail_slot(
         user_avatar(
             &sess.profile.nickname,
             avatar_image,
-            Size::Size(ui_px(28., cx)),
+            Size::Size(ui_px(RAIL_AVATAR_SIZE_PX, cx)),
             cx,
         )
         .into_any_element()
@@ -622,7 +701,7 @@ fn render_zephyrpass_rail_slot(
             div()
                 .id("rail-zephyrpass-trigger-wrap")
                 .relative()
-                .size(RAIL_TILE_SIZE)
+                .size(RAIL_TOOL_SIZE)
                 .on_hover(move |hovered, _, cx| {
                     with_store(&store_hover, cx, |s, _| {
                         s.set_zephyrpass_trigger_hovered(*hovered);
@@ -633,7 +712,8 @@ fn render_zephyrpass_rail_slot(
                     trigger_kind,
                     move |btn| {
                         let btn = btn
-                            .size(RAIL_TILE_SIZE)
+                            .size(RAIL_TOOL_SIZE)
+                            .p_0()
                             .rounded_lg()
                             .when(!menu_open, |b| b.tooltip(tooltip_text))
                             .on_click(move |_, _, cx| {
@@ -642,9 +722,9 @@ fn render_zephyrpass_rail_slot(
                                 });
                             });
                         if let Some(avatar) = trigger_avatar {
-                            btn.p_0().child(avatar)
+                            btn.child(avatar)
                         } else {
-                            btn.icon(Icon::new(IconName::CircleUser).size(RAIL_TOOL_ICON_SIZE))
+                            btn.child(Icon::new(IconName::CircleUser).size(RAIL_TOOL_ICON_SIZE))
                         }
                     },
                 ))
@@ -655,12 +735,11 @@ fn render_zephyrpass_rail_slot(
                             .absolute()
                             .map(|d| {
                                 if is_signed_in {
-                                    d.bottom(ui_rem(3.)).right(ui_rem(3.))
+                                    d.bottom(ui_rem(4.)).right(ui_rem(4.)).size(ui_rem(10.))
                                 } else {
-                                    d.top(ui_rem(5.)).right(ui_rem(5.))
+                                    d.top(ui_rem(6.)).right(ui_rem(6.)).size(ui_rem(9.))
                                 }
                             })
-                            .size(ui_rem(9.))
                             .rounded_full()
                             .bg(color)
                             .border_2()
