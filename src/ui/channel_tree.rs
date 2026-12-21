@@ -8,8 +8,8 @@ use crate::app::{
 use crate::ui::components::{
     HoverButtonKind, IconLabel, SpeakingRing, VoiceMemberMuteIcons, avatar_with_status,
     compact_role_tag, format_activity_text, hover_button, hover_context_menu_button, hover_surface,
-    lerp_oklab, presence_color, presence_label, server_icon_view, server_transport_badge,
-    status_dot, voice_member_mute_icons,
+    lerp_oklab, presence_color, presence_label, server_transport_badge, status_dot,
+    voice_member_mute_icons,
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, POPOVER_WIDTH, SELF_BAR_HEIGHT, tabular_numerals,
@@ -182,7 +182,6 @@ fn render_server_header(
         .border_color(cx.theme().border)
         .child({
             let server_name = snap.server_name.clone();
-            let server_icon = store.read(cx).avatar_source(snap.server_icon.as_deref());
             let card = profile.card.clone();
             let store = store.clone();
             hover_surface("server-header-overview", move |t, cx| {
@@ -203,15 +202,6 @@ fn render_server_header(
                     ))
                     .on_click(move |_, _, cx| {
                         with_store(&store, cx, |s, cx| s.select_channel(None, cx));
-                    })
-                    .when_some(server_icon.clone(), |row, img_src| {
-                        row.child(server_icon_view(
-                            &server_name,
-                            Some(img_src),
-                            px(20.),
-                            cx.theme().secondary,
-                            cx.theme().secondary_foreground,
-                        ))
                     })
                     .child(
                         div()

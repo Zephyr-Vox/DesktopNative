@@ -15,6 +15,7 @@ app:
     sign_out_zephyrpass: "Sign Out of ZephyrPass"
   avatar_cropper:
     title: "Crop Avatar"
+    server_icon_title: "Crop Server Icon"
     confirm: "Apply & Upload"
     reset: "Reset"
     rotate: "Rotate 90°"

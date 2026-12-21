@@ -456,7 +456,7 @@ impl AppStore {
                     let store = cx.entity();
                     open_avatar_cropper_dialog(
                         loaded,
-                        AvatarCropperOptions::default(),
+                        AvatarCropperOptions::server_icon(),
                         move |cropped, window, cx| {
                             store.update(cx, |s, cx| {
                                 s.set_server_icon(Some(cropped), window, cx);

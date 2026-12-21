@@ -21,8 +21,8 @@ pub use avatar::{
 };
 pub use avatar_cropper::{
     AVATAR_CROP_MAX_ZOOM, AVATAR_CROP_MIN_ZOOM, AVATAR_CROP_OUTPUT_SIZE, AVATAR_CROP_VIEWPORT_SIZE,
-    AvatarCropViewport, AvatarCropperOptions, AvatarCropperView, CropRect, LoadedCropImage,
-    export_cropped_avatar, load_crop_image_from_bytes, load_crop_image_from_path,
+    AvatarCropShape, AvatarCropViewport, AvatarCropperOptions, AvatarCropperView, CropRect,
+    LoadedCropImage, export_cropped_avatar, load_crop_image_from_bytes, load_crop_image_from_path,
     open_avatar_cropper_dialog,
 };
 pub use badges::{

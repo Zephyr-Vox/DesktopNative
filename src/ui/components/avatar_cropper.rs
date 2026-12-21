@@ -1,4 +1,4 @@
-//! Interactive circular avatar cropper modal built on `gpui-kit` primitives.
+//! Interactive circular/square avatar and icon cropper modal built on `gpui-kit` primitives.
 //!
 //! Splits pure cropper viewport geometry and pixel export (`AvatarCropViewport`,
 //! `LoadedCropImage`, `load_crop_image_from_path`, `export_cropped_avatar`) from the GPUI
@@ -279,6 +279,16 @@ impl LoadedCropImage {
     }
 }
 
+/// Visual cutout shape rendered over the interactive crop aperture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AvatarCropShape {
+    /// Circular cutout matching user avatars.
+    #[default]
+    Circle,
+    /// Square cutout matching rectangular server icons.
+    Square,
+}
+
 /// Configuration for presenting the modal avatar cropper dialog.
 #[derive(Clone, Debug)]
 pub struct AvatarCropperOptions {
@@ -286,10 +296,12 @@ pub struct AvatarCropperOptions {
     pub title: SharedString,
     /// Primary confirmation button label shown in the modal footer.
     pub confirm_label: SharedString,
-    /// Diameter of the circular crop aperture in logical pixels.
+    /// Side length (or diameter) of the crop aperture in logical pixels.
     pub viewport_size: f32,
-    /// Output square avatar edge length in pixels.
+    /// Output square image edge length in pixels.
     pub output_size: u32,
+    /// Visual shape of the crop aperture overlay.
+    pub shape: AvatarCropShape,
 }
 
 impl Default for AvatarCropperOptions {
@@ -299,6 +311,18 @@ impl Default for AvatarCropperOptions {
             confirm_label: t!("app.avatar_cropper.confirm").into(),
             viewport_size: AVATAR_CROP_VIEWPORT_SIZE,
             output_size: AVATAR_CROP_OUTPUT_SIZE,
+            shape: AvatarCropShape::Circle,
+        }
+    }
+}
+
+impl AvatarCropperOptions {
+    /// Preset configured for rectangular server icon uploads.
+    pub fn server_icon() -> Self {
+        Self {
+            title: t!("app.avatar_cropper.server_icon_title").into(),
+            shape: AvatarCropShape::Square,
+            ..Self::default()
         }
     }
 }
@@ -421,10 +445,11 @@ fn apply_quarter_turns_ref(
     }
 }
 
-/// Interactive GPUI cropper body combining a draggable circular stage, zoom slider, rotate, and reset.
+/// Interactive GPUI cropper body combining a draggable crop stage, zoom slider, rotate, and reset.
 pub struct AvatarCropperView {
     loaded: LoadedCropImage,
     viewport: AvatarCropViewport,
+    shape: AvatarCropShape,
     preview_render: Arc<RenderImage>,
     slider: Entity<SliderState>,
     drag_anchor: Option<Point<Pixels>>,
@@ -433,8 +458,13 @@ pub struct AvatarCropperView {
 }
 
 impl AvatarCropperView {
-    /// Initializes a new [`AvatarCropperView`] entity bound to `loaded` and `viewport_size`.
-    pub fn new(loaded: LoadedCropImage, viewport_size: f32, cx: &mut Context<Self>) -> Self {
+    /// Initializes a new [`AvatarCropperView`] entity bound to `loaded`, `viewport_size`, and `shape`.
+    pub fn new(
+        loaded: LoadedCropImage,
+        viewport_size: f32,
+        shape: AvatarCropShape,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let viewport =
             AvatarCropViewport::new(loaded.src_width(), loaded.src_height(), viewport_size);
         let preview_render = loaded.build_preview_render_image(0);
@@ -454,6 +484,7 @@ impl AvatarCropperView {
         Self {
             loaded,
             viewport,
+            shape,
             preview_render,
             slider,
             drag_anchor: None,
@@ -536,10 +567,12 @@ impl AvatarCropperView {
         cx.notify();
     }
 
-    // Renders the interactive square stage with the draggable image and circular cutout overlay.
+    // Renders the interactive square stage with the draggable image and aperture cutout overlay.
     fn render_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let crop_size = self.viewport.viewport_size;
-        let stage_size = crop_size + AVATAR_CROP_STAGE_PADDING * 2.0;
+        let stage_inner = crop_size + AVATAR_CROP_STAGE_PADDING * 2.0;
+        // Include 1px border on each side so the inner padding box stays exactly `stage_inner`.
+        let stage_outer = stage_inner + 2.0;
         let (disp_w, disp_h) = self.viewport.display_size();
         let (img_left, img_top) = self.viewport.image_top_left();
         let left = AVATAR_CROP_STAGE_PADDING + img_left;
@@ -548,12 +581,13 @@ impl AvatarCropperView {
         let scrim_color = gpui_kit::black().alpha(0.58);
         let ring_color = cx.theme().foreground.alpha(0.85);
         let preview_render = Arc::clone(&self.preview_render);
+        let shape = self.shape;
 
         let stage = div()
             .id("avatar-crop-stage")
             .relative()
-            .w(px(stage_size))
-            .h(px(stage_size))
+            .w(px(stage_outer))
+            .h(px(stage_outer))
             .rounded_lg()
             .overflow_hidden()
             .bg(cx.theme().secondary)
@@ -627,13 +661,13 @@ impl AvatarCropperView {
                     .h(px(disp_h))
                     .child(img(gpui_kit::ImageSource::Render(preview_render)).size_full()),
             )
-            // Paint a dark scrim outside the circular aperture using an even-odd cutout path.
+            // Paint a dark scrim outside the crop aperture using a cutout path.
             .child(
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, _| {
                         let center = bounds.center();
-                        let radius = px(crop_size * 0.5);
+                        let half = px(crop_size * 0.5);
                         let mut builder = PathBuilder::fill();
                         builder.move_to(point(bounds.left(), bounds.top()));
                         builder.line_to(point(bounds.right(), bounds.top()));
@@ -641,22 +675,37 @@ impl AvatarCropperView {
                         builder.line_to(point(bounds.left(), bounds.bottom()));
                         builder.close();
 
-                        builder.move_to(point(center.x - radius, center.y));
-                        builder.arc_to(
-                            point(radius, radius),
-                            px(0.0),
-                            false,
-                            true,
-                            point(center.x + radius, center.y),
-                        );
-                        builder.arc_to(
-                            point(radius, radius),
-                            px(0.0),
-                            false,
-                            true,
-                            point(center.x - radius, center.y),
-                        );
-                        builder.close();
+                        match shape {
+                            AvatarCropShape::Circle => {
+                                builder.move_to(point(center.x - half, center.y));
+                                builder.arc_to(
+                                    point(half, half),
+                                    px(0.0),
+                                    false,
+                                    true,
+                                    point(center.x + half, center.y),
+                                );
+                                builder.arc_to(
+                                    point(half, half),
+                                    px(0.0),
+                                    false,
+                                    true,
+                                    point(center.x - half, center.y),
+                                );
+                                builder.close();
+                            }
+                            AvatarCropShape::Square => {
+                                let aperture_left = center.x - half;
+                                let aperture_right = center.x + half;
+                                let aperture_top = center.y - half;
+                                let aperture_bottom = center.y + half;
+                                builder.move_to(point(aperture_left, aperture_top));
+                                builder.line_to(point(aperture_left, aperture_bottom));
+                                builder.line_to(point(aperture_right, aperture_bottom));
+                                builder.line_to(point(aperture_right, aperture_top));
+                                builder.close();
+                            }
+                        }
 
                         if let Ok(path) = builder.build() {
                             window.paint_path(path, scrim_color);
@@ -666,7 +715,7 @@ impl AvatarCropperView {
                 .absolute()
                 .inset_0(),
             )
-            // Crisp circular aperture outline ring centered inside the stage.
+            // Crisp aperture outline frame centered inside the stage.
             .child(
                 div()
                     .absolute()
@@ -674,7 +723,7 @@ impl AvatarCropperView {
                     .top(px(AVATAR_CROP_STAGE_PADDING))
                     .w(px(crop_size))
                     .h(px(crop_size))
-                    .rounded_full()
+                    .when(shape == AvatarCropShape::Circle, |el| el.rounded_full())
                     .border_2()
                     .border_color(ring_color),
             );
@@ -776,7 +825,8 @@ pub fn open_avatar_cropper_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let cropper = cx.new(|cx| AvatarCropperView::new(loaded, options.viewport_size, cx));
+    let cropper =
+        cx.new(|cx| AvatarCropperView::new(loaded, options.viewport_size, options.shape, cx));
     let on_confirm: CropConfirmCallback = Rc::new(on_confirm);
     let title = options.title;
     let confirm_label = options.confirm_label;
@@ -953,5 +1003,17 @@ mod tests {
             load_crop_image_from_bytes(None, b"not-an-image"),
             Err(AppError::InvalidInput)
         ));
+    }
+
+    #[test]
+    fn cropper_options_select_expected_shapes() {
+        assert_eq!(
+            AvatarCropperOptions::default().shape,
+            AvatarCropShape::Circle
+        );
+        assert_eq!(
+            AvatarCropperOptions::server_icon().shape,
+            AvatarCropShape::Square
+        );
     }
 }
