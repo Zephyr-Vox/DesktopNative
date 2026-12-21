@@ -247,10 +247,23 @@ impl ServerSnapshot {
         } else {
             &self.user_by_id(user_id)?.server_role_keys
         };
+        self.highest_role_for_keys(role_keys)
+    }
+
+    fn highest_role_for_keys(&self, role_keys: &[String]) -> Option<&Role> {
         role_keys
             .iter()
             .filter_map(|key| self.roles.iter().find(|r| r.key == *key))
             .max_by_key(|role| role.rank)
+    }
+
+    fn primary_role_rank_for_user(&self, user: &UserSummary) -> Option<i64> {
+        let role_keys: &[String] = if user.id == self.self_state.id {
+            &self.self_state.server_role_keys
+        } else {
+            &user.server_role_keys
+        };
+        self.highest_role_for_keys(role_keys).map(|role| role.rank)
     }
 
     /// Returns active voice memberships inside `channel_id` ordered by `(joined_at ASC, user_id ASC)`.
@@ -331,7 +344,8 @@ impl ServerSnapshot {
             .flatten()
     }
 
-    /// Splits server members into `(online, offline)` slices filtered by `query` (case-insensitive nickname).
+    /// Splits server members into `(online, offline)` slices filtered by `query` (case-insensitive
+    /// nickname), each sorted by `(primary_role.rank DESC, nickname ASC, id ASC)`.
     pub fn partition_members(&self, query: &str) -> (Vec<&UserSummary>, Vec<&UserSummary>) {
         let needle = query.trim().to_ascii_lowercase();
         let mut online = Vec::new();
@@ -346,16 +360,27 @@ impl ServerSnapshot {
             } else {
                 user.presence.status
             };
+            let entry = (self.primary_role_rank_for_user(user), user);
             if matches!(status, PresenceStatus::Offline) {
-                offline.push(user);
+                offline.push(entry);
             } else {
-                online.push(user);
+                online.push(entry);
             }
         }
 
-        online.sort_by(|a, b| a.nickname.cmp(&b.nickname).then_with(|| a.id.cmp(&b.id)));
-        offline.sort_by(|a, b| a.nickname.cmp(&b.nickname).then_with(|| a.id.cmp(&b.id)));
-        (online, offline)
+        let cmp_member = |(rank_a, a): &(Option<i64>, &UserSummary),
+                          (rank_b, b): &(Option<i64>, &UserSummary)| {
+            rank_b
+                .cmp(rank_a)
+                .then_with(|| a.nickname.cmp(&b.nickname))
+                .then_with(|| a.id.cmp(&b.id))
+        };
+        online.sort_by(cmp_member);
+        offline.sort_by(cmp_member);
+        (
+            online.into_iter().map(|(_, u)| u).collect(),
+            offline.into_iter().map(|(_, u)| u).collect(),
+        )
     }
 
     /// Returns server roles sorted by `(rank DESC, display_name ASC, key ASC)`.
@@ -628,6 +653,135 @@ mod tests {
             snap.user_primary_role(SnowflakeId::new(2))
                 .map(|r| (r.key.as_str(), r.display_name.as_str())),
             Some(("member", "Member"))
+        );
+    }
+
+    #[test]
+    fn partition_members_orders_each_section_by_role_rank_desc_then_nickname() {
+        let mut snap = sample_snapshot();
+        snap.self_state.id = SnowflakeId::new(3);
+        snap.self_state.server_role_keys = vec!["owner".into()];
+        snap.self_state.presence.status = PresenceStatus::Online;
+        snap.roles = vec![
+            Role {
+                key: "owner".into(),
+                display_name: "Owner".into(),
+                rank: 1_000_000,
+                builtin: true,
+                immutable: true,
+                version: 1,
+                etag: String::new(),
+            },
+            Role {
+                key: "admin".into(),
+                display_name: "Admin".into(),
+                rank: 500_000,
+                builtin: true,
+                immutable: false,
+                version: 1,
+                etag: String::new(),
+            },
+            Role {
+                key: "member".into(),
+                display_name: "Member".into(),
+                rank: 100,
+                builtin: true,
+                immutable: false,
+                version: 1,
+                etag: String::new(),
+            },
+        ];
+        snap.users = vec![
+            UserSummary {
+                id: SnowflakeId::new(1),
+                username: "m3teorr".into(),
+                nickname: "M3teoRR".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec!["member".into()],
+                presence: UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+            },
+            UserSummary {
+                id: SnowflakeId::new(2),
+                username: "tyouoer".into(),
+                nickname: "TyouOer".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec!["member".into()],
+                presence: UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+            },
+            UserSummary {
+                id: SnowflakeId::new(3),
+                username: "whitepaper".into(),
+                nickname: "白芷 WhitePaper".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec!["owner".into()],
+                presence: UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+            },
+            UserSummary {
+                id: SnowflakeId::new(4),
+                username: "guest".into(),
+                nickname: "Aardvark".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec![],
+                presence: UserPresence {
+                    status: PresenceStatus::Online,
+                    activity: None,
+                },
+            },
+            UserSummary {
+                id: SnowflakeId::new(5),
+                username: "off_member".into(),
+                nickname: "Alpha".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec!["member".into()],
+                presence: UserPresence {
+                    status: PresenceStatus::Offline,
+                    activity: None,
+                },
+            },
+            UserSummary {
+                id: SnowflakeId::new(6),
+                username: "off_admin".into(),
+                nickname: "Zeta".into(),
+                avatar: None,
+                avatar_hash: None,
+                server_role_keys: vec!["admin".into()],
+                presence: UserPresence {
+                    status: PresenceStatus::Offline,
+                    activity: None,
+                },
+            },
+        ];
+
+        let (online, offline) = snap.partition_members("");
+        assert_eq!(
+            online.iter().map(|u| u.id).collect::<Vec<_>>(),
+            vec![
+                SnowflakeId::new(3), // Owner ("白芷 WhitePaper") first despite CJK nickname
+                SnowflakeId::new(1), // Member ("M3teoRR")
+                SnowflakeId::new(2), // Member ("TyouOer")
+                SnowflakeId::new(4), // No role ("Aardvark") last
+            ]
+        );
+        assert_eq!(
+            offline.iter().map(|u| u.id).collect::<Vec<_>>(),
+            vec![
+                SnowflakeId::new(6), // Admin ("Zeta") before Member ("Alpha")
+                SnowflakeId::new(5),
+            ]
         );
     }
 }
