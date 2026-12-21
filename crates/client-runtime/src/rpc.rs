@@ -132,39 +132,6 @@ fn resolve_server_id(slot: &ServerSlot, client: &sdk::Client) -> Result<sdk::Ser
     sdk::ServerId::new(raw).map_err(|_| AppError::InvalidInput)
 }
 
-/// Mints a short-lived ZephyrPass cross-service ticket targeting `slot`'s configured audience and
-/// optional pinned SPKI fingerprint (`require_server_fp`).
-async fn mint_server_ticket(
-    shared: &RuntimeShared,
-    slot: &ServerSlot,
-) -> Result<sdk::SecretString, AppError> {
-    let (zp_meta, card_fp) = {
-        let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !st.profile.auth_status.mode.allows_zephyrpass() {
-            return Err(AppError::AuthMethodDisabled);
-        }
-        let zp = st
-            .profile
-            .auth_status
-            .zephyrpass
-            .clone()
-            .ok_or(AppError::AuthMethodDisabled)?;
-        (zp, st.profile.card.fingerprint.clone())
-    };
-
-    let server_fp = if zp_meta.require_server_fp {
-        let raw_fp = card_fp.ok_or(AppError::InvalidInput)?;
-        Some(sdk::Fingerprint::parse(&raw_fp).map_err(|_| AppError::InvalidInput)?)
-    } else {
-        None
-    };
-
-    shared
-        .zephyrpass
-        .mint_ticket(&zp_meta.issuer, None, &zp_meta.audience, server_fp)
-        .await
-}
-
 /// Connects WS after authentication and waits up to [`AUTH_LIVE_WAIT_TIMEOUT`] for `Live`.
 async fn connect_after_auth(
     shared: &Arc<RuntimeShared>,
@@ -522,6 +489,10 @@ impl ClientRuntime for SdkRuntime {
         })
     }
 
+    fn refresh_zephyrpass_profiles(&self, force: bool) {
+        self.shared.spawn_refresh_zephyrpass_profiles(force);
+    }
+
     fn sync_cloud_now(&self) -> BoxFuture<'_, Result<CloudSyncStatus, AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
@@ -571,6 +542,8 @@ impl ClientRuntime for SdkRuntime {
                     desired_voice_self_state: None,
                     last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
+                    last_synced_zp_profile: None,
+                    zp_profile_sync_in_flight: false,
                 }),
                 presence_notify: Notify::new(),
             });
@@ -819,7 +792,7 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let ticket = mint_server_ticket(&shared, &slot).await?;
+            let ticket = shared.mint_server_ticket(&slot).await?;
             let req = sdk::ActivateZephyrPassRequest::new(code, ticket, shared.device_id.clone());
             client
                 .activate_zephyrpass(req)
@@ -856,7 +829,7 @@ impl ClientRuntime for SdkRuntime {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
             let (slot, client) = client_for(&shared, &server_id)?;
-            let ticket = mint_server_ticket(&shared, &slot).await?;
+            let ticket = shared.mint_server_ticket(&slot).await?;
             let clean_invite = invite
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
@@ -1295,13 +1268,29 @@ impl ClientRuntime for SdkRuntime {
     fn sync_self_profile(&self, server_id: String) -> BoxFuture<'_, Result<(), AppError>> {
         let shared = Arc::clone(&self.shared);
         on_tokio(&self.shared, async move {
-            let (slot, client) = client_for(&shared, &server_id)?;
-            let ticket = mint_server_ticket(&shared, &slot).await?;
-            client
-                .sync_profile(&ticket)
-                .await
-                .map(|_| ())
-                .map_err(|err| sdk_error_to_app_error(&err))
+            let slot = shared.slot(&server_id)?;
+            let issuer = slot
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .profile
+                .auth_status
+                .zephyrpass
+                .as_ref()
+                .map(|z| crate::zephyrpass::normalize_issuer_key(&z.issuer));
+            let _ = shared.sync_slot_zephyrpass_profile(&slot).await?;
+            if let Some(issuer) = issuer
+                && let Some(session) = shared.zephyrpass.session_for(&issuer)
+            {
+                let shared_bg = Arc::clone(&shared);
+                let exclude = server_id.clone();
+                shared.tokio.spawn(async move {
+                    shared_bg
+                        .fan_out_zephyrpass_profile_sync(&session, false, Some(exclude.as_str()))
+                        .await;
+                });
+            }
+            Ok(())
         })
     }
 

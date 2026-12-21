@@ -185,6 +185,8 @@ impl SdkRuntime {
             avatar_cache,
             cloud_sync,
             zephyrpass,
+            last_zp_profile_check: StdMutex::new(None),
+            zp_profile_refresh_lock: tokio::sync::Mutex::new(()),
             updater,
             http_transport: config.http_transport,
             lazy_external_http_transport: StdMutex::new(None),
@@ -277,6 +279,8 @@ impl SdkRuntime {
                         desired_voice_self_state: None,
                         last_synced_voice_self_state: None,
                         cold_start_orphan_checked: false,
+                        last_synced_zp_profile: None,
+                        zp_profile_sync_in_flight: false,
                     }),
                     presence_notify: Notify::new(),
                 });
@@ -302,6 +306,15 @@ impl SdkRuntime {
             shared
                 .cloud_sync
                 .schedule_debounced(&shared, Duration::from_millis(800));
+        }
+        if !shared.zephyrpass.all_sessions().is_empty() {
+            let shared_clone = Arc::clone(&shared);
+            shared.tokio.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                if !shared_clone.is_shutdown() {
+                    shared_clone.spawn_refresh_zephyrpass_profiles(false);
+                }
+            });
         }
 
         let runtime: RuntimeHandle = Arc::new(Self {

@@ -120,7 +120,9 @@ impl RootView {
             }
         });
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            if window.is_window_active() {
+                with_store(&this.store, cx, |s, _| s.on_window_activated());
+            } else {
                 with_store(&this.store, cx, |s, cx| s.on_window_deactivated(cx));
             }
         });

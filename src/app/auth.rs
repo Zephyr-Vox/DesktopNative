@@ -16,7 +16,15 @@ use std::sync::Arc;
 
 impl AppStore {
     /// Opens a validated `http://` or `https://` URL in the OS default browser.
-    pub fn open_external_url(&self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_external_url(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if url_matches_issuer(url, DEFAULT_ZEPHYRPASS_ISSUER)
+            || self
+                .zephyrpass_sessions
+                .iter()
+                .any(|s| url_matches_issuer(url, &s.issuer))
+        {
+            self.zephyrpass_manage_opened = true;
+        }
         let runtime = Arc::clone(&self.runtime);
         let url = url.to_owned();
         cx.spawn_in(window, async move |weak, cx| {
@@ -993,5 +1001,47 @@ impl AppStore {
                 this.clear_active_session_ui_state();
             },
         );
+    }
+}
+
+fn url_matches_issuer(url: &str, issuer: &str) -> bool {
+    let url = url.trim();
+    let issuer = issuer.trim().trim_end_matches('/');
+    if issuer.is_empty() {
+        return false;
+    }
+    match url.strip_prefix(issuer) {
+        Some("") => true,
+        Some(rest) => rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#'),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_matches_issuer;
+
+    #[test]
+    fn url_matches_issuer_enforces_boundary() {
+        assert!(url_matches_issuer(
+            "https://pass.zephyrvox.top",
+            "https://pass.zephyrvox.top"
+        ));
+        assert!(url_matches_issuer(
+            "https://pass.zephyrvox.top/settings/profile",
+            "https://pass.zephyrvox.top/"
+        ));
+        assert!(url_matches_issuer(
+            "https://pass.zephyrvox.top?tab=avatar",
+            "https://pass.zephyrvox.top"
+        ));
+        assert!(!url_matches_issuer(
+            "https://pass.zephyrvox.top.evil.example/settings",
+            "https://pass.zephyrvox.top"
+        ));
+        assert!(!url_matches_issuer(
+            "https://example.com",
+            "https://pass.zephyrvox.top"
+        ));
     }
 }

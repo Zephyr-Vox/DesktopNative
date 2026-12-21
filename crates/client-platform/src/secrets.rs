@@ -67,6 +67,12 @@ pub struct StoredZephyrPassSession {
     pub avatar_url: Option<String>,
     /// Optional email address when `email` scope was granted.
     pub email: Option<String>,
+    /// Monotonic ZephyrPass profile revision counter (`0` when unknown).
+    #[serde(default)]
+    pub profile_version: i64,
+    /// Optional 64-char lowercase SHA-256 hex digest of the ZephyrPass avatar image.
+    #[serde(default)]
+    pub avatar_hash: Option<String>,
 }
 
 impl fmt::Debug for StoredZephyrPassSession {
@@ -83,6 +89,8 @@ impl fmt::Debug for StoredZephyrPassSession {
             .field("scopes", &self.scopes)
             .field("user_id", &self.user_id)
             .field("username", &self.username)
+            .field("profile_version", &self.profile_version)
+            .field("avatar_hash", &self.avatar_hash)
             .finish()
     }
 }
@@ -378,6 +386,8 @@ mod tests {
             nickname: "Alice".to_owned(),
             avatar_url: Some("https://cdn.zephyrvox.top/avatars/alice.webp".to_owned()),
             email: None,
+            profile_version: 1,
+            avatar_hash: Some("0123456789abcdef".to_owned()),
         }
     }
 

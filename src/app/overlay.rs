@@ -397,6 +397,13 @@ impl AppStore {
         self.apply_flyout_schedule(schedule, cx);
     }
 
+    /// Refreshes signed-in ZephyrPass profiles when the desktop window regains focus, bypassing
+    /// the background cooldown when returning from an external ZephyrPass management page.
+    pub fn on_window_activated(&mut self) {
+        let force = std::mem::take(&mut self.zephyrpass_manage_opened);
+        self.runtime.refresh_zephyrpass_profiles(force);
+    }
+
     // Schedules dismissal only when pointer is outside the trigger, flyout, and nested submenu,
     // and no pointer drag interaction is active.
     fn maybe_schedule_close_capsule_flyout(&mut self, cx: &mut Context<Self>) {

@@ -807,6 +807,8 @@ async fn reconcile_local_servers(shared: &Arc<RuntimeShared>, target: &[SyncedSe
                     desired_voice_self_state: None,
                     last_synced_voice_self_state: None,
                     cold_start_orphan_checked: false,
+                    last_synced_zp_profile: None,
+                    zp_profile_sync_in_flight: false,
                 }),
                 presence_notify: Notify::new(),
             });
@@ -1080,6 +1082,8 @@ mod tests {
                 nickname: "Alice".into(),
                 avatar_url: None,
                 email: None,
+                profile_version: 1,
+                avatar_hash: None,
             })
             .expect("seed zp session");
     }

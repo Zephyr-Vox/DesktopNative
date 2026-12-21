@@ -143,6 +143,15 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Revokes and removes the local desktop ZephyrPass session for `issuer`.
     fn logout_zephyrpass(&self, issuer: String) -> BoxFuture<'_, Result<(), AppError>>;
 
+    /// Checks signed-in ZephyrPass accounts for remote profile updates (`GET /api/v1/me`) and
+    /// fans out `POST /api/v2/me/profile/sync` to connected community servers whose cached profile
+    /// is out of date.
+    ///
+    /// When `force` is `false`, frequent triggers (such as repeated window focus returns) are
+    /// throttled by a short cooldown; pass `force = true` when returning from the ZephyrPass
+    /// management portal.
+    fn refresh_zephyrpass_profiles(&self, _force: bool) {}
+
     /// Runs an immediate ZephyrPass cloud synchronization round-trip for enabled namespaces.
     fn sync_cloud_now(&self) -> BoxFuture<'_, Result<CloudSyncStatus, AppError>>;
 

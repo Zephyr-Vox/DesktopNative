@@ -14,22 +14,22 @@ use crate::persistence::{
 };
 use crate::presence_sync::spawn_server_presence_sync;
 use crate::updater::UpdaterController;
-use crate::zephyrpass::ZephyrPassManager;
+use crate::zephyrpass::{ZephyrPassManager, normalize_issuer_key};
 use client_core::model::{
-    ActivityPrivacy, AppError, AuthMode, AuthStatus, DEFAULT_MEDIA_BASE_URL,
+    ActivityPrivacy, AppError, AuthMode, AuthSource, AuthStatus, DEFAULT_MEDIA_BASE_URL,
     DesktopAudioSourceEntry, PresenceStatus, RegistrationMode, ServerCard, ServerConnectionState,
     ServerMetadata, ServerProfile, ServerSnapshot, SnowflakeId, Topology, UserPresence, VoiceStats,
 };
 use client_core::runtime::{EventSender, RuntimeEvent, VoiceTelemetry, WatchSender};
-use client_platform::{AudioDeviceInventory, PlatformBundle};
+use client_platform::{AudioDeviceInventory, PlatformBundle, StoredZephyrPassSession};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle as TokioHandle;
-use tokio::sync::{Notify, oneshot};
-use tokio::task::JoinHandle;
+use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
+use tokio::task::{JoinHandle, JoinSet};
 use zephyrvox_sdk as sdk;
 use zephyrvox_sdk::transport::http::{HttpTransport, ReqwestTransport};
 use zephyrvox_sdk::transport::realtime::WebSocketConnector;
@@ -56,6 +56,10 @@ pub struct RuntimeShared {
     pub(crate) cloud_sync: Arc<CloudSyncController>,
     /// Desktop ZephyrPass OAuth 2.0 session manager and ticket exchange controller.
     pub(crate) zephyrpass: Arc<ZephyrPassManager>,
+    /// Timestamp of the last automatic ZephyrPass profile refresh check.
+    pub last_zp_profile_check: StdMutex<Option<Instant>>,
+    /// Single-flight lock serializing automatic ZephyrPass profile refresh & multi-server fan-out.
+    pub zp_profile_refresh_lock: AsyncMutex<()>,
     /// Background Velopack update checker and staged installer controller.
     pub(crate) updater: Arc<UpdaterController>,
     /// Optional injected HTTP transport override (used by `zephyrvox-testkit` tests).
@@ -159,6 +163,11 @@ pub struct ServerSlotState {
     /// Whether the initial snapshot has been inspected for orphaned detached voice authority
     /// left behind by a previous crashed process on this same `device_id`.
     pub cold_start_orphan_checked: bool,
+    /// Last `(profile_version, avatar_hash)` confirmed synced to this server via
+    /// `POST /api/v2/me/profile/sync`, avoiding redundant ticket exchanges when unchanged.
+    pub last_synced_zp_profile: Option<(i64, Option<String>)>,
+    /// Prevents concurrent background `POST /api/v2/me/profile/sync` calls on the same server slot.
+    pub zp_profile_sync_in_flight: bool,
 }
 
 impl ServerSlotState {
@@ -233,6 +242,9 @@ pub(crate) const VOICE_LEAVE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// Timeout bounding `sdk::Client::shutdown` during runtime teardown.
 const CLIENT_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Minimum interval between automatic non-forced ZephyrPass profile refresh checks (e.g. Alt-Tab).
+const ZP_PROFILE_AUTO_COOLDOWN: Duration = Duration::from_secs(30);
 
 impl RuntimeShared {
     /// Builds a default placeholder [`ServerProfile`] before metadata has been fetched.
@@ -1176,6 +1188,8 @@ impl RuntimeShared {
             st.desired_voice_self_state = None;
             st.last_synced_voice_self_state = None;
             st.cold_start_orphan_checked = false;
+            st.last_synced_zp_profile = None;
+            st.zp_profile_sync_in_flight = false;
 
             let resume = match &outcome {
                 CandidateProbeOutcome::Ok(meta) => {
@@ -1225,6 +1239,294 @@ impl RuntimeShared {
         self.emit_telemetry_if_active(slot);
         should_resume_auth
     }
+
+    /// Mints a short-lived ZephyrPass cross-service ticket targeting `slot`'s configured audience
+    /// and optional pinned SPKI fingerprint (`require_server_fp`).
+    pub async fn mint_server_ticket(
+        &self,
+        slot: &ServerSlot,
+    ) -> Result<sdk::SecretString, AppError> {
+        let (zp_meta, card_fp) = {
+            let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.profile.auth_status.mode.allows_zephyrpass() {
+                return Err(AppError::AuthMethodDisabled);
+            }
+            let zp = st
+                .profile
+                .auth_status
+                .zephyrpass
+                .clone()
+                .ok_or(AppError::AuthMethodDisabled)?;
+            (zp, st.profile.card.fingerprint.clone())
+        };
+
+        let server_fp = if zp_meta.require_server_fp {
+            let raw_fp = card_fp.ok_or(AppError::InvalidInput)?;
+            Some(sdk::Fingerprint::parse(&raw_fp).map_err(|_| AppError::InvalidInput)?)
+        } else {
+            None
+        };
+
+        self.zephyrpass
+            .mint_ticket(&zp_meta.issuer, None, &zp_meta.audience, server_fp)
+            .await
+    }
+
+    /// Pushes the latest ZephyrPass profile to `slot` via `POST /api/v2/me/profile/sync`,
+    /// records the synced profile revision on `slot`, and prefetches any mirrored avatar into the
+    /// local disk cache so the UI renders it without an extra network wait.
+    pub async fn sync_slot_zephyrpass_profile(
+        &self,
+        slot: &Arc<ServerSlot>,
+    ) -> Result<sdk::UserAccount, AppError> {
+        let (client, media_base_url, issuer) = {
+            let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                st.client.clone(),
+                st.profile.metadata.media_base_url.clone(),
+                st.profile
+                    .auth_status
+                    .zephyrpass
+                    .as_ref()
+                    .map(|z| normalize_issuer_key(&z.issuer)),
+            )
+        };
+
+        let ticket = self.mint_server_ticket(slot).await?;
+        let user = client
+            .sync_profile(&ticket)
+            .await
+            .map_err(|err| sdk_error_to_app_error(&err))?;
+
+        if let Some(ref issuer_key) = issuer
+            && let Some(sess) = self.zephyrpass.session_for(issuer_key)
+            && sess.profile_version > 0
+        {
+            let target_key = (
+                sess.profile_version,
+                normalize_opt_str(sess.avatar_hash.as_deref()),
+            );
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.last_synced_zp_profile = Some(target_key);
+        }
+
+        if let Some(ref avatar_ref) = user.avatar
+            && !avatar_ref.trim().is_empty()
+        {
+            let _ = self
+                .avatar_cache
+                .fetch(&slot.id, avatar_ref, &media_base_url, &client)
+                .await;
+        }
+        Ok(user)
+    }
+
+    // Best-effort single-slot background profile sync guarded by `zp_profile_sync_in_flight`.
+    async fn sync_slot_zephyrpass_profile_bg(&self, slot: &Arc<ServerSlot>) {
+        let claimed = {
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.zp_profile_sync_in_flight || st.profile.connection != ServerConnectionState::Ready
+            {
+                false
+            } else {
+                st.zp_profile_sync_in_flight = true;
+                true
+            }
+        };
+        if !claimed {
+            return;
+        }
+        let _guard = SlotSyncInFlightGuard {
+            slot: Arc::clone(slot),
+        };
+        if let Err(err) = self.sync_slot_zephyrpass_profile(slot).await {
+            tracing::debug!(
+                target: "client_runtime::zephyrpass",
+                server_id = %slot.id,
+                %err,
+                "background ZephyrPass profile sync skipped or failed"
+            );
+        }
+    }
+
+    /// Concurrently fans out `POST /api/v2/me/profile/sync` to every connected ZephyrPass server
+    /// slot matching `session.issuer` whose cached profile is stale relative to `session`.
+    pub async fn fan_out_zephyrpass_profile_sync(
+        self: &Arc<Self>,
+        session: &StoredZephyrPassSession,
+        profile_changed: bool,
+        exclude_server_id: Option<&str>,
+    ) {
+        let target_hash = normalize_opt_str(session.avatar_hash.as_deref());
+        let target_key = (session.profile_version, target_hash);
+        let mut targets = Vec::new();
+        for slot in self.all_slots() {
+            if exclude_server_id == Some(slot.id.as_str()) {
+                continue;
+            }
+            let mut st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+            if slot_needs_zephyrpass_sync(&st, session, profile_changed) {
+                targets.push(Arc::clone(&slot));
+            } else if session.profile_version > 0
+                && st.last_synced_zp_profile.is_none()
+                && slot_matches_zephyrpass_issuer(&st, &session.issuer)
+            {
+                st.last_synced_zp_profile = Some(target_key.clone());
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let mut join_set = JoinSet::new();
+        for slot in targets {
+            let shared = Arc::clone(self);
+            join_set.spawn(async move {
+                shared.sync_slot_zephyrpass_profile_bg(&slot).await;
+            });
+        }
+        while join_set.join_next().await.is_some() {}
+    }
+
+    /// Spawns a non-blocking background pass refreshing all signed-in ZephyrPass accounts via
+    /// `GET /api/v1/me` and fanning out stale profile updates to connected community servers.
+    ///
+    /// Non-forced calls respect [`ZP_PROFILE_AUTO_COOLDOWN`] and drop if another refresh is
+    /// already in progress; forced calls bypass cooldown and queue behind any in-flight pass.
+    pub fn spawn_refresh_zephyrpass_profiles(self: &Arc<Self>, force: bool) {
+        if self.is_shutdown() || self.zephyrpass.all_sessions().is_empty() {
+            return;
+        }
+        if !force {
+            let within_cooldown = self
+                .last_zp_profile_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some_and(|at| at.elapsed() < ZP_PROFILE_AUTO_COOLDOWN);
+            if within_cooldown {
+                return;
+            }
+        }
+
+        let shared = Arc::clone(self);
+        self.tokio.spawn(async move {
+            let _refresh_guard = if force {
+                shared.zp_profile_refresh_lock.lock().await
+            } else {
+                match shared.zp_profile_refresh_lock.try_lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                }
+            };
+            if shared.is_shutdown() {
+                return;
+            }
+            if !force {
+                let within_cooldown = shared
+                    .last_zp_profile_check
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some_and(|at| at.elapsed() < ZP_PROFILE_AUTO_COOLDOWN);
+                if within_cooldown {
+                    return;
+                }
+            }
+            *shared
+                .last_zp_profile_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+
+            for session in shared.zephyrpass.all_sessions() {
+                if shared.is_shutdown() {
+                    break;
+                }
+                match shared.zephyrpass.refresh_profile(&session.issuer).await {
+                    Ok((updated, changed)) => {
+                        shared
+                            .fan_out_zephyrpass_profile_sync(&updated, changed, None)
+                            .await;
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            target: "client_runtime::zephyrpass",
+                            issuer = %session.issuer,
+                            %err,
+                            "background ZephyrPass profile refresh failed"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+struct SlotSyncInFlightGuard {
+    slot: Arc<ServerSlot>,
+}
+
+impl Drop for SlotSyncInFlightGuard {
+    fn drop(&mut self) {
+        self.slot
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .zp_profile_sync_in_flight = false;
+    }
+}
+
+fn normalize_opt_str(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn slot_matches_zephyrpass_issuer(st: &ServerSlotState, issuer: &str) -> bool {
+    if st.profile.connection != ServerConnectionState::Ready
+        || !st.profile.auth_status.mode.allows_zephyrpass()
+    {
+        return false;
+    }
+    let Some(zp) = st.profile.auth_status.zephyrpass.as_ref() else {
+        return false;
+    };
+    if normalize_issuer_key(&zp.issuer) != issuer {
+        return false;
+    }
+    st.snapshot
+        .as_ref()
+        .is_some_and(|snap| snap.self_state.auth_source == AuthSource::ZephyrPass)
+}
+
+fn slot_needs_zephyrpass_sync(
+    st: &ServerSlotState,
+    session: &StoredZephyrPassSession,
+    profile_changed: bool,
+) -> bool {
+    if !slot_matches_zephyrpass_issuer(st, &session.issuer) {
+        return false;
+    }
+    let Some(snap) = st.snapshot.as_ref() else {
+        return false;
+    };
+    let target_hash = normalize_opt_str(session.avatar_hash.as_deref());
+    let target_key = (session.profile_version, target_hash.clone());
+    if session.profile_version > 0 && st.last_synced_zp_profile.as_ref() == Some(&target_key) {
+        return false;
+    }
+    if profile_changed {
+        return true;
+    }
+    let desired_nick = if session.nickname.trim().is_empty() {
+        session.username.trim()
+    } else {
+        session.nickname.trim()
+    };
+    let nick_differs = !desired_nick.is_empty() && snap.self_state.nickname.trim() != desired_nick;
+    let user_differs = !session.username.trim().is_empty()
+        && snap.self_state.username.trim() != session.username.trim();
+    let avatar_differs = session.profile_version > 0
+        && normalize_opt_str(snap.self_state.avatar_hash.as_deref()) != target_hash;
+    nick_differs || user_differs || avatar_differs
 }
 
 fn local_recording_timestamp() -> String {
@@ -1429,6 +1731,7 @@ fn handle_client_event(
             if status == sdk::ConnectionStatus::Live {
                 slot.presence_notify.notify_one();
                 maybe_clear_orphaned_voice(shared, slot, my_gen);
+                maybe_sync_slot_zephyrpass_profile(shared, slot, my_gen);
             }
         }
         sdk::ClientEvent::Ready { .. } => {
@@ -1441,6 +1744,7 @@ fn handle_client_event(
             shared.emit_telemetry_if_active(slot);
             slot.presence_notify.notify_one();
             maybe_clear_orphaned_voice(shared, slot, my_gen);
+            maybe_sync_slot_zephyrpass_profile(shared, slot, my_gen);
         }
         sdk::ClientEvent::State(state_ev) => {
             shared.refresh_slot_snapshot(slot, false);
@@ -1747,4 +2051,61 @@ fn maybe_clear_orphaned_voice(shared: &Arc<RuntimeShared>, slot: &Arc<ServerSlot
             let _ = client.leave_voice().await;
         });
     }
+}
+
+/// After a ZephyrPass-authenticated server finishes cold-start or reconnect sync, checks whether
+/// the local ZephyrPass session already holds a newer profile than the server snapshot and pushes
+/// an immediate `POST /api/v2/me/profile/sync` when stale.
+fn maybe_sync_slot_zephyrpass_profile(
+    shared: &Arc<RuntimeShared>,
+    slot: &Arc<ServerSlot>,
+    my_gen: u64,
+) {
+    let issuer = {
+        let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.client_gen != my_gen
+            || st.zp_profile_sync_in_flight
+            || st.profile.connection != ServerConnectionState::Ready
+            || !st.profile.auth_status.mode.allows_zephyrpass()
+        {
+            return;
+        }
+        let is_zp_user = st
+            .snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.self_state.auth_source == AuthSource::ZephyrPass);
+        if !is_zp_user {
+            return;
+        }
+        st.profile
+            .auth_status
+            .zephyrpass
+            .as_ref()
+            .map(|z| normalize_issuer_key(&z.issuer))
+    };
+    let Some(issuer) = issuer else {
+        return;
+    };
+    let Some(session) = shared.zephyrpass.session_for(&issuer) else {
+        return;
+    };
+    if session.profile_version <= 0 {
+        return;
+    }
+    let needs_sync = {
+        let st = slot.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.client_gen == my_gen
+            && !st.zp_profile_sync_in_flight
+            && slot_needs_zephyrpass_sync(&st, &session, false)
+    };
+    if !needs_sync {
+        return;
+    }
+    let shared_clone = Arc::clone(shared);
+    let slot_clone = Arc::clone(slot);
+    shared.tokio.spawn(async move {
+        shared_clone
+            .sync_slot_zephyrpass_profile_bg(&slot_clone)
+            .await;
+    });
 }

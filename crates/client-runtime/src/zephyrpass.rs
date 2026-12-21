@@ -4,6 +4,7 @@ use crate::convert::zephyrpass_error_to_app_error;
 use client_core::model::{AppError, ZephyrPassProfile, ZephyrPassSessionSummary};
 use client_core::runtime::{EventSender, RuntimeEvent};
 use client_platform::{SecretStore, StoredZephyrPassSession, open_url};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,7 +15,7 @@ use zephyrvox_sdk::pass::{
     DEFAULT_DESKTOP_SCOPES, DESKTOP_SYNC_SCOPES, LoopbackAuthServer, OFFICIAL_DESKTOP_CLIENT_ID,
     PkceChallenge, ZephyrPassClient, ZephyrPassError,
 };
-use zephyrvox_sdk::transport::http::HttpTransport;
+use zephyrvox_sdk::transport::http::{HttpTransport, ReqwestTransport};
 
 const ZP_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const ZP_CALLBACK_TIMEOUT: Duration = Duration::from_secs(300);
@@ -25,6 +26,7 @@ pub(crate) struct ZephyrPassManager {
     secrets: Arc<dyn SecretStore>,
     device_id: String,
     http_transport: Option<Arc<dyn HttpTransport>>,
+    lazy_http_transport: StdMutex<Option<Arc<dyn HttpTransport>>>,
     tokio: TokioHandle,
     event_tx: EventSender<RuntimeEvent>,
     sessions: RwLock<BTreeMap<String, StoredZephyrPassSession>>,
@@ -63,6 +65,7 @@ impl ZephyrPassManager {
             secrets,
             device_id,
             http_transport,
+            lazy_http_transport: StdMutex::new(None),
             tokio,
             event_tx,
             sessions: RwLock::new(sessions),
@@ -79,6 +82,22 @@ impl ZephyrPassManager {
             .values()
             .map(stored_to_summary)
             .collect()
+    }
+
+    /// Returns cloned snapshots of all signed-in ZephyrPass sessions sorted by issuer.
+    pub fn all_sessions(&self) -> Vec<StoredZephyrPassSession> {
+        self.sessions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Looks up the signed-in ZephyrPass session for `issuer` (canonicalized).
+    pub fn session_for(&self, issuer: &str) -> Option<StoredZephyrPassSession> {
+        let key = normalize_issuer_key(issuer);
+        self.get_session(&key)
     }
 
     /// Cancels any in-flight interactive browser login waiting on `issuer`.
@@ -282,8 +301,10 @@ impl ZephyrPassManager {
             user_id: profile.id,
             username: profile.username,
             nickname: profile.nickname,
-            avatar_url: profile.avatar_url.filter(|s| !s.trim().is_empty()),
+            avatar_url: normalize_opt_string(profile.avatar_url),
             email: (!profile.email.trim().is_empty()).then_some(profile.email),
+            profile_version: profile.profile_version,
+            avatar_hash: normalize_opt_string(profile.avatar_hash),
         };
 
         self.save_session(stored.clone())?;
@@ -356,7 +377,10 @@ impl ZephyrPassManager {
             .exchange_ticket(&access_token, audience, server_fp)
             .await
         {
-            Ok(ticket) => Ok(ticket.token),
+            Ok(ticket) => {
+                self.apply_ticket_profile_snapshot(&key, ticket.token.as_str());
+                Ok(ticket.token)
+            }
             Err(err) if err.is_token_expired() => {
                 let refreshed = self.refresh_session(&key, &client_id).await?;
                 let next_access = sdk::AccessToken::new(refreshed.access_token)
@@ -365,10 +389,152 @@ impl ZephyrPassManager {
                     .exchange_ticket(&next_access, audience, server_fp)
                     .await
                     .map_err(|retry_err| self.map_and_handle_error(&key, &retry_err))?;
+                self.apply_ticket_profile_snapshot(&key, ticket.token.as_str());
                 Ok(ticket.token)
             }
             Err(err) => Err(self.map_and_handle_error(&key, &err)),
         }
+    }
+
+    /// Fetches the latest ZephyrPass profile (`GET /api/v1/me`) for `issuer`, persisting and
+    /// broadcasting [`RuntimeEvent::ZephyrPassSessionsChanged`] only when profile fields changed.
+    ///
+    /// Returns `(latest_session, changed)`.
+    pub async fn refresh_profile(
+        &self,
+        issuer: &str,
+    ) -> Result<(StoredZephyrPassSession, bool), AppError> {
+        let key = normalize_issuer_key(issuer);
+        let profile = self
+            .run_authed(&key, |client, token| async move {
+                client.get_profile(&token).await
+            })
+            .await
+            .map_err(|err| self.map_and_handle_error(&key, &err))?;
+
+        let next_avatar_url = normalize_opt_string(profile.avatar_url);
+        let next_avatar_hash = normalize_opt_string(profile.avatar_hash);
+        let next_email = (!profile.email.trim().is_empty()).then_some(profile.email);
+
+        let (updated, changed) = {
+            let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(sess) = guard.get_mut(&key) else {
+                return Err(AppError::SessionExpired);
+            };
+            // Ignore out-of-order stale profile revisions.
+            if profile.profile_version > 0 && profile.profile_version < sess.profile_version {
+                return Ok((sess.clone(), false));
+            }
+            let mut changed = false;
+            if !profile.id.trim().is_empty() && sess.user_id != profile.id {
+                sess.user_id = profile.id;
+                changed = true;
+            }
+            if !profile.username.trim().is_empty() && sess.username != profile.username {
+                sess.username = profile.username;
+                changed = true;
+            }
+            if sess.nickname != profile.nickname {
+                sess.nickname = profile.nickname;
+                changed = true;
+            }
+            if sess.avatar_url != next_avatar_url {
+                sess.avatar_url = next_avatar_url;
+                changed = true;
+            }
+            if sess.avatar_hash != next_avatar_hash {
+                sess.avatar_hash = next_avatar_hash;
+                changed = true;
+            }
+            if sess.profile_version != profile.profile_version {
+                sess.profile_version = profile.profile_version;
+                changed = true;
+            }
+            // Only overwrite email when the response contains one or the session lacks email scope.
+            let has_email_scope = sess.scopes.iter().any(|s| s == "email");
+            if (next_email.is_some() || !has_email_scope) && sess.email != next_email {
+                sess.email = next_email;
+                changed = true;
+            }
+            (sess.clone(), changed)
+        };
+
+        if changed {
+            if let Err(err) = self.secrets.save_zephyrpass_session(&updated) {
+                tracing::warn!(
+                    target: "client_runtime::zephyrpass",
+                    issuer = %key,
+                    %err,
+                    "failed to persist refreshed ZephyrPass profile"
+                );
+            }
+            self.emit_sessions_changed();
+        }
+        Ok((updated, changed))
+    }
+
+    // Updates the cached local profile from a freshly minted `zephyrpass-ticket+jwt` payload
+    // without an extra `/api/v1/me` HTTP round trip.
+    fn apply_ticket_profile_snapshot(&self, issuer_key: &str, raw_ticket: &str) {
+        let Some(claims) = decode_ticket_profile_payload(raw_ticket) else {
+            return;
+        };
+        let next_avatar_url = normalize_opt_string(claims.profile.avatar_url);
+        let next_avatar_hash = normalize_opt_string(claims.profile.avatar_hash);
+
+        let updated = {
+            let mut guard = self.sessions.write().unwrap_or_else(|e| e.into_inner());
+            let Some(sess) = guard.get_mut(issuer_key) else {
+                return;
+            };
+            if let Some(sub) = claims.sub.as_deref()
+                && !sub.is_empty()
+                && !sess.user_id.is_empty()
+                && sub != sess.user_id
+            {
+                return;
+            }
+            if claims.pver > 0 && claims.pver < sess.profile_version {
+                return;
+            }
+            let mut changed = false;
+            if claims.pver > sess.profile_version {
+                sess.profile_version = claims.pver;
+                changed = true;
+            }
+            if !claims.profile.username.trim().is_empty()
+                && sess.username != claims.profile.username
+            {
+                sess.username = claims.profile.username;
+                changed = true;
+            }
+            if sess.nickname != claims.profile.nickname {
+                sess.nickname = claims.profile.nickname;
+                changed = true;
+            }
+            if sess.avatar_url != next_avatar_url {
+                sess.avatar_url = next_avatar_url;
+                changed = true;
+            }
+            if sess.avatar_hash != next_avatar_hash {
+                sess.avatar_hash = next_avatar_hash;
+                changed = true;
+            }
+            if !changed {
+                return;
+            }
+            sess.clone()
+        };
+
+        if let Err(err) = self.secrets.save_zephyrpass_session(&updated) {
+            tracing::warn!(
+                target: "client_runtime::zephyrpass",
+                issuer = %issuer_key,
+                %err,
+                "failed to persist ticket-derived ZephyrPass profile"
+            );
+        }
+        self.emit_sessions_changed();
     }
 
     async fn refresh_session(
@@ -465,12 +631,20 @@ impl ZephyrPassManager {
                 .unwrap_or(current.nickname),
             avatar_url: refreshed_profile
                 .as_ref()
-                .map(|p| p.avatar_url.clone().filter(|s| !s.trim().is_empty()))
+                .map(|p| normalize_opt_string(p.avatar_url.clone()))
                 .unwrap_or(current.avatar_url),
             email: refreshed_profile
                 .as_ref()
                 .map(|p| (!p.email.trim().is_empty()).then_some(p.email.clone()))
                 .unwrap_or(current.email),
+            profile_version: refreshed_profile
+                .as_ref()
+                .map(|p| p.profile_version)
+                .unwrap_or(current.profile_version),
+            avatar_hash: refreshed_profile
+                .as_ref()
+                .map(|p| normalize_opt_string(p.avatar_hash.clone()))
+                .unwrap_or(current.avatar_hash),
         };
         let _ = self.save_session(next.clone());
         Ok(next)
@@ -481,22 +655,29 @@ impl ZephyrPassManager {
             .map_err(|err| zephyrpass_error_to_app_error(&err))
     }
 
+    fn resolve_http_transport(&self) -> Result<Arc<dyn HttpTransport>, ZephyrPassError> {
+        if let Some(transport) = &self.http_transport {
+            return Ok(Arc::clone(transport));
+        }
+        let mut guard = self
+            .lazy_http_transport
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let built: Arc<dyn HttpTransport> = Arc::new(ReqwestTransport::webpki(ZP_HTTP_TIMEOUT)?);
+        *guard = Some(Arc::clone(&built));
+        Ok(built)
+    }
+
     fn build_client_raw(
         &self,
         issuer: &str,
         client_id: &str,
     ) -> Result<ZephyrPassClient, ZephyrPassError> {
-        match &self.http_transport {
-            Some(transport) => ZephyrPassClient::with_transport(
-                issuer,
-                client_id,
-                Arc::clone(transport),
-                Some(self.tokio.clone()),
-            ),
-            None => {
-                ZephyrPassClient::new(issuer, client_id, ZP_HTTP_TIMEOUT, Some(self.tokio.clone()))
-            }
-        }
+        let transport = self.resolve_http_transport()?;
+        ZephyrPassClient::with_transport(issuer, client_id, transport, Some(self.tokio.clone()))
     }
 
     pub(crate) fn map_and_handle_error(&self, issuer: &str, err: &ZephyrPassError) -> AppError {
@@ -573,6 +754,71 @@ pub(crate) fn normalize_issuer_key(issuer: &str) -> String {
     issuer.trim().trim_end_matches('/').to_owned()
 }
 
+fn normalize_opt_string(value: Option<String>) -> Option<String> {
+    value.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+#[derive(Debug, Deserialize)]
+struct TicketProfilePayload {
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    pver: i64,
+    profile: TicketProfileClaim,
+}
+
+#[derive(Debug, Deserialize)]
+struct TicketProfileClaim {
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    nickname: String,
+    #[serde(default)]
+    avatar_url: Option<String>,
+    #[serde(default)]
+    avatar_hash: Option<String>,
+}
+
+fn decode_ticket_profile_payload(raw_jwt: &str) -> Option<TicketProfilePayload> {
+    let mut parts = raw_jwt.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() || payload_b64.is_empty() {
+        return None;
+    }
+    let decoded = decode_base64url(payload_b64)?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+// Decodes RFC 4648 URL-safe base64 (with or without `=` padding) for local JWT payload inspection.
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in bytes {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    if bits > 0 && (buf & ((1 << bits) - 1)) != 0 {
+        return None;
+    }
+    Some(out)
+}
+
 fn device_display_name() -> &'static str {
     #[cfg(target_os = "windows")]
     {
@@ -597,4 +843,220 @@ fn now_unix_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use client_core::runtime::event_channel;
+    use client_platform::MemorySecretStore;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zephyrvox_sdk::transport::http::{
+        BoxFuture, HttpError, HttpMethod, HttpRequest, HttpResponse,
+    };
+
+    fn encode_base64url(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+        let mut i = 0;
+        while i < input.len() {
+            let b0 = input[i];
+            let b1 = *input.get(i + 1).unwrap_or(&0);
+            let b2 = *input.get(i + 2).unwrap_or(&0);
+            let triple = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+            out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+            if i + 1 < input.len() {
+                out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+            }
+            if i + 2 < input.len() {
+                out.push(TABLE[(triple & 0x3f) as usize] as char);
+            }
+            i += 3;
+        }
+        out
+    }
+
+    fn fake_ticket(payload: serde_json::Value) -> String {
+        let header = encode_base64url(br#"{"alg":"EdDSA","typ":"zephyrpass-ticket+jwt"}"#);
+        let body = encode_base64url(&serde_json::to_vec(&payload).unwrap());
+        format!("{header}.{body}.fakesig")
+    }
+
+    #[test]
+    fn decode_ticket_profile_payload_extracts_claims() {
+        let jwt = fake_ticket(serde_json::json!({
+            "sub": "usr_42",
+            "ver": 1,
+            "pver": 7,
+            "profile": {
+                "username": "alice",
+                "nickname": "Alice ✨",
+                "avatar_url": "https://cdn.zephyrvox.top/a7.webp",
+                "avatar_hash": "abcdef012345"
+            }
+        }));
+        let parsed = decode_ticket_profile_payload(&jwt).expect("valid ticket payload");
+        assert_eq!(parsed.sub.as_deref(), Some("usr_42"));
+        assert_eq!(parsed.pver, 7);
+        assert_eq!(parsed.profile.username, "alice");
+        assert_eq!(parsed.profile.nickname, "Alice ✨");
+        assert_eq!(
+            parsed.profile.avatar_url.as_deref(),
+            Some("https://cdn.zephyrvox.top/a7.webp")
+        );
+        assert_eq!(parsed.profile.avatar_hash.as_deref(), Some("abcdef012345"));
+    }
+
+    struct MockZpTransport {
+        me_payload: StdMutex<serde_json::Value>,
+        ticket_payload: StdMutex<serde_json::Value>,
+        me_calls: AtomicUsize,
+    }
+
+    impl HttpTransport for MockZpTransport {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpError>> {
+            let path = req.url.path().to_owned();
+            if path == "/api/v1/me" && req.method == HttpMethod::Get {
+                self.me_calls.fetch_add(1, Ordering::Relaxed);
+                let data = self
+                    .me_payload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let body = serde_json::json!({ "code": "ok", "data": data });
+                let bytes = bytes::Bytes::from(serde_json::to_vec(&body).unwrap());
+                return Box::pin(async move {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: bytes,
+                    })
+                });
+            }
+            if path == "/api/v1/tokens/exchange" && req.method == HttpMethod::Post {
+                let payload = self
+                    .ticket_payload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let jwt = fake_ticket(payload);
+                let body = serde_json::json!({
+                    "code": "ok",
+                    "data": {
+                        "token": jwt,
+                        "audience": "srv-inst-1",
+                        "expires_in_ms": 60_000,
+                        "expires_at": now_unix_ms() + 60_000,
+                        "server_time": now_unix_ms(),
+                    }
+                });
+                let bytes = bytes::Bytes::from(serde_json::to_vec(&body).unwrap());
+                return Box::pin(async move {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: bytes,
+                    })
+                });
+            }
+            Box::pin(async move { Err(HttpError::Transport(format!("unexpected {path}"))) })
+        }
+    }
+
+    fn seed_session(store: &MemorySecretStore) {
+        store
+            .save_zephyrpass_session(&StoredZephyrPassSession {
+                issuer: "https://pass.zephyrvox.top".to_owned(),
+                client_id: "zephyrvox-desktop".to_owned(),
+                access_token: "at-valid".to_owned(),
+                refresh_token: Some("rt-valid".to_owned()),
+                expires_at_ms: now_unix_ms() + 600_000,
+                scopes: vec!["openid".into(), "profile".into(), "services".into()],
+                user_id: "usr_42".to_owned(),
+                username: "alice".to_owned(),
+                nickname: "Alice Old".to_owned(),
+                avatar_url: None,
+                email: None,
+                profile_version: 1,
+                avatar_hash: None,
+            })
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn refresh_profile_and_mint_ticket_keep_local_cache_fresh() {
+        let store = Arc::new(MemorySecretStore::new());
+        seed_session(&store);
+        let transport = Arc::new(MockZpTransport {
+            me_payload: StdMutex::new(serde_json::json!({
+                "id": "usr_42",
+                "username": "alice",
+                "nickname": "Alice New",
+                "email": "",
+                "avatar_url": "https://cdn.zephyrvox.top/v2.webp",
+                "avatar_hash": "hashv2",
+                "profile_version": 2,
+            })),
+            ticket_payload: StdMutex::new(serde_json::json!({
+                "sub": "usr_42",
+                "ver": 1,
+                "pver": 3,
+                "profile": {
+                    "username": "alice",
+                    "nickname": "Alice Ticket",
+                    "avatar_url": "https://cdn.zephyrvox.top/v3.webp",
+                    "avatar_hash": "hashv3",
+                }
+            })),
+            me_calls: AtomicUsize::new(0),
+        });
+        let (tx, mut rx) = event_channel::<RuntimeEvent>();
+        let mgr = ZephyrPassManager::new(
+            store,
+            "dev-1".to_owned(),
+            Some(transport.clone()),
+            tokio::runtime::Handle::current(),
+            tx,
+        );
+
+        let (updated, changed) = mgr
+            .refresh_profile("https://pass.zephyrvox.top")
+            .await
+            .expect("refresh profile");
+        assert!(changed);
+        assert_eq!(updated.profile_version, 2);
+        assert_eq!(updated.nickname, "Alice New");
+        assert_eq!(updated.avatar_hash.as_deref(), Some("hashv2"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(RuntimeEvent::ZephyrPassSessionsChanged(_))
+        ));
+
+        // Second refresh with identical profile returns changed == false and emits no duplicate event.
+        let (_, changed_again) = mgr
+            .refresh_profile("https://pass.zephyrvox.top")
+            .await
+            .expect("second refresh");
+        assert!(!changed_again);
+        assert_eq!(transport.me_calls.load(Ordering::Relaxed), 2);
+
+        // Minting a ticket with pver 3 updates the cached profile immediately without calling /api/v1/me.
+        let _ = mgr
+            .mint_ticket("https://pass.zephyrvox.top", None, "srv-inst-1", None)
+            .await
+            .expect("mint ticket");
+        assert_eq!(transport.me_calls.load(Ordering::Relaxed), 2);
+        let after_ticket = mgr
+            .session_for("https://pass.zephyrvox.top")
+            .expect("session exists");
+        assert_eq!(after_ticket.profile_version, 3);
+        assert_eq!(after_ticket.nickname, "Alice Ticket");
+        assert_eq!(after_ticket.avatar_hash.as_deref(), Some("hashv3"));
+        assert!(matches!(
+            rx.recv().await,
+            Some(RuntimeEvent::ZephyrPassSessionsChanged(_))
+        ));
+    }
 }
