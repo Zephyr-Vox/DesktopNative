@@ -1,4 +1,4 @@
-//! Left 240px navigation sidebar: server header, channel tree with expanded voice
+//! Left 256px navigation sidebar: server header, channel tree with expanded voice
 //! members, and self presence/activity bar.
 
 use crate::app::{

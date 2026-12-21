@@ -23,8 +23,8 @@ pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
 pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
 
 /// Minimum desktop window width (`1360px`) derived from the widest fixed layouts:
-/// - Main 3-column workspace (`56 + 280 + 272 = 608px`) plus the full floating voice
-///   capsule (`~671px` + `32px` margins = `703px`, total `1311px`).
+/// - Main 3-column workspace (`56 + 256 + 272 = 584px`) plus the full floating voice
+///   capsule (`~671px` + `32px` margins = `703px`, total `1287px`).
 /// - Server Settings Channels & ACL 3-column workspace (`236..260px` sidebar + `32px`
 ///   page padding + `196px` groups + `216px` channels + `436px` ACL row = `1117..1141px`).
 /// - Server Settings Members table (`237 + 32 + 34 + 32 + 196 + 348 = 879px` fixed plus
@@ -52,7 +52,7 @@ pub const MEMBER_ROW_HEIGHT: Pixels = px(44.);
 pub const SERVER_RAIL_WIDTH: Pixels = px(56.);
 
 /// Fixed width for the left channel tree sidebar.
-pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(280.);
+pub const CHANNEL_SIDEBAR_WIDTH: Pixels = px(256.);
 
 /// Fixed width for the collapsible right member directory sidebar.
 pub const MEMBER_SIDEBAR_WIDTH: Pixels = px(272.);
