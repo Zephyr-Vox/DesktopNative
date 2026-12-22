@@ -1415,6 +1415,7 @@ struct SpyAudioEngine {
     attached: Mutex<Option<sdk::VoiceSessionId>>,
     history: Mutex<Vec<Option<sdk::VoiceSessionId>>>,
     default_changes: Mutex<Vec<(bool, bool)>>,
+    recording_starts: Mutex<Vec<(String, String)>>,
 }
 
 impl SpyAudioEngine {
@@ -1432,6 +1433,13 @@ impl SpyAudioEngine {
             .expect("spy default changes mutex")
             .clone()
     }
+
+    fn recording_starts(&self) -> Vec<(String, String)> {
+        self.recording_starts
+            .lock()
+            .expect("spy recording starts mutex")
+            .clone()
+    }
 }
 
 impl client_runtime::AudioEngine for SpyAudioEngine {
@@ -1447,6 +1455,17 @@ impl client_runtime::AudioEngine for SpyAudioEngine {
         let sid = session.as_ref().map(sdk::VoiceSession::session_id);
         *self.attached.lock().expect("spy attached mutex") = sid;
         self.history.lock().expect("spy history mutex").push(sid);
+    }
+    fn start_recording(
+        &self,
+        server_name: String,
+        channel_name: String,
+        _timestamp_label: Option<String>,
+    ) {
+        self.recording_starts
+            .lock()
+            .expect("spy recording starts mutex")
+            .push((server_name, channel_name));
     }
     fn start_desktop_capture(&self, _source_id: String) {}
     fn stop_desktop_capture(&self) {}
@@ -2654,6 +2673,100 @@ async fn unreachable_udp_voice_surfaces_error_clears_validating_and_sends_valid_
     );
 
     let _ = blackhole.local_addr();
+    drop(runtime);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_recording_ignores_stale_or_detached_voice_channel_and_forwards_active_owner() {
+    use client_core::runtime::LocalAudioCommand;
+
+    let dir = unique_test_dir("start-recording-guard");
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
+    let spy = Arc::new(SpyAudioEngine::default());
+    let (runtime, _channels) = SdkRuntime::spawn_with_config(
+        SdkRuntimeConfig::new(PlatformBundle::for_testing(&dir))
+            .with_audio_engine(spy.clone())
+            .with_worker_threads(2)
+            .with_http_transport(http.clone())
+            .with_ws_connector(ws.clone()),
+    );
+
+    let voice_sid =
+        sdk::VoiceSessionId::parse_hex("dddd2222dddd2222dddd2222dddd2222").expect("voice sid");
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0_u8; 32]);
+    let udp_peer = MockUdpVoicePeer::bind(voice_sid, Some(&session_key))
+        .await
+        .expect("bind udp");
+    let udp_port = udp_peer.local_addr().port();
+
+    let (profile, ws_handle) = add_and_login_server(
+        &runtime,
+        &http,
+        &ws,
+        "zephyrvox://127.0.0.1:8759?v=2",
+        1001,
+        "alice",
+        2001,
+        "11111111111111111111111111111111",
+    )
+    .await;
+
+    // 1. Before joining any voice channel, StartRecording must be ignored.
+    runtime.send_audio_command(LocalAudioCommand::StartRecording {
+        server_id: profile.id.clone(),
+        channel_id: SnowflakeId::new(2001),
+    });
+    assert!(spy.recording_starts().is_empty());
+
+    // 2. Join channel 2001.
+    let ws_task = spawn_voice_join_responder(ws_handle, 2001, voice_sid, udp_port);
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let mut ws_handle = ws_task.await.expect("ws join ack");
+
+    // 3. Stale channel ID or wrong server ID must be ignored.
+    runtime.send_audio_command(LocalAudioCommand::StartRecording {
+        server_id: profile.id.clone(),
+        channel_id: SnowflakeId::new(9999),
+    });
+    runtime.send_audio_command(LocalAudioCommand::StartRecording {
+        server_id: "other-server".into(),
+        channel_id: SnowflakeId::new(2001),
+    });
+    assert!(spy.recording_starts().is_empty());
+
+    // 4. Matching active `(server_id, channel_id)` must forward cleanly with labels.
+    runtime.send_audio_command(LocalAudioCommand::StartRecording {
+        server_id: profile.id.clone(),
+        channel_id: SnowflakeId::new(2001),
+    });
+    let starts = spy.recording_starts();
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].0, profile.display_name);
+    assert!(!starts[0].1.is_empty());
+
+    // 5. After leaving voice, StartRecording must once again be ignored.
+    let leave_ack = tokio::spawn(async move {
+        let _ = expect_voice_leave(&mut ws_handle, Duration::from_secs(3)).await;
+        ws_handle
+    });
+    runtime
+        .leave_voice_channel(profile.id.clone())
+        .await
+        .expect("leave voice");
+    let _ws_handle = leave_ack.await.expect("leave ack");
+
+    runtime.send_audio_command(LocalAudioCommand::StartRecording {
+        server_id: profile.id.clone(),
+        channel_id: SnowflakeId::new(2001),
+    });
+    assert_eq!(spy.recording_starts().len(), 1);
+
+    drop(udp_peer);
     drop(runtime);
     let _ = std::fs::remove_dir_all(&dir);
 }

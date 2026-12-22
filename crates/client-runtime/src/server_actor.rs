@@ -521,8 +521,30 @@ impl RuntimeShared {
 
     /// Starts local Ogg Opus recording for `(server_id, channel_id)` using human-readable server
     /// and channel labels plus a local wall-clock `YYYYMMDD-HHMMSS` timestamp.
+    ///
+    /// Ignores stale requests that no longer match the currently attached voice channel owner (for
+    /// example a UI click racing with a disconnect or channel switch).
     pub fn start_recording_for(&self, server_id: &str, channel_id: SnowflakeId) {
         let (server_name, channel_name) = self.recording_labels_for(server_id, channel_id);
+        let _tx = self
+            .voice_transition_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let matches_owner = self
+            .voice_owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(sid, cid)| sid == server_id && *cid == channel_id);
+        if !matches_owner {
+            tracing::debug!(
+                target: "client_runtime::audio",
+                %server_id,
+                channel_id = channel_id.raw(),
+                "ignoring stale StartRecording command for inactive voice channel"
+            );
+            return;
+        }
         let ts = local_recording_timestamp();
         self.audio
             .start_recording(server_name, channel_name, Some(ts));
