@@ -17,6 +17,17 @@
       ]
     },
     {
+      "id": "arknights_endfield",
+      "names": {
+        "en": "Arknights: Endfield",
+        "zh-CN": "明日方舟：终末地"
+      },
+      "aliases": ["终末地"],
+      "executables": [
+        { "os": "windows", "name": "endfield.exe" }
+      ]
+    },
+    {
       "id": "black_myth_wukong",
       "names": {
         "en": "Black Myth: Wukong",
@@ -27,6 +38,31 @@
       },
       "executables": [
         { "os": "windows", "name": "b1-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "blue_archive",
+      "names": {
+        "en": "Blue Archive",
+        "zh-CN": "蔚蓝档案"
+      },
+      "store_ids": {
+        "steam": [3557620]
+      },
+      "executables": [
+        { "os": "windows", "name": "bluearchive.exe" }
+      ]
+    },
+    {
+      "id": "crossfire",
+      "names": {
+        "en": "CrossFire",
+        "zh-CN": "穿越火线"
+      },
+      "aliases": ["CF"],
+      "executables": [
+        { "os": "windows", "name": "crossfire.exe" },
+        { "os": "windows", "name": "crossfire_x64.exe" }
       ]
     },
     {
@@ -44,6 +80,75 @@
       ]
     },
     {
+      "id": "dnf",
+      "names": {
+        "en": "Dungeon Fighter Online",
+        "zh-CN": "地下城与勇士"
+      },
+      "aliases": ["DNF", "DFO", "地下城与勇士：创新世纪"],
+      "executables": [
+        { "os": "windows", "name": "dnf.exe" }
+      ]
+    },
+    {
+      "id": "dyson_sphere_program",
+      "names": {
+        "en": "Dyson Sphere Program",
+        "zh-CN": "戴森球计划"
+      },
+      "aliases": ["DSP"],
+      "store_ids": {
+        "steam": [1366540]
+      },
+      "executables": [
+        { "os": "windows", "name": "dspgame.exe" }
+      ]
+    },
+    {
+      "id": "eggy_party",
+      "names": {
+        "en": "Eggy Party",
+        "zh-CN": "蛋仔派对"
+      },
+      "executables": [
+        { "os": "windows", "name": "eggyparty.exe" },
+        {
+          "os": "windows",
+          "name": "u5_win64.exe",
+          "window_titles": ["Eggy Party", "蛋仔派对"]
+        }
+      ]
+    },
+    {
+      "id": "eternal_return",
+      "names": {
+        "en": "Eternal Return",
+        "zh-CN": "永恒轮回"
+      },
+      "store_ids": {
+        "steam": [1049590]
+      },
+      "executables": [
+        { "os": "windows", "name": "eternalreturn.exe" }
+      ]
+    },
+    {
+      "id": "fantasy_westward_journey",
+      "names": {
+        "en": "Fantasy Westward Journey",
+        "zh-CN": "梦幻西游"
+      },
+      "aliases": ["MHXY"],
+      "executables": [
+        { "os": "windows", "name": "mhmain.exe" },
+        {
+          "os": "windows",
+          "name": "my.exe",
+          "window_titles": ["梦幻西游"]
+        }
+      ]
+    },
+    {
       "id": "genshin_impact",
       "names": {
         "en": "Genshin Impact",
@@ -53,6 +158,33 @@
       "executables": [
         { "os": "windows", "name": "yuanshen.exe" },
         { "os": "windows", "name": "genshinimpact.exe" }
+      ]
+    },
+    {
+      "id": "girls_frontline_2",
+      "names": {
+        "en": "Girls' Frontline 2: Exilium",
+        "zh-CN": "少女前线2：追放"
+      },
+      "aliases": ["少前2", "GFL2"],
+      "store_ids": {
+        "steam": [3347400]
+      },
+      "executables": [
+        { "os": "windows", "name": "gf2_exilium.exe" }
+      ]
+    },
+    {
+      "id": "gunfire_reborn",
+      "names": {
+        "en": "Gunfire Reborn",
+        "zh-CN": "枪火重生"
+      },
+      "store_ids": {
+        "steam": [1217060]
+      },
+      "executables": [
+        { "os": "windows", "name": "gunfire reborn.exe" }
       ]
     },
     {
@@ -81,6 +213,85 @@
       ]
     },
     {
+      "id": "identity_v",
+      "names": {
+        "en": "Identity V",
+        "zh-CN": "第五人格"
+      },
+      "executables": [
+        { "os": "windows", "name": "dwrg.exe" }
+      ]
+    },
+    {
+      "id": "infinity_nikki",
+      "names": {
+        "en": "Infinity Nikki",
+        "zh-CN": "无限暖暖"
+      },
+      "store_ids": {
+        "steam": [3164330]
+      },
+      "executables": [
+        { "os": "windows", "name": "x6game-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "justice_online",
+      "names": {
+        "en": "Justice Online",
+        "zh-CN": "逆水寒"
+      },
+      "aliases": ["逆水寒手游"],
+      "executables": [
+        { "os": "windows", "name": "gujclient.exe" },
+        {
+          "os": "windows",
+          "name": "gacrunnerng.exe",
+          "window_titles": ["逆水寒"]
+        }
+      ]
+    },
+    {
+      "id": "jx3",
+      "names": {
+        "en": "JX3 Online",
+        "zh-CN": "剑网3"
+      },
+      "aliases": ["JX3", "剑侠情缘网络版叁", "剑网3无界"],
+      "executables": [
+        { "os": "windows", "name": "jx3clientx64.exe" },
+        { "os": "windows", "name": "jx3client.exe" }
+      ]
+    },
+    {
+      "id": "limbus_company",
+      "names": {
+        "en": "Limbus Company",
+        "zh-CN": "边狱巴士公司"
+      },
+      "aliases": ["边狱公司"],
+      "store_ids": {
+        "steam": [1973530]
+      },
+      "executables": [
+        { "os": "windows", "name": "limbuscompany.exe" }
+      ]
+    },
+    {
+      "id": "mahjong_soul",
+      "names": {
+        "en": "Mahjong Soul",
+        "zh-CN": "雀魂麻将"
+      },
+      "aliases": ["雀魂"],
+      "store_ids": {
+        "steam": [1329410]
+      },
+      "executables": [
+        { "os": "windows", "name": "jantama_mahjongsoul.exe" }
+      ]
+    },
+    {
       "id": "marvel_rivals",
       "names": {
         "en": "Marvel Rivals",
@@ -94,6 +305,19 @@
       ]
     },
     {
+      "id": "my_time_at_sandrock",
+      "names": {
+        "en": "My Time at Sandrock",
+        "zh-CN": "沙石镇时光"
+      },
+      "store_ids": {
+        "steam": [1084600]
+      },
+      "executables": [
+        { "os": "windows", "name": "sandrock.exe" }
+      ]
+    },
+    {
       "id": "naraka_bladepoint",
       "names": {
         "en": "NARAKA: BLADEPOINT",
@@ -104,6 +328,80 @@
       },
       "executables": [
         { "os": "windows", "name": "narakabladepoint.exe" }
+      ]
+    },
+    {
+      "id": "nz_assault_fire",
+      "names": {
+        "en": "Assault Fire",
+        "zh-CN": "逆战"
+      },
+      "aliases": ["NZ"],
+      "executables": [
+        { "os": "windows", "name": "nzclient.exe" },
+        { "os": "windows", "name": "nz_x64.exe" }
+      ]
+    },
+    {
+      "id": "once_human",
+      "names": {
+        "en": "Once Human",
+        "zh-CN": "七日世界"
+      },
+      "store_ids": {
+        "steam": [2139460]
+      },
+      "executables": [
+        { "os": "windows", "name": "once_human.exe" }
+      ]
+    },
+    {
+      "id": "party_animals",
+      "names": {
+        "en": "Party Animals",
+        "zh-CN": "猛兽派对"
+      },
+      "aliases": ["动物派对"],
+      "store_ids": {
+        "steam": [1260320]
+      },
+      "executables": [
+        { "os": "windows", "name": "partyanimals.exe" }
+      ]
+    },
+    {
+      "id": "punishing_gray_raven",
+      "names": {
+        "en": "Punishing: Gray Raven",
+        "zh-CN": "战双帕弥什"
+      },
+      "aliases": ["PGR", "战双"],
+      "executables": [
+        { "os": "windows", "name": "pgr.exe" }
+      ]
+    },
+    {
+      "id": "qq_speed",
+      "names": {
+        "en": "QQ Speed",
+        "zh-CN": "QQ飞车"
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "gameapp.exe",
+          "window_titles": ["QQ飞车"]
+        }
+      ]
+    },
+    {
+      "id": "reverse_1999",
+      "names": {
+        "en": "Reverse: 1999",
+        "zh-CN": "重返未来：1999"
+      },
+      "executables": [
+        { "os": "windows", "name": "reverse1999.exe" }
       ]
     },
     {
@@ -135,6 +433,48 @@
       },
       "executables": [
         { "os": "windows", "name": "sb-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "strinova",
+      "names": {
+        "en": "Strinova",
+        "zh-CN": "卡拉彼丘"
+      },
+      "aliases": ["Calabiyau"],
+      "store_ids": {
+        "steam": [1282270]
+      },
+      "executables": [
+        { "os": "windows", "name": "pm-win64-shipping.exe" },
+        { "os": "windows", "name": "strinova-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "tower_of_fantasy",
+      "names": {
+        "en": "Tower of Fantasy",
+        "zh-CN": "幻塔"
+      },
+      "aliases": ["ToF"],
+      "store_ids": {
+        "steam": [2064650]
+      },
+      "executables": [
+        { "os": "windows", "name": "qrsl.exe" }
+      ]
+    },
+    {
+      "id": "where_winds_meet",
+      "names": {
+        "en": "Where Winds Meet",
+        "zh-CN": "燕云十六声"
+      },
+      "store_ids": {
+        "steam": [3564740]
+      },
+      "executables": [
+        { "os": "windows", "name": "wwm.exe" }
       ]
     },
     {

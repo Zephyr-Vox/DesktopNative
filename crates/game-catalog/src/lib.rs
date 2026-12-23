@@ -56,8 +56,8 @@ mod tests {
     fn built_in_catalog_loads_and_covers_bilingual_names() {
         let catalog = global_catalog();
         assert!(
-            catalog.games().len() >= 79,
-            "expected at least 79 migrated games, found {}",
+            catalog.games().len() >= 170,
+            "expected at least 170 curated games, found {}",
             catalog.games().len()
         );
         for game in catalog.games() {
@@ -207,6 +207,41 @@ mod tests {
             })
             .expect("Minecraft Java should match");
         assert_eq!(mc.id, "minecraft");
+
+        // Shared Source engine binary `hl2.exe` separates Garry's Mod from Half-Life 2 cleanly.
+        let gmod = catalog
+            .match_process(&ProcessQuery {
+                os: Some(PlatformOs::Windows),
+                exe_name: "hl2.exe",
+                full_path: Some(r"D:\SteamLibrary\steamapps\common\GarrysMod\hl2.exe"),
+                window_title: Some("Garry's Mod"),
+                steam_app_id: None,
+            })
+            .expect("Garry's Mod hl2.exe should match");
+        assert_eq!(gmod.id, "garrys_mod");
+
+        let hl2 = catalog
+            .match_process(&ProcessQuery {
+                os: Some(PlatformOs::Windows),
+                exe_name: "hl2.exe",
+                full_path: Some(r"D:\SteamLibrary\steamapps\common\Half-Life 2\hl2.exe"),
+                window_title: Some("Half-Life 2"),
+                steam_app_id: None,
+            })
+            .expect("Half-Life 2 hl2.exe should match");
+        assert_eq!(hl2.id, "half_life_2");
+
+        // Modern Terraria tModLoader runs under `dotnet.exe` with `tModLoader` window title.
+        let tmod = catalog
+            .match_process(&ProcessQuery {
+                os: Some(PlatformOs::Windows),
+                exe_name: "dotnet.exe",
+                full_path: Some(r"C:\Program Files\dotnet\dotnet.exe"),
+                window_title: Some("tModLoader v2024.11"),
+                steam_app_id: None,
+            })
+            .expect("tModLoader dotnet.exe should map to Terraria");
+        assert_eq!(tmod.id, "terraria");
     }
 
     #[test]

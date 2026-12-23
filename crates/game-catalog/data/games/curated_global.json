@@ -3,6 +3,34 @@
   "tier": "curated",
   "games": [
     {
+      "id": "age_of_empires_2_de",
+      "names": {
+        "en": "Age of Empires II: Definitive Edition",
+        "zh-CN": "帝国时代 II：决定版"
+      },
+      "aliases": ["AoE2DE", "帝国时代2决定版"],
+      "store_ids": {
+        "steam": [813780]
+      },
+      "executables": [
+        { "os": "windows", "name": "aoe2de_s.exe" }
+      ]
+    },
+    {
+      "id": "age_of_empires_4",
+      "names": {
+        "en": "Age of Empires IV",
+        "zh-CN": "帝国时代 4"
+      },
+      "aliases": ["AoE4", "帝国时代IV"],
+      "store_ids": {
+        "steam": [1466860]
+      },
+      "executables": [
+        { "os": "windows", "name": "reliccardinal.exe" }
+      ]
+    },
+    {
       "id": "alan_wake_2",
       "names": {
         "en": "Alan Wake 2",
@@ -11,6 +39,33 @@
       "aliases": ["Alan Wake II"],
       "executables": [
         { "os": "windows", "name": "alanwake2.exe" }
+      ]
+    },
+    {
+      "id": "albion_online",
+      "names": {
+        "en": "Albion Online",
+        "zh-CN": "阿尔比恩 Online"
+      },
+      "store_ids": {
+        "steam": [761890]
+      },
+      "executables": [
+        { "os": "windows", "name": "albion-online.exe" }
+      ]
+    },
+    {
+      "id": "among_us",
+      "names": {
+        "en": "Among Us",
+        "zh-CN": "在我们之中"
+      },
+      "aliases": ["太空狼人杀"],
+      "store_ids": {
+        "steam": [945360]
+      },
+      "executables": [
+        { "os": "windows", "name": "among us.exe" }
       ]
     },
     {
@@ -25,6 +80,72 @@
       "executables": [
         { "os": "windows", "name": "r5apex.exe" },
         { "os": "windows", "name": "r5apex_dx12.exe" }
+      ]
+    },
+    {
+      "id": "ark_survival_ascended",
+      "names": {
+        "en": "ARK: Survival Ascended",
+        "zh-CN": "方舟：生存飞升"
+      },
+      "store_ids": {
+        "steam": [2399830]
+      },
+      "executables": [
+        { "os": "windows", "name": "arkascended.exe" }
+      ]
+    },
+    {
+      "id": "ark_survival_evolved",
+      "names": {
+        "en": "ARK: Survival Evolved",
+        "zh-CN": "方舟：生存进化"
+      },
+      "store_ids": {
+        "steam": [346110]
+      },
+      "executables": [
+        { "os": "windows", "name": "shootergame.exe" }
+      ]
+    },
+    {
+      "id": "armored_core_6",
+      "names": {
+        "en": "ARMORED CORE VI FIRES OF RUBICON",
+        "zh-CN": "装甲核心 6：境界天火"
+      },
+      "aliases": ["Armored Core VI", "AC6", "装甲核心6"],
+      "store_ids": {
+        "steam": [1888160]
+      },
+      "executables": [
+        { "os": "windows", "name": "armoredcore6.exe" }
+      ]
+    },
+    {
+      "id": "astroneer",
+      "names": {
+        "en": "ASTRONEER",
+        "zh-CN": "异星探险家"
+      },
+      "store_ids": {
+        "steam": [361420]
+      },
+      "executables": [
+        { "os": "windows", "name": "astro-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "balatro",
+      "names": {
+        "en": "Balatro",
+        "zh-CN": "小丑牌"
+      },
+      "store_ids": {
+        "steam": [2379780]
+      },
+      "executables": [
+        { "os": "windows", "name": "balatro.exe" }
       ]
     },
     {
@@ -43,6 +164,20 @@
       ]
     },
     {
+      "id": "battlefield_1",
+      "names": {
+        "en": "Battlefield 1",
+        "zh-CN": "战地风云 1"
+      },
+      "aliases": ["战地1", "BF1"],
+      "store_ids": {
+        "steam": [1238840]
+      },
+      "executables": [
+        { "os": "windows", "name": "bf1.exe" }
+      ]
+    },
+    {
       "id": "battlefield_2042",
       "names": {
         "en": "Battlefield 2042",
@@ -57,6 +192,47 @@
       ]
     },
     {
+      "id": "battlefield_5",
+      "names": {
+        "en": "Battlefield V",
+        "zh-CN": "战地风云 5"
+      },
+      "aliases": ["战地5", "BFV", "BF5"],
+      "store_ids": {
+        "steam": [1238810]
+      },
+      "executables": [
+        { "os": "windows", "name": "bfv.exe" }
+      ]
+    },
+    {
+      "id": "binding_of_isaac",
+      "names": {
+        "en": "The Binding of Isaac: Rebirth",
+        "zh-CN": "以撒的结合：重生"
+      },
+      "aliases": ["以撒的结合"],
+      "store_ids": {
+        "steam": [250900]
+      },
+      "executables": [
+        { "os": "windows", "name": "isaac-ng.exe" }
+      ]
+    },
+    {
+      "id": "brotato",
+      "names": {
+        "en": "Brotato",
+        "zh-CN": "土豆兄弟"
+      },
+      "store_ids": {
+        "steam": [1942280]
+      },
+      "executables": [
+        { "os": "windows", "name": "brotato.exe" }
+      ]
+    },
+    {
       "id": "call_of_duty",
       "names": {
         "en": "Call of Duty",
@@ -67,6 +243,19 @@
       },
       "executables": [
         { "os": "windows", "name": "cod.exe" }
+      ]
+    },
+    {
+      "id": "celeste",
+      "names": {
+        "en": "Celeste",
+        "zh-CN": "蔚蓝"
+      },
+      "store_ids": {
+        "steam": [504230]
+      },
+      "executables": [
+        { "os": "windows", "name": "celeste.exe" }
       ]
     },
     {
@@ -113,6 +302,46 @@
       ]
     },
     {
+      "id": "clair_obscur_expedition_33",
+      "names": {
+        "en": "Clair Obscur: Expedition 33",
+        "zh-CN": "光与影：33号远征队"
+      },
+      "aliases": ["Expedition 33", "33号远征队"],
+      "store_ids": {
+        "steam": [1903340]
+      },
+      "executables": [
+        { "os": "windows", "name": "sandfall-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "content_warning",
+      "names": {
+        "en": "Content Warning",
+        "zh-CN": "内容警告"
+      },
+      "store_ids": {
+        "steam": [2881650]
+      },
+      "executables": [
+        { "os": "windows", "name": "content warning.exe" }
+      ]
+    },
+    {
+      "id": "core_keeper",
+      "names": {
+        "en": "Core Keeper",
+        "zh-CN": "地心护核者"
+      },
+      "store_ids": {
+        "steam": [1621690]
+      },
+      "executables": [
+        { "os": "windows", "name": "corekeeper.exe" }
+      ]
+    },
+    {
       "id": "counter_strike_2",
       "names": {
         "en": "Counter-Strike 2",
@@ -127,6 +356,33 @@
       ]
     },
     {
+      "id": "crusader_kings_3",
+      "names": {
+        "en": "Crusader Kings III",
+        "zh-CN": "十字军之王 3"
+      },
+      "aliases": ["CK3", "王国风云3"],
+      "store_ids": {
+        "steam": [1158310]
+      },
+      "executables": [
+        { "os": "windows", "name": "ck3.exe" }
+      ]
+    },
+    {
+      "id": "cuphead",
+      "names": {
+        "en": "Cuphead",
+        "zh-CN": "茶杯头"
+      },
+      "store_ids": {
+        "steam": [268910]
+      },
+      "executables": [
+        { "os": "windows", "name": "cuphead.exe" }
+      ]
+    },
+    {
       "id": "cyberpunk_2077",
       "names": {
         "en": "Cyberpunk 2077",
@@ -137,6 +393,20 @@
       },
       "executables": [
         { "os": "windows", "name": "cyberpunk2077.exe" }
+      ]
+    },
+    {
+      "id": "dark_souls_2",
+      "names": {
+        "en": "Dark Souls II: Scholar of the First Sin",
+        "zh-CN": "黑暗之魂 2：原罪学者"
+      },
+      "aliases": ["Dark Souls II", "Dark Souls 2", "黑暗之魂2"],
+      "store_ids": {
+        "steam": [335300]
+      },
+      "executables": [
+        { "os": "windows", "name": "darksoulsii.exe" }
       ]
     },
     {
@@ -154,6 +424,45 @@
       ]
     },
     {
+      "id": "dark_souls_remastered",
+      "names": {
+        "en": "Dark Souls: Remastered",
+        "zh-CN": "黑暗之魂：重制版"
+      },
+      "store_ids": {
+        "steam": [570940]
+      },
+      "executables": [
+        { "os": "windows", "name": "darksoulsremastered.exe" }
+      ]
+    },
+    {
+      "id": "dave_the_diver",
+      "names": {
+        "en": "DAVE THE DIVER",
+        "zh-CN": "潜水员戴夫"
+      },
+      "store_ids": {
+        "steam": [1868140]
+      },
+      "executables": [
+        { "os": "windows", "name": "davethediver.exe" }
+      ]
+    },
+    {
+      "id": "dayz",
+      "names": {
+        "en": "DayZ",
+        "zh-CN": "DayZ"
+      },
+      "store_ids": {
+        "steam": [221100]
+      },
+      "executables": [
+        { "os": "windows", "name": "dayz_x64.exe" }
+      ]
+    },
+    {
       "id": "dead_by_daylight",
       "names": {
         "en": "Dead by Daylight",
@@ -167,6 +476,61 @@
       ]
     },
     {
+      "id": "dead_cells",
+      "names": {
+        "en": "Dead Cells",
+        "zh-CN": "死亡细胞"
+      },
+      "aliases": ["重生细胞"],
+      "store_ids": {
+        "steam": [588650]
+      },
+      "executables": [
+        { "os": "windows", "name": "deadcells.exe" }
+      ]
+    },
+    {
+      "id": "deadlock",
+      "names": {
+        "en": "Deadlock",
+        "zh-CN": "死锁"
+      },
+      "store_ids": {
+        "steam": [1422450]
+      },
+      "executables": [
+        { "os": "windows", "name": "deadlock.exe" }
+      ]
+    },
+    {
+      "id": "death_stranding",
+      "names": {
+        "en": "DEATH STRANDING",
+        "zh-CN": "死亡搁浅"
+      },
+      "aliases": ["DEATH STRANDING DIRECTOR'S CUT"],
+      "store_ids": {
+        "steam": [1190460, 1850570]
+      },
+      "executables": [
+        { "os": "windows", "name": "ds.exe" }
+      ]
+    },
+    {
+      "id": "deep_rock_galactic",
+      "names": {
+        "en": "Deep Rock Galactic",
+        "zh-CN": "深岩银河"
+      },
+      "aliases": ["DRG"],
+      "store_ids": {
+        "steam": [548430]
+      },
+      "executables": [
+        { "os": "windows", "name": "fsd-win64-shipping.exe" }
+      ]
+    },
+    {
       "id": "destiny_2",
       "names": {
         "en": "Destiny 2",
@@ -177,6 +541,34 @@
       },
       "executables": [
         { "os": "windows", "name": "destiny2.exe" }
+      ]
+    },
+    {
+      "id": "detroit_become_human",
+      "names": {
+        "en": "Detroit: Become Human",
+        "zh-CN": "底特律：化身为人"
+      },
+      "aliases": ["底特律变人"],
+      "store_ids": {
+        "steam": [1222140]
+      },
+      "executables": [
+        { "os": "windows", "name": "detroitbecomehuman.exe" }
+      ]
+    },
+    {
+      "id": "devil_may_cry_5",
+      "names": {
+        "en": "Devil May Cry 5",
+        "zh-CN": "鬼泣 5"
+      },
+      "aliases": ["DMC5"],
+      "store_ids": {
+        "steam": [601150]
+      },
+      "executables": [
+        { "os": "windows", "name": "devilmaycry5.exe" }
       ]
     },
     {
@@ -194,6 +586,34 @@
       ]
     },
     {
+      "id": "disco_elysium",
+      "names": {
+        "en": "Disco Elysium",
+        "zh-CN": "极乐迪斯科"
+      },
+      "aliases": ["Disco Elysium - The Final Cut"],
+      "store_ids": {
+        "steam": [632470]
+      },
+      "executables": [
+        { "os": "windows", "name": "disco.exe" }
+      ]
+    },
+    {
+      "id": "divinity_original_sin_2",
+      "names": {
+        "en": "Divinity: Original Sin 2",
+        "zh-CN": "神界：原罪 2"
+      },
+      "aliases": ["DOS2"],
+      "store_ids": {
+        "steam": [435150]
+      },
+      "executables": [
+        { "os": "windows", "name": "eocapp.exe" }
+      ]
+    },
+    {
       "id": "dont_starve_together",
       "names": {
         "en": "Don't Starve Together",
@@ -205,6 +625,19 @@
       "executables": [
         { "os": "windows", "name": "dontstarve_steam_x64.exe" },
         { "os": "windows", "name": "dontstarve_steam.exe" }
+      ]
+    },
+    {
+      "id": "doom_eternal",
+      "names": {
+        "en": "DOOM Eternal",
+        "zh-CN": "毁灭战士：永恒"
+      },
+      "store_ids": {
+        "steam": [782330]
+      },
+      "executables": [
+        { "os": "windows", "name": "doometernalx64vk.exe" }
       ]
     },
     {
@@ -248,6 +681,19 @@
       ]
     },
     {
+      "id": "enshrouded",
+      "names": {
+        "en": "Enshrouded",
+        "zh-CN": "雾锁王国"
+      },
+      "store_ids": {
+        "steam": [1203620]
+      },
+      "executables": [
+        { "os": "windows", "name": "enshrouded.exe" }
+      ]
+    },
+    {
       "id": "escape_from_tarkov",
       "names": {
         "en": "Escape from Tarkov",
@@ -272,6 +718,20 @@
       ]
     },
     {
+      "id": "europa_universalis_4",
+      "names": {
+        "en": "Europa Universalis IV",
+        "zh-CN": "欧陆风云 4"
+      },
+      "aliases": ["EU4", "欧陆风云IV"],
+      "store_ids": {
+        "steam": [236850]
+      },
+      "executables": [
+        { "os": "windows", "name": "eu4.exe" }
+      ]
+    },
+    {
       "id": "factorio",
       "names": {
         "en": "Factorio",
@@ -282,6 +742,29 @@
       },
       "executables": [
         { "os": "windows", "name": "factorio.exe" }
+      ]
+    },
+    {
+      "id": "fall_guys",
+      "names": {
+        "en": "Fall Guys",
+        "zh-CN": "糖豆人"
+      },
+      "executables": [
+        { "os": "windows", "name": "fallguys_client_game.exe" }
+      ]
+    },
+    {
+      "id": "fallout_4",
+      "names": {
+        "en": "Fallout 4",
+        "zh-CN": "辐射 4"
+      },
+      "store_ids": {
+        "steam": [377160]
+      },
+      "executables": [
+        { "os": "windows", "name": "fallout4.exe" }
       ]
     },
     {
@@ -305,6 +788,53 @@
       ]
     },
     {
+      "id": "final_fantasy_7_rebirth",
+      "names": {
+        "en": "FINAL FANTASY VII REBIRTH",
+        "zh-CN": "最终幻想 VII 重生"
+      },
+      "aliases": ["最终幻想7重生"],
+      "store_ids": {
+        "steam": [2909400]
+      },
+      "executables": [
+        { "os": "windows", "name": "ff7rebirth_.exe" }
+      ]
+    },
+    {
+      "id": "final_fantasy_7_remake",
+      "names": {
+        "en": "FINAL FANTASY VII REMAKE",
+        "zh-CN": "最终幻想 VII 重制版"
+      },
+      "aliases": ["FF7R", "最终幻想7重制版"],
+      "store_ids": {
+        "steam": [1462040]
+      },
+      "executables": [
+        { "os": "windows", "name": "ff7remake_.exe" }
+      ]
+    },
+    {
+      "id": "football_manager_2024",
+      "names": {
+        "en": "Football Manager 2024",
+        "zh-CN": "足球经理 2024"
+      },
+      "aliases": ["FM24"],
+      "store_ids": {
+        "steam": [2252570]
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "fm.exe",
+          "path_suffix": "football manager 2024/fm.exe",
+          "window_titles": ["Football Manager 2024"]
+        }
+      ]
+    },
+    {
       "id": "fortnite",
       "names": {
         "en": "Fortnite",
@@ -325,6 +855,107 @@
       },
       "executables": [
         { "os": "windows", "name": "forzahorizon5.exe" }
+      ]
+    },
+    {
+      "id": "frostpunk",
+      "names": {
+        "en": "Frostpunk",
+        "zh-CN": "冰汽时代"
+      },
+      "store_ids": {
+        "steam": [323190]
+      },
+      "executables": [
+        { "os": "windows", "name": "frostpunk.exe" }
+      ]
+    },
+    {
+      "id": "frostpunk_2",
+      "names": {
+        "en": "Frostpunk 2",
+        "zh-CN": "冰汽时代 2"
+      },
+      "store_ids": {
+        "steam": [1601580]
+      },
+      "executables": [
+        { "os": "windows", "name": "frostpunk2-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "garrys_mod",
+      "names": {
+        "en": "Garry's Mod",
+        "zh-CN": "盖瑞模组"
+      },
+      "aliases": ["GMod"],
+      "store_ids": {
+        "steam": [4000]
+      },
+      "executables": [
+        { "os": "windows", "name": "gmod.exe" },
+        {
+          "os": "windows",
+          "name": "hl2.exe",
+          "path_suffix": "garrysmod/hl2.exe",
+          "window_titles": ["Garry's Mod"]
+        }
+      ]
+    },
+    {
+      "id": "ghost_of_tsushima",
+      "names": {
+        "en": "Ghost of Tsushima",
+        "zh-CN": "对马岛之魂"
+      },
+      "aliases": ["Ghost of Tsushima DIRECTOR'S CUT", "对马岛之魂：导演剪辑版"],
+      "store_ids": {
+        "steam": [2215430]
+      },
+      "executables": [
+        { "os": "windows", "name": "ghostoftsushima.exe" }
+      ]
+    },
+    {
+      "id": "god_of_war",
+      "names": {
+        "en": "God of War",
+        "zh-CN": "战神"
+      },
+      "aliases": ["战神4"],
+      "store_ids": {
+        "steam": [1593500]
+      },
+      "executables": [
+        { "os": "windows", "name": "gow.exe" }
+      ]
+    },
+    {
+      "id": "god_of_war_ragnarok",
+      "names": {
+        "en": "God of War Ragnarök",
+        "zh-CN": "战神：诸神黄昏"
+      },
+      "aliases": ["God of War Ragnarok", "战神5"],
+      "store_ids": {
+        "steam": [2322010]
+      },
+      "executables": [
+        { "os": "windows", "name": "gowr.exe" }
+      ]
+    },
+    {
+      "id": "grounded",
+      "names": {
+        "en": "Grounded",
+        "zh-CN": "禁闭求生"
+      },
+      "store_ids": {
+        "steam": [962130]
+      },
+      "executables": [
+        { "os": "windows", "name": "maine-win64-shipping.exe" }
       ]
     },
     {
@@ -363,6 +994,20 @@
       ]
     },
     {
+      "id": "guild_wars_2",
+      "names": {
+        "en": "Guild Wars 2",
+        "zh-CN": "激战 2"
+      },
+      "aliases": ["GW2"],
+      "store_ids": {
+        "steam": [1284210]
+      },
+      "executables": [
+        { "os": "windows", "name": "gw2-64.exe" }
+      ]
+    },
+    {
       "id": "hades",
       "names": {
         "en": "Hades",
@@ -391,6 +1036,38 @@
       ]
     },
     {
+      "id": "half_life_2",
+      "names": {
+        "en": "Half-Life 2",
+        "zh-CN": "半衰期 2"
+      },
+      "aliases": ["半条命2"],
+      "store_ids": {
+        "steam": [220]
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "hl2.exe",
+          "path_suffix": "half-life 2/hl2.exe",
+          "window_titles": ["Half-Life 2"]
+        }
+      ]
+    },
+    {
+      "id": "halo_infinite",
+      "names": {
+        "en": "Halo Infinite",
+        "zh-CN": "光环：无限"
+      },
+      "store_ids": {
+        "steam": [1240440]
+      },
+      "executables": [
+        { "os": "windows", "name": "haloinfinite.exe" }
+      ]
+    },
+    {
       "id": "hearthstone",
       "names": {
         "en": "Hearthstone",
@@ -398,6 +1075,20 @@
       },
       "executables": [
         { "os": "windows", "name": "hearthstone.exe" }
+      ]
+    },
+    {
+      "id": "hearts_of_iron_4",
+      "names": {
+        "en": "Hearts of Iron IV",
+        "zh-CN": "钢铁雄心 4"
+      },
+      "aliases": ["HOI4", "钢铁雄心IV"],
+      "store_ids": {
+        "steam": [394360]
+      },
+      "executables": [
+        { "os": "windows", "name": "hoi4.exe" }
       ]
     },
     {
@@ -428,6 +1119,75 @@
       ]
     },
     {
+      "id": "hollow_knight_silksong",
+      "names": {
+        "en": "Hollow Knight: Silksong",
+        "zh-CN": "空洞骑士：丝之歌"
+      },
+      "aliases": ["Silksong", "丝之歌"],
+      "store_ids": {
+        "steam": [1030300]
+      },
+      "executables": [
+        { "os": "windows", "name": "hollow knight silksong.exe" }
+      ]
+    },
+    {
+      "id": "horizon_forbidden_west",
+      "names": {
+        "en": "Horizon Forbidden West",
+        "zh-CN": "地平线：西之绝境"
+      },
+      "store_ids": {
+        "steam": [2420110]
+      },
+      "executables": [
+        { "os": "windows", "name": "horizonforbiddenwest.exe" }
+      ]
+    },
+    {
+      "id": "horizon_zero_dawn",
+      "names": {
+        "en": "Horizon Zero Dawn",
+        "zh-CN": "地平线：零之曙光"
+      },
+      "store_ids": {
+        "steam": [1151640, 2561580]
+      },
+      "executables": [
+        { "os": "windows", "name": "horizonzerodawn.exe" },
+        { "os": "windows", "name": "horizonzerodawnremastered.exe" }
+      ]
+    },
+    {
+      "id": "human_fall_flat",
+      "names": {
+        "en": "Human: Fall Flat",
+        "zh-CN": "人类一败涂地"
+      },
+      "aliases": ["人类跌落梦境"],
+      "store_ids": {
+        "steam": [477160]
+      },
+      "executables": [
+        { "os": "windows", "name": "human.exe" }
+      ]
+    },
+    {
+      "id": "hunt_showdown",
+      "names": {
+        "en": "Hunt: Showdown 1896",
+        "zh-CN": "猎杀：对决 1896"
+      },
+      "aliases": ["Hunt: Showdown", "猎杀对决"],
+      "store_ids": {
+        "steam": [594650]
+      },
+      "executables": [
+        { "os": "windows", "name": "huntgame.exe" }
+      ]
+    },
+    {
       "id": "it_takes_two",
       "names": {
         "en": "It Takes Two",
@@ -438,6 +1198,24 @@
       },
       "executables": [
         { "os": "windows", "name": "ittakestwo.exe" }
+      ]
+    },
+    {
+      "id": "kingdom_come_deliverance_2",
+      "names": {
+        "en": "Kingdom Come: Deliverance II",
+        "zh-CN": "天国：拯救 2"
+      },
+      "aliases": ["Kingdom Come: Deliverance 2", "KCD2"],
+      "store_ids": {
+        "steam": [1771300]
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "kingdomcome.exe",
+          "window_titles": ["Kingdom Come: Deliverance II", "天国：拯救 2"]
+        }
       ]
     },
     {
@@ -476,6 +1254,46 @@
       },
       "executables": [
         { "os": "windows", "name": "lethal company.exe" }
+      ]
+    },
+    {
+      "id": "lies_of_p",
+      "names": {
+        "en": "Lies of P",
+        "zh-CN": "匹诺曹的谎言"
+      },
+      "store_ids": {
+        "steam": [1627720]
+      },
+      "executables": [
+        { "os": "windows", "name": "lop-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "lost_ark",
+      "names": {
+        "en": "Lost Ark",
+        "zh-CN": "命运方舟"
+      },
+      "store_ids": {
+        "steam": [1599340]
+      },
+      "executables": [
+        { "os": "windows", "name": "lostark.exe" }
+      ]
+    },
+    {
+      "id": "metaphor_refantazio",
+      "names": {
+        "en": "Metaphor: ReFantazio",
+        "zh-CN": "暗喻幻想：ReFantazio"
+      },
+      "aliases": ["暗喻幻想"],
+      "store_ids": {
+        "steam": [2679460]
+      },
+      "executables": [
+        { "os": "windows", "name": "metaphor.exe" }
       ]
     },
     {
@@ -531,6 +1349,47 @@
       ]
     },
     {
+      "id": "nier_automata",
+      "names": {
+        "en": "NieR:Automata",
+        "zh-CN": "尼尔：机械纪元"
+      },
+      "store_ids": {
+        "steam": [524220]
+      },
+      "executables": [
+        { "os": "windows", "name": "nierautomata.exe" }
+      ]
+    },
+    {
+      "id": "no_mans_sky",
+      "names": {
+        "en": "No Man's Sky",
+        "zh-CN": "无人深空"
+      },
+      "aliases": ["NMS"],
+      "store_ids": {
+        "steam": [275850]
+      },
+      "executables": [
+        { "os": "windows", "name": "nms.exe" }
+      ]
+    },
+    {
+      "id": "ori_will_of_the_wisps",
+      "names": {
+        "en": "Ori and the Will of the Wisps",
+        "zh-CN": "精灵与萤火意志"
+      },
+      "aliases": ["奥日2"],
+      "store_ids": {
+        "steam": [1057090]
+      },
+      "executables": [
+        { "os": "windows", "name": "oriwotw.exe" }
+      ]
+    },
+    {
       "id": "osu",
       "names": {
         "en": "osu!",
@@ -538,6 +1397,33 @@
       },
       "executables": [
         { "os": "windows", "name": "osu!.exe" }
+      ]
+    },
+    {
+      "id": "outer_wilds",
+      "names": {
+        "en": "Outer Wilds",
+        "zh-CN": "星际拓荒"
+      },
+      "store_ids": {
+        "steam": [753640]
+      },
+      "executables": [
+        { "os": "windows", "name": "outerwilds.exe" }
+      ]
+    },
+    {
+      "id": "overcooked_2",
+      "names": {
+        "en": "Overcooked! 2",
+        "zh-CN": "胡闹厨房 2"
+      },
+      "aliases": ["分手厨房2"],
+      "store_ids": {
+        "steam": [728880]
+      },
+      "executables": [
+        { "os": "windows", "name": "overcooked2.exe" }
       ]
     },
     {
@@ -609,6 +1495,46 @@
       ]
     },
     {
+      "id": "payday_2",
+      "names": {
+        "en": "PAYDAY 2",
+        "zh-CN": "收获日 2"
+      },
+      "store_ids": {
+        "steam": [218620]
+      },
+      "executables": [
+        { "os": "windows", "name": "payday2_win32_release.exe" }
+      ]
+    },
+    {
+      "id": "peak",
+      "names": {
+        "en": "PEAK",
+        "zh-CN": "PEAK"
+      },
+      "store_ids": {
+        "steam": [3527290]
+      },
+      "executables": [
+        { "os": "windows", "name": "peak.exe" }
+      ]
+    },
+    {
+      "id": "persona_3_reload",
+      "names": {
+        "en": "Persona 3 Reload",
+        "zh-CN": "女神异闻录 3 Reload"
+      },
+      "aliases": ["P3R"],
+      "store_ids": {
+        "steam": [2161700]
+      },
+      "executables": [
+        { "os": "windows", "name": "p3r.exe" }
+      ]
+    },
+    {
       "id": "persona_5_royal",
       "names": {
         "en": "Persona 5 Royal",
@@ -636,6 +1562,34 @@
       ]
     },
     {
+      "id": "portal_2",
+      "names": {
+        "en": "Portal 2",
+        "zh-CN": "传送门 2"
+      },
+      "store_ids": {
+        "steam": [620]
+      },
+      "executables": [
+        { "os": "windows", "name": "portal2.exe" }
+      ]
+    },
+    {
+      "id": "project_zomboid",
+      "names": {
+        "en": "Project Zomboid",
+        "zh-CN": "僵尸毁灭工程"
+      },
+      "aliases": ["PZ"],
+      "store_ids": {
+        "steam": [108600]
+      },
+      "executables": [
+        { "os": "windows", "name": "projectzomboid64.exe" },
+        { "os": "windows", "name": "projectzomboid32.exe" }
+      ]
+    },
+    {
       "id": "pubg",
       "names": {
         "en": "PUBG: BATTLEGROUNDS",
@@ -647,6 +1601,19 @@
       },
       "executables": [
         { "os": "windows", "name": "tslgame.exe" }
+      ]
+    },
+    {
+      "id": "raft",
+      "names": {
+        "en": "Raft",
+        "zh-CN": "木筏求生"
+      },
+      "store_ids": {
+        "steam": [648800]
+      },
+      "executables": [
+        { "os": "windows", "name": "raft.exe" }
       ]
     },
     {
@@ -665,6 +1632,20 @@
       ]
     },
     {
+      "id": "ready_or_not",
+      "names": {
+        "en": "Ready or Not",
+        "zh-CN": "严阵以待"
+      },
+      "store_ids": {
+        "steam": [1144200]
+      },
+      "executables": [
+        { "os": "windows", "name": "readyornot-win64-shipping.exe" },
+        { "os": "windows", "name": "readyornotsteam-win64-shipping.exe" }
+      ]
+    },
+    {
       "id": "red_dead_redemption_2",
       "names": {
         "en": "Red Dead Redemption 2",
@@ -676,6 +1657,61 @@
       },
       "executables": [
         { "os": "windows", "name": "rdr2.exe" }
+      ]
+    },
+    {
+      "id": "repo",
+      "names": {
+        "en": "R.E.P.O.",
+        "zh-CN": "R.E.P.O."
+      },
+      "store_ids": {
+        "steam": [3241660]
+      },
+      "executables": [
+        { "os": "windows", "name": "repo.exe" }
+      ]
+    },
+    {
+      "id": "resident_evil_2",
+      "names": {
+        "en": "Resident Evil 2",
+        "zh-CN": "生化危机 2：重制版"
+      },
+      "aliases": ["RE2", "生化危机2"],
+      "store_ids": {
+        "steam": [883710]
+      },
+      "executables": [
+        { "os": "windows", "name": "re2.exe" }
+      ]
+    },
+    {
+      "id": "resident_evil_4",
+      "names": {
+        "en": "Resident Evil 4",
+        "zh-CN": "生化危机 4：重制版"
+      },
+      "aliases": ["RE4", "生化危机4"],
+      "store_ids": {
+        "steam": [2050650]
+      },
+      "executables": [
+        { "os": "windows", "name": "re4.exe" }
+      ]
+    },
+    {
+      "id": "resident_evil_village",
+      "names": {
+        "en": "Resident Evil Village",
+        "zh-CN": "生化危机 8：村庄"
+      },
+      "aliases": ["RE8", "生化危机村庄", "生化危机8"],
+      "store_ids": {
+        "steam": [1196590]
+      },
+      "executables": [
+        { "os": "windows", "name": "re8.exe" }
       ]
     },
     {
@@ -733,6 +1769,34 @@
       ]
     },
     {
+      "id": "satisfactory",
+      "names": {
+        "en": "Satisfactory",
+        "zh-CN": "幸福工厂"
+      },
+      "store_ids": {
+        "steam": [526870]
+      },
+      "executables": [
+        { "os": "windows", "name": "factorygame-win64-shipping.exe" },
+        { "os": "windows", "name": "factorygamesteam-win64-shipping.exe" },
+        { "os": "windows", "name": "factorygameegs-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "sea_of_thieves",
+      "names": {
+        "en": "Sea of Thieves",
+        "zh-CN": "盗贼之海"
+      },
+      "store_ids": {
+        "steam": [1172620]
+      },
+      "executables": [
+        { "os": "windows", "name": "sotgame.exe" }
+      ]
+    },
+    {
       "id": "sekiro",
       "names": {
         "en": "Sekiro: Shadows Die Twice",
@@ -744,6 +1808,21 @@
       },
       "executables": [
         { "os": "windows", "name": "sekiro.exe" }
+      ]
+    },
+    {
+      "id": "skyrim_se",
+      "names": {
+        "en": "The Elder Scrolls V: Skyrim",
+        "zh-CN": "上古卷轴 V：天际"
+      },
+      "aliases": ["Skyrim", "上古卷轴5", "老滚5"],
+      "store_ids": {
+        "steam": [489830, 72850]
+      },
+      "executables": [
+        { "os": "windows", "name": "skyrimse.exe" },
+        { "os": "windows", "name": "tesv.exe" }
       ]
     },
     {
@@ -760,6 +1839,32 @@
       ]
     },
     {
+      "id": "sons_of_the_forest",
+      "names": {
+        "en": "Sons of the Forest",
+        "zh-CN": "森林之子"
+      },
+      "store_ids": {
+        "steam": [1326470]
+      },
+      "executables": [
+        { "os": "windows", "name": "sonsoftheforest.exe" }
+      ]
+    },
+    {
+      "id": "spider_man_remastered",
+      "names": {
+        "en": "Marvel's Spider-Man Remastered",
+        "zh-CN": "漫威蜘蛛侠：重制版"
+      },
+      "store_ids": {
+        "steam": [1817070]
+      },
+      "executables": [
+        { "os": "windows", "name": "spider-man.exe" }
+      ]
+    },
+    {
       "id": "split_fiction",
       "names": {
         "en": "Split Fiction",
@@ -770,6 +1875,19 @@
       },
       "executables": [
         { "os": "windows", "name": "splitfiction.exe" }
+      ]
+    },
+    {
+      "id": "squad",
+      "names": {
+        "en": "Squad",
+        "zh-CN": "战术小队"
+      },
+      "store_ids": {
+        "steam": [393380]
+      },
+      "executables": [
+        { "os": "windows", "name": "squadgame.exe" }
       ]
     },
     {
@@ -797,6 +1915,59 @@
       ]
     },
     {
+      "id": "starfield",
+      "names": {
+        "en": "Starfield",
+        "zh-CN": "星空"
+      },
+      "store_ids": {
+        "steam": [1716740]
+      },
+      "executables": [
+        { "os": "windows", "name": "starfield.exe" }
+      ]
+    },
+    {
+      "id": "stellaris",
+      "names": {
+        "en": "Stellaris",
+        "zh-CN": "群星"
+      },
+      "store_ids": {
+        "steam": [281990]
+      },
+      "executables": [
+        { "os": "windows", "name": "stellaris.exe" }
+      ]
+    },
+    {
+      "id": "street_fighter_6",
+      "names": {
+        "en": "Street Fighter 6",
+        "zh-CN": "街头霸王 6"
+      },
+      "aliases": ["SF6", "街霸6"],
+      "store_ids": {
+        "steam": [1364780]
+      },
+      "executables": [
+        { "os": "windows", "name": "streetfighter6.exe" }
+      ]
+    },
+    {
+      "id": "subnautica",
+      "names": {
+        "en": "Subnautica",
+        "zh-CN": "深海迷航"
+      },
+      "store_ids": {
+        "steam": [264710]
+      },
+      "executables": [
+        { "os": "windows", "name": "subnautica.exe" }
+      ]
+    },
+    {
       "id": "team_fortress_2",
       "names": {
         "en": "Team Fortress 2",
@@ -811,16 +1982,130 @@
       ]
     },
     {
+      "id": "tekken_8",
+      "names": {
+        "en": "TEKKEN 8",
+        "zh-CN": "铁拳 8"
+      },
+      "store_ids": {
+        "steam": [1778820]
+      },
+      "executables": [
+        { "os": "windows", "name": "polaris-win64-shipping.exe" }
+      ]
+    },
+    {
       "id": "terraria",
       "names": {
         "en": "Terraria",
         "zh-CN": "泰拉瑞亚"
       },
+      "aliases": ["tModLoader"],
       "store_ids": {
-        "steam": [105600]
+        "steam": [105600, 1281930]
       },
       "executables": [
-        { "os": "windows", "name": "terraria.exe" }
+        { "os": "windows", "name": "terraria.exe" },
+        { "os": "windows", "name": "tmodloader.exe" },
+        {
+          "os": "windows",
+          "name": "dotnet.exe",
+          "window_titles": ["tModLoader"]
+        }
+      ]
+    },
+    {
+      "id": "the_finals",
+      "names": {
+        "en": "THE FINALS",
+        "zh-CN": "终极角逐"
+      },
+      "store_ids": {
+        "steam": [2073850]
+      },
+      "executables": [
+        { "os": "windows", "name": "discovery.exe" }
+      ]
+    },
+    {
+      "id": "the_forest",
+      "names": {
+        "en": "The Forest",
+        "zh-CN": "森林"
+      },
+      "store_ids": {
+        "steam": [242760]
+      },
+      "executables": [
+        { "os": "windows", "name": "theforest.exe" }
+      ]
+    },
+    {
+      "id": "the_last_of_us_part_1",
+      "names": {
+        "en": "The Last of Us Part I",
+        "zh-CN": "最后生还者 第一部"
+      },
+      "aliases": ["TLOU", "美国末日"],
+      "store_ids": {
+        "steam": [1888930]
+      },
+      "executables": [
+        { "os": "windows", "name": "tlou-i.exe" },
+        { "os": "windows", "name": "tlou-i-l.exe" }
+      ]
+    },
+    {
+      "id": "total_war_warhammer_3",
+      "names": {
+        "en": "Total War: WARHAMMER III",
+        "zh-CN": "全面战争：战锤 3"
+      },
+      "aliases": ["战锤3", "全战战锤3"],
+      "store_ids": {
+        "steam": [1142710]
+      },
+      "executables": [
+        { "os": "windows", "name": "warhammer3.exe" }
+      ]
+    },
+    {
+      "id": "undertale",
+      "names": {
+        "en": "Undertale",
+        "zh-CN": "传说之下"
+      },
+      "store_ids": {
+        "steam": [391540]
+      },
+      "executables": [
+        { "os": "windows", "name": "undertale.exe" }
+      ]
+    },
+    {
+      "id": "v_rising",
+      "names": {
+        "en": "V Rising",
+        "zh-CN": "夜族崛起"
+      },
+      "store_ids": {
+        "steam": [1604030]
+      },
+      "executables": [
+        { "os": "windows", "name": "vrising.exe" }
+      ]
+    },
+    {
+      "id": "valheim",
+      "names": {
+        "en": "Valheim",
+        "zh-CN": "英灵神殿"
+      },
+      "store_ids": {
+        "steam": [892970]
+      },
+      "executables": [
+        { "os": "windows", "name": "valheim.exe" }
       ]
     },
     {
@@ -834,6 +2119,19 @@
       ]
     },
     {
+      "id": "vampire_survivors",
+      "names": {
+        "en": "Vampire Survivors",
+        "zh-CN": "吸血鬼幸存者"
+      },
+      "store_ids": {
+        "steam": [1794680]
+      },
+      "executables": [
+        { "os": "windows", "name": "vampiresurvivors.exe" }
+      ]
+    },
+    {
       "id": "vrchat",
       "names": {
         "en": "VRChat",
@@ -844,6 +2142,20 @@
       },
       "executables": [
         { "os": "windows", "name": "vrchat.exe" }
+      ]
+    },
+    {
+      "id": "war_thunder",
+      "names": {
+        "en": "War Thunder",
+        "zh-CN": "战争雷霆"
+      },
+      "aliases": ["战雷"],
+      "store_ids": {
+        "steam": [236390]
+      },
+      "executables": [
+        { "os": "windows", "name": "aces.exe" }
       ]
     },
     {
@@ -874,6 +2186,20 @@
       ]
     },
     {
+      "id": "world_of_tanks",
+      "names": {
+        "en": "World of Tanks",
+        "zh-CN": "坦克世界"
+      },
+      "aliases": ["WoT"],
+      "store_ids": {
+        "steam": [1407200]
+      },
+      "executables": [
+        { "os": "windows", "name": "worldoftanks.exe" }
+      ]
+    },
+    {
       "id": "world_of_warcraft",
       "names": {
         "en": "World of Warcraft",
@@ -893,6 +2219,34 @@
       "aliases": ["WoW Classic", "魔兽世界怀旧服"],
       "executables": [
         { "os": "windows", "name": "wowclassic.exe" }
+      ]
+    },
+    {
+      "id": "world_of_warships",
+      "names": {
+        "en": "World of Warships",
+        "zh-CN": "战舰世界"
+      },
+      "aliases": ["WoWS"],
+      "store_ids": {
+        "steam": [552990]
+      },
+      "executables": [
+        { "os": "windows", "name": "worldofwarships64.exe" },
+        { "os": "windows", "name": "worldofwarships.exe" }
+      ]
+    },
+    {
+      "id": "xcom_2",
+      "names": {
+        "en": "XCOM 2",
+        "zh-CN": "幽浮 2"
+      },
+      "store_ids": {
+        "steam": [268500]
+      },
+      "executables": [
+        { "os": "windows", "name": "xcom2.exe" }
       ]
     }
   ]
