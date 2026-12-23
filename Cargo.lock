@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "client-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1093,14 +1093,14 @@ dependencies = [
 
 [[package]]
 name = "client-mock"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "client-core",
 ]
 
 [[package]]
 name = "client-platform"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "client-core",
  "cpal",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "client-runtime"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "audiokit",
  "audiokit-codec-opus",
@@ -1521,7 +1521,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-native"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "client-core",
  "client-mock",
@@ -2187,7 +2187,7 @@ dependencies = [
 
 [[package]]
 name = "game-catalog"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "flate2",
  "serde",
