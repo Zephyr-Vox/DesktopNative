@@ -63,6 +63,7 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
     let title_font = ui_px(12., cx).min(px(14.));
     let title_line_h = ui_px(16., cx).min(px(18.));
     let title_icon = ui_px(14., cx).min(px(16.));
+    let title_dot = ui_px(6., cx).min(px(7.));
 
     TitleBar::new()
         .on_close_window({
@@ -72,9 +73,14 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
             }
         })
         .child(
+            // `TitleBar` is `34px` tall with a `1px` bottom border (`33px` inner track); `pt(1px)`
+            // balances the bottom border and top window stroke while yielding an even `32px` track
+            // so `24px` pills and `16px`/`18px` text line boxes center on whole pixels.
             h_flex()
                 .flex_1()
+                .h_full()
                 .min_w_0()
+                .pt(px(1.))
                 .items_center()
                 .gap_2()
                 .mr_2()
@@ -187,7 +193,7 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
                                                 .into_any_element()
                                         } else {
                                             div()
-                                                .size(ui_rem(6.))
+                                                .size(title_dot)
                                                 .flex_shrink_0()
                                                 .rounded_full()
                                                 .bg(status_color)
