@@ -55,7 +55,7 @@ All text sizes derive from GPUI's `rem` scale (`1rem = Theme::font_size`, `16px`
 ### Component and Interaction Conventions
 
 - **Icon + text primitives**: All left-icon + right-text pairs render through `src/ui/components/` (`IconLabel`, `hover_labeled_button`, `hover_expand_button`, `hover_context_menu_button`, `signal_status_button`) with unified gap steps (`xs = 4px`, `sm/md = 6px`, `lg = 8px`) and even line-height tracks (`xs = 16px`, `sm/md = 20px`, `lg = 24px`) to prevent descender clipping and subpixel vertical drift.
-- **Menus and hover flyouts**: Context menu options and flyout rows use `32px` height (`h_8()`), `text_xs` (`12px`, `16px` line height), and `1px` dividers between regular and destructive sections.
+- **Menus and hover flyouts**: Interactive context menu options and clickable flyout rows use `32px` height (`h_8()`), `text_xs` (`12px`, `16px` line height), and `1px` dividers between regular and destructive sections; read-only diagnostic rows sit directly on the `16px` line-height grid with `8px` (`gap_2`) row spacing.
 - **Settings form parity**: All full-screen settings overlays use `gpui-kit`'s native two-column `Settings` layout (`SettingGroup` / `GroupBox::outline`, right-aligned `w_64()` controls, `setting_item_row(...)` locking secondary descriptions to `12px` `text_xs`, and `status_banner` for warnings/errors).
 - **Semantic tags**: Status badges use `warning_tag` (Amber), `success_tag` (Green), `danger_tag` (Red), `accent_tag` (Blue), and `secondary_tag` built on high-contrast `Tag::color(...)`; inline role pills use `compact_role_tag` (`Tag::small()`).
 - **Buttons, tabular numerals, and truncation**:

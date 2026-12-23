@@ -1007,7 +1007,6 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
     let single_row = |label: SharedString, value: String| {
         h_flex()
             .w_full()
-            .h_8()
             .px_2()
             .items_center()
             .justify_between()
@@ -1028,7 +1027,6 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
     let directional_row = |label: SharedString, up: String, down: String| {
         h_flex()
             .w_full()
-            .h_8()
             .px_2()
             .items_center()
             .justify_between()
@@ -1064,7 +1062,7 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
         .child(
             v_flex()
                 .w_full()
-                .gap_0p5()
+                .gap_2()
                 .child(single_row(
                     t!("app.voice.latency").into(),
                     format!("{} ms", stats.latency_ms),
