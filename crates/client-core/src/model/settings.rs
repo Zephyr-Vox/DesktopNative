@@ -208,8 +208,9 @@ pub const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
 /// Minimum supported desktop window logical width (`1360px`).
 pub const MIN_WINDOW_WIDTH: f32 = 1360.0;
 
-/// Minimum supported desktop window logical height (`720px`).
-pub const MIN_WINDOW_HEIGHT: f32 = 720.0;
+/// Minimum supported desktop window logical height (`736px`), fitting three full rows of voice
+/// participant cards alongside the title bar, stage header, and floating voice control bar at 100% scale.
+pub const MIN_WINDOW_HEIGHT: f32 = 736.0;
 
 /// Upper sanity bound for persisted desktop window logical width (`7680px` / 8K).
 pub const MAX_WINDOW_WIDTH: f32 = 7680.0;

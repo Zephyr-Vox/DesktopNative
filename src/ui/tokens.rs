@@ -95,9 +95,11 @@ pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(DEFAULT_WINDOW_HEIGHT);
 /// preserving margin for Linux X11 client-side shadow insets (`40px` horizontal).
 pub const WINDOW_MIN_WIDTH: Pixels = px(MIN_WINDOW_WIDTH);
 
-/// Minimum desktop window height (`720px`) guaranteeing onboarding forms, native modal dialogs,
-/// voice flyouts, and the 3-column Channels editor fit cleanly across Windows, macOS, Wayland,
-/// and Linux X11 CSD frames.
+/// Minimum desktop window height (`736px`) derived from fitting three full rows of voice
+/// participant cards (`3 × 164px` + `2 × 16px` gaps + `48px` padding = `572px`) alongside the
+/// title bar (`34px`), stage header (`48px`), and floating voice capsule (`76px` reserved = `730px`
+/// total, plus `6px` DPI rounding headroom on an `8px` grid), while keeping onboarding forms,
+/// modal dialogs, and voice flyouts comfortably bounded.
 pub const WINDOW_MIN_HEIGHT: Pixels = px(MIN_WINDOW_HEIGHT);
 
 /// Unified height for primary panel headers across the workspace and settings overlays (`48px` at 100%).
@@ -371,6 +373,16 @@ mod tests {
             + f32::from(CHANNEL_SIDEBAR_WIDTH.to_pixels(base_rem))
             + f32::from(MEMBER_SIDEBAR_WIDTH.to_pixels(base_rem));
         assert!(min_w - fixed_sidebars >= 704.0);
+
+        // Minimum window height must fit three full voice participant card rows without a scrollbar
+        // even while the floating voice control capsule is visible (`34 + 48 + 76 + 572 = 730px`).
+        let three_voice_rows_h = f32::from(gpui_kit::component::TITLE_BAR_HEIGHT)
+            + f32::from(HEADER_HEIGHT.to_pixels(base_rem))
+            + f32::from(ui_rem(76.).to_pixels(base_rem))
+            + 3.0 * f32::from(VOICE_CARD_HEIGHT.to_pixels(base_rem))
+            + 2.0 * f32::from(ui_rem(16.).to_pixels(base_rem))
+            + f32::from(ui_rem(48.).to_pixels(base_rem));
+        assert!(min_h >= three_voice_rows_h);
 
         // Settings sidebar bounds must stay valid and capped across all supported UI scale presets.
         for scale in client_core::model::UiScalePreference::ALL {
