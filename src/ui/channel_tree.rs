@@ -56,9 +56,7 @@ pub fn render_channel_sidebar(
             v_flex()
                 .flex_1()
                 .w_full()
-                .px_2()
-                .pt_1p5()
-                .pb_2()
+                .p_2()
                 .gap_1()
                 .overflow_y_scrollbar()
                 .children(ungrouped_channels.into_iter().map(|ch| {
@@ -90,7 +88,9 @@ pub fn render_channel_sidebar(
                             v_flex()
                                 .gap_1()
                                 .when(show_divider, |col| {
-                                    col.mt_1p5()
+                                    // `gap_1` (4px) + `mt_1` (4px) = 8px above the divider, matching
+                                    // `p_2` (8px) at the top of the list and `pt_2` (8px) below it.
+                                    col.mt_1()
                                         .pt_2()
                                         .border_t_1()
                                         .border_color(cx.theme().border)
