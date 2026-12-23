@@ -380,7 +380,7 @@ impl OnboardingView {
                         let store = self.store.clone();
                         row.child(
                             hover_button("add-server-close", HoverButtonKind::Ghost, move |btn| {
-                                btn.xsmall().icon(Icon::new(IconName::X)).on_click(
+                                btn.xsmall().size_7().icon(Icon::new(IconName::X)).on_click(
                                     move |_, _, cx| {
                                         with_store(&store, cx, |s, cx| {
                                             s.set_overlay(ActiveOverlay::None, cx);
