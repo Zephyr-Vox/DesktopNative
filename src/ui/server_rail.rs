@@ -652,21 +652,14 @@ fn render_zephyrpass_rail_slot(
     let sessions = ordered_zephyrpass_sessions(state.zephyrpass_sessions());
     let primary_session = sessions.first().cloned();
     let menu_open = state.zephyrpass_menu_open();
-    let pending_login = state.pending_zephyrpass_login_issuer().is_some();
 
-    let (avatar_image, badge_color, tooltip_text) = if let Some(ref sess) = primary_session {
+    let (avatar_image, tooltip_text) = if let Some(ref sess) = primary_session {
         let image = state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
-        let badge = if pending_login || !sess.has_services_scope {
-            Some(cx.theme().warning)
-        } else {
-            Some(cx.theme().success)
-        };
         let tip = format!("{} (@{})", sess.profile.nickname, sess.profile.username);
-        (image, badge, tip)
+        (image, tip)
     } else {
-        let badge = pending_login.then_some(cx.theme().primary);
         let tip = t!("app.rail.zephyrpass_account").to_string();
-        (None, badge, tip)
+        (None, tip)
     };
 
     let trigger_kind = if menu_open {
@@ -724,25 +717,7 @@ fn render_zephyrpass_rail_slot(
                             btn.child(Icon::new(IconName::CircleUser).size(RAIL_TOOL_ICON_SIZE))
                         }
                     },
-                ))
-                .when_some(badge_color, |this, color| {
-                    let is_signed_in = primary_session.is_some();
-                    this.child(
-                        div()
-                            .absolute()
-                            .map(|d| {
-                                if is_signed_in {
-                                    d.bottom(ui_rem(3.)).right(ui_rem(3.)).size(ui_rem(10.))
-                                } else {
-                                    d.top(ui_rem(5.)).right(ui_rem(5.)).size(ui_rem(9.))
-                                }
-                            })
-                            .rounded_full()
-                            .bg(color)
-                            .border_2()
-                            .border_color(cx.theme().title_bar),
-                    )
-                }),
+                )),
         )
         .when(menu_open, |slot| {
             slot.child(
