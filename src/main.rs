@@ -271,6 +271,7 @@ mod tests {
             "crates/client-core/src",
             "crates/client-platform/src",
             "crates/client-mock/src",
+            "crates/game-catalog/src",
         ] {
             let mut files = Vec::new();
             collect_rs_files(&manifest_dir.join(rel), &mut files);

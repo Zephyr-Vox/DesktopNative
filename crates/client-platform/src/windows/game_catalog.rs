@@ -1,13 +1,15 @@
 //! Windows executable & storefront game identification (`"playing"` only).
 //!
-//! Combines strict non-game denylists (OS shell, browsers, editors, chat/voice apps, launchers,
-//! overlays, crash reporters, streaming tools, media players) with local storefront metadata
-//! (Steam `libraryfolders.vdf` + `appmanifest_*.acf`, Epic `.item` manifests, Xbox
-//! `MicrosoftGame.config`), curated standalone executables, engine shipping heuristics (Unreal /
-//! Unity), and PE version metadata to produce clean game titles offline with zero network calls.
+//! Combines the shared cross-platform [`game_catalog::GameCatalogIndex`] (non-game denylist,
+//! Steam AppID lookup, exact and disambiguated executable rules, and canonical name normalization)
+//! with Windows-local storefront metadata (Steam `libraryfolders.vdf` + `appmanifest_*.acf`,
+//! Epic `.item` manifests, Xbox `MicrosoftGame.config`), publisher directory heuristics,
+//! Unreal/Unity packaged runtime detection, and PE version metadata to produce clean game titles
+//! offline with zero network calls.
 
 use crate::activity::ForegroundGameObservation;
 use crate::windows::win32::to_wide_null;
+use game_catalog::{GameCatalogIndex, PlatformOs, ProcessQuery, global_catalog};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -21,181 +23,6 @@ use windows::core::PCWSTR;
 /// Maximum UTF-8 byte length kept for reported game titles (`CommunityServer` bounds `Name <= 256`).
 const MAX_GAME_NAME_BYTES: usize = 128;
 
-// Executables that are strictly non-games and must immediately clear any active warmup candidate.
-const HARD_EXCLUDED_EXES: &[&str] = &[
-    // Self & OS shell
-    "zephyrvox.exe",
-    "desktop-native.exe",
-    "explorer.exe",
-    "dwm.exe",
-    "svchost.exe",
-    "searchhost.exe",
-    "searchapp.exe",
-    "shellexperiencehost.exe",
-    "startmenuexperiencehost.exe",
-    "lockapp.exe",
-    "logonui.exe",
-    "textinputhost.exe",
-    "applicationframehost.exe",
-    "systemsettings.exe",
-    "taskmgr.exe",
-    "conhost.exe",
-    "rundll32.exe",
-    "dllhost.exe",
-    "msiexec.exe",
-    "smartscreen.exe",
-    "mmc.exe",
-    "regedit.exe",
-    // Browsers
-    "chrome.exe",
-    "msedge.exe",
-    "msedgewebview2.exe",
-    "firefox.exe",
-    "brave.exe",
-    "opera.exe",
-    "opera_gx.exe",
-    "vivaldi.exe",
-    "arc.exe",
-    "iexplore.exe",
-    "360chrome.exe",
-    "360se.exe",
-    "qqbrowser.exe",
-    "chromium.exe",
-    "waterfox.exe",
-    "librewolf.exe",
-    // Editors, IDEs, Terminals, Office
-    "code.exe",
-    "devenv.exe",
-    "cursor.exe",
-    "windsurf.exe",
-    "idea64.exe",
-    "clion64.exe",
-    "pycharm64.exe",
-    "rustrover64.exe",
-    "goland64.exe",
-    "rider64.exe",
-    "unity.exe",
-    "unrealeditor.exe",
-    "ue4editor.exe",
-    "godot.exe",
-    "blender.exe",
-    "notepad.exe",
-    "notepad++.exe",
-    "sublime_text.exe",
-    "obsidian.exe",
-    "notion.exe",
-    "winword.exe",
-    "excel.exe",
-    "powerpnt.exe",
-    "outlook.exe",
-    "onenote.exe",
-    "wps.exe",
-    "windowsterminal.exe",
-    "wt.exe",
-    "pwsh.exe",
-    "powershell.exe",
-    "cmd.exe",
-    // Chat, Social & Conferencing
-    "discord.exe",
-    "discordptb.exe",
-    "discordcanary.exe",
-    "qq.exe",
-    "wechat.exe",
-    "weixin.exe",
-    "feishu.exe",
-    "lark.exe",
-    "dingtalk.exe",
-    "slack.exe",
-    "teams.exe",
-    "ms-teams.exe",
-    "telegram.exe",
-    "zoom.exe",
-    "kook.exe",
-    "oopz.exe",
-    "ts3client_win64.exe",
-    // Game Launchers, Store Clients, Overlays, Anti-Cheat, Crash Handlers
-    "steam.exe",
-    "steamwebhelper.exe",
-    "steamservice.exe",
-    "gameoverlayui.exe",
-    "epicgameslauncher.exe",
-    "epicwebhelper.exe",
-    "eosoverlayrenderer-win64-shipping.exe",
-    "crashreportclient.exe",
-    "unrealcefsubprocess.exe",
-    "unitycrashhandler64.exe",
-    "unitycrashhandler32.exe",
-    "battle.net.exe",
-    "agent.exe",
-    "eaapp.exe",
-    "eadesktop.exe",
-    "eabackgroundservice.exe",
-    "origin.exe",
-    "ubisoftconnect.exe",
-    "upc.exe",
-    "galaxyclient.exe",
-    "riotclientservices.exe",
-    "riotclientux.exe",
-    "riotclientuxrender.exe",
-    "leagueclient.exe",
-    "leagueclientux.exe",
-    "leagueclientuxrender.exe",
-    "wegame.exe",
-    "tgp_daemon.exe",
-    "xboxpcapp.exe",
-    "xboxapp.exe",
-    "gamingservices.exe",
-    "hyp.exe",
-    "playnite.desktopapp.exe",
-    "playnite.fullscreenapp.exe",
-    "vortex.exe",
-    "modorganizer.exe",
-    "easyanticheat.exe",
-    "easyanticheat_eos.exe",
-    "beservice.exe",
-    "vgtray.exe",
-    "ace-tray.exe",
-    "nvcplui.exe",
-    "nvcontainer.exe",
-    "geforceexperience.exe",
-    // Streaming tools & Standalone Music/Media Players
-    "obs64.exe",
-    "obs32.exe",
-    "streamlabs obs.exe",
-    "spotify.exe",
-    "cloudmusic.exe",
-    "qqmusic.exe",
-    "kugou.exe",
-    "kwmusic.exe",
-    "sodamusic.exe",
-    "applemusic.exe",
-    "itunes.exe",
-    "foobar2000.exe",
-    "musicbee.exe",
-    "aimp.exe",
-    "yesplaymusic.exe",
-    "lx-music-desktop.exe",
-    "vlc.exe",
-    "potplayermini64.exe",
-    "potplayermini.exe",
-    "mpv.exe",
-];
-
-// Path substrings that mark OS directories, redistributables, launchers, or anti-cheat subfolders.
-const EXCLUDED_PATH_FRAGMENTS: &[&str] = &[
-    "\\windows\\system32\\",
-    "\\windows\\syswow64\\",
-    "\\windows\\immersivecontrolpanel\\",
-    "\\steamworks shared\\",
-    "\\_commonredist\\",
-    "\\vcredist\\",
-    "\\directx\\",
-    "\\easyanticheat\\",
-    "\\battleye\\",
-    "\\riot client\\",
-    "\\crashreporter\\",
-];
-
 // Generic placeholder PE strings that should not override a better directory/manifest name.
 const GENERIC_PE_NAMES: &[&str] = &[
     "bootstrappackagedgame",
@@ -208,82 +35,14 @@ const GENERIC_PE_NAMES: &[&str] = &[
     "client",
 ];
 
-// Curated standalone & launcher-launched popular games (`exe_lower -> canonical display name`).
-const CURATED_GAMES: &[(&str, &str)] = &[
-    ("cs2.exe", "Counter-Strike 2"),
-    ("dota2.exe", "Dota 2"),
-    ("valorant-win64-shipping.exe", "VALORANT"),
-    ("league of legends.exe", "League of Legends"),
-    ("yuanshen.exe", "Genshin Impact"),
-    ("genshinimpact.exe", "Genshin Impact"),
-    ("starrail.exe", "Honkai: Star Rail"),
-    ("zenlesszonezero.exe", "Zenless Zone Zero"),
-    ("bh3.exe", "Honkai Impact 3rd"),
-    ("eldenring.exe", "ELDEN RING"),
-    ("b1-win64-shipping.exe", "Black Myth: Wukong"),
-    ("cyberpunk2077.exe", "Cyberpunk 2077"),
-    ("bg3.exe", "Baldur's Gate 3"),
-    ("bg3_dx11.exe", "Baldur's Gate 3"),
-    ("narakabladepoint.exe", "NARAKA: BLADEPOINT"),
-    ("overwatch.exe", "Overwatch 2"),
-    ("r5apex.exe", "Apex Legends"),
-    ("r5apex_dx12.exe", "Apex Legends"),
-    ("tslgame.exe", "PUBG: BATTLEGROUNDS"),
-    ("fortniteclient-win64-shipping.exe", "Fortnite"),
-    ("minecraft.windows.exe", "Minecraft"),
-    ("osu!.exe", "osu!"),
-    ("palworld-win64-shipping.exe", "Palworld"),
-    ("helldivers2.exe", "HELLDIVERS 2"),
-    ("hades.exe", "Hades"),
-    ("hades2.exe", "Hades II"),
-    ("terraria.exe", "Terraria"),
-    ("stardew valley.exe", "Stardew Valley"),
-    ("ffxiv_dx11.exe", "FINAL FANTASY XIV"),
-    ("wow.exe", "World of Warcraft"),
-    ("wowclassic.exe", "World of Warcraft Classic"),
-    ("diablo iv.exe", "Diablo IV"),
-    ("pathofexile.exe", "Path of Exile"),
-    ("pathofexile_x64.exe", "Path of Exile"),
-    ("pathofexilesteam.exe", "Path of Exile"),
-    ("pathofexile2.exe", "Path of Exile 2"),
-    ("deltaforceclient-win64-shipping.exe", "Delta Force"),
-    ("gta5.exe", "Grand Theft Auto V"),
-    ("gta5_enhanced.exe", "Grand Theft Auto V Enhanced"),
-    ("rdr2.exe", "Red Dead Redemption 2"),
-    ("escapefromtarkov.exe", "Escape from Tarkov"),
-    ("monsterhunterwilds.exe", "Monster Hunter Wilds"),
-    ("monsterhunterworld.exe", "Monster Hunter: World"),
-    ("monsterhunterrise.exe", "Monster Hunter Rise"),
-    ("sekiro.exe", "Sekiro: Shadows Die Twice"),
-    ("darksoulsiii.exe", "Dark Souls III"),
-    ("hollow_knight.exe", "Hollow Knight"),
-    ("witcher3.exe", "The Witcher 3: Wild Hunt"),
-    ("rainbowsix.exe", "Rainbow Six Siege"),
-    ("rainbowsix_vulkan.exe", "Rainbow Six Siege"),
-    ("deadbydaylight-win64-shipping.exe", "Dead by Daylight"),
-    ("rocketleague.exe", "Rocket League"),
-    ("rustclient.exe", "Rust"),
-    ("left4dead2.exe", "Left 4 Dead 2"),
-    ("tf_win64.exe", "Team Fortress 2"),
-    ("warframe.x64.exe", "Warframe"),
-    ("destiny2.exe", "Destiny 2"),
-    ("forzahorizon5.exe", "Forza Horizon 5"),
-    ("civilizationvi.exe", "Sid Meier's Civilization VI"),
-    ("civilizationvi_dx12.exe", "Sid Meier's Civilization VI"),
-    (
-        "civ7_win64_dx12_finalrelease.exe",
-        "Sid Meier's Civilization VII",
-    ),
-    ("factorio.exe", "Factorio"),
-    ("rimworldwin64.exe", "RimWorld"),
-    ("slaythespire.exe", "Slay the Spire"),
-    ("p5r.exe", "Persona 5 Royal"),
-    ("marvel-win64-shipping.exe", "Marvel Rivals"),
-    ("hearthstone.exe", "Hearthstone"),
-    ("sc2_x64.exe", "StarCraft II"),
-    ("vrchat.exe", "VRChat"),
-    ("lethal company.exe", "Lethal Company"),
-    ("phasmophobia.exe", "Phasmophobia"),
+// Known publisher install parent folders used as a Windows fallback heuristic.
+const PUBLISHER_GAME_DIRS: &[&str] = &[
+    "\\riot games\\",
+    "\\hoyoplay\\games\\",
+    "\\wegameapps\\",
+    "\\kuro games\\",
+    "\\seasun\\",
+    "\\netease\\",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -294,25 +53,39 @@ struct EpicManifest {
     install_location: Option<String>,
 }
 
-/// Offline index classifying Windows executables into clean game observations.
-#[derive(Debug, Default)]
+// Parsed metadata from a Steam `appmanifest_*.acf` file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SteamAppManifest {
+    pub(crate) app_id: Option<u32>,
+    pub(crate) install_dir: String,
+    pub(crate) name: String,
+}
+
+/// Offline Windows classifier backed by the shared [`game_catalog::GameCatalogIndex`] plus
+/// dynamically discovered local Steam libraries and Epic manifests.
+#[derive(Debug)]
 pub(crate) struct GameCatalog {
-    curated_exes: HashMap<&'static str, &'static str>,
-    steam_dirs: HashMap<String, String>,
+    shared: &'static GameCatalogIndex,
+    steam_dirs: HashMap<String, SteamAppManifest>,
     scanned_steam_roots: HashSet<PathBuf>,
     epic_installs: Vec<(String, String)>,
+}
+
+impl Default for GameCatalog {
+    fn default() -> Self {
+        Self {
+            shared: global_catalog(),
+            steam_dirs: HashMap::new(),
+            scanned_steam_roots: HashSet::new(),
+            epic_installs: Vec::new(),
+        }
+    }
 }
 
 impl GameCatalog {
     /// Builds a [`GameCatalog`] preloaded from local Steam libraries and Epic manifests.
     pub(crate) fn load_local() -> Self {
-        let mut catalog = Self {
-            curated_exes: CURATED_GAMES.iter().copied().collect(),
-            steam_dirs: HashMap::new(),
-            scanned_steam_roots: HashSet::new(),
-            epic_installs: Vec::new(),
-        };
-
+        let mut catalog = Self::default();
         for root in default_steam_roots() {
             catalog.scan_steam_root(&root);
         }
@@ -336,42 +109,43 @@ impl GameCatalog {
             return None;
         }
 
-        // Special case: Java VM (`javaw.exe`) can be any CLI/IDE helper, so match only Minecraft.
-        if exe_lower == "javaw.exe" || exe_lower == "java.exe" {
-            let trimmed_title = window_title.trim();
-            if trimmed_title.to_ascii_lowercase().starts_with("minecraft") {
-                return Some(ForegroundGameObservation {
-                    pid,
-                    name: truncate_utf8("Minecraft", MAX_GAME_NAME_BYTES),
-                    process_name: exe_lower,
-                });
-            }
-            return None;
-        }
+        // Resolve local Steam library metadata up front so Steam AppID participates in primary catalog matching.
+        let steam_entry = extract_steam_common_dir(exe_path).map(|(steam_root, install_dir)| {
+            self.scan_steam_root(&steam_root);
+            let dir_key = install_dir.to_ascii_lowercase();
+            let manifest = self.steam_dirs.get(&dir_key).cloned();
+            (install_dir, manifest)
+        });
+        let steam_app_id = steam_entry
+            .as_ref()
+            .and_then(|(_, manifest)| manifest.as_ref()?.app_id);
 
-        // 1. Curated standalone/popular EXE catalog.
-        if let Some(&canonical) = self.curated_exes.get(exe_lower.as_str()) {
+        // 1. Unified catalog match (Steam AppID -> disambiguated path/window rules -> exact EXE).
+        if let Some(entry) = self.shared.match_process(&ProcessQuery {
+            os: Some(PlatformOs::Windows),
+            exe_name: &exe_lower,
+            full_path: Some(&path_lower),
+            window_title: Some(window_title),
+            steam_app_id,
+        }) {
             return Some(ForegroundGameObservation {
                 pid,
-                name: truncate_utf8(canonical, MAX_GAME_NAME_BYTES),
+                name: truncate_utf8(entry.canonical_name(), MAX_GAME_NAME_BYTES),
                 process_name: exe_lower,
             });
         }
 
-        // 2. Steam library directory (`...\steamapps\common\<GameDir>\...`).
-        if let Some((steam_root, install_dir)) = extract_steam_common_dir(exe_path) {
-            self.scan_steam_root(&steam_root);
-            let dir_key = install_dir.to_ascii_lowercase();
-            let resolved = self
-                .steam_dirs
-                .get(&dir_key)
-                .cloned()
+        // 2. Steam library directory fallback (`...\steamapps\common\<GameDir>\...`).
+        if let Some((install_dir, manifest)) = steam_entry {
+            let resolved = manifest
+                .map(|m| m.name)
                 .or_else(|| read_pe_display_name(exe_path))
                 .unwrap_or_else(|| sanitize_title(&install_dir));
             if !resolved.is_empty() {
+                let canonical = self.canonicalize_display_name(&resolved);
                 return Some(ForegroundGameObservation {
                     pid,
-                    name: truncate_utf8(&resolved, MAX_GAME_NAME_BYTES),
+                    name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                     process_name: exe_lower,
                 });
             }
@@ -379,9 +153,10 @@ impl GameCatalog {
 
         // 3. Epic Games manifest install prefix match.
         if let Some(display) = self.match_epic_install(&path_lower) {
+            let canonical = self.canonicalize_display_name(&display);
             return Some(ForegroundGameObservation {
                 pid,
-                name: truncate_utf8(&display, MAX_GAME_NAME_BYTES),
+                name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                 process_name: exe_lower,
             });
         }
@@ -390,9 +165,10 @@ impl GameCatalog {
         if let Some(xbox_name) =
             find_microsoft_game_config_name(exe_path).or_else(|| extract_xbox_games_dir(exe_path))
         {
+            let canonical = self.canonicalize_display_name(&xbox_name);
             return Some(ForegroundGameObservation {
                 pid,
-                name: truncate_utf8(&xbox_name, MAX_GAME_NAME_BYTES),
+                name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                 process_name: exe_lower,
             });
         }
@@ -402,9 +178,10 @@ impl GameCatalog {
             let resolved =
                 read_pe_display_name(exe_path).unwrap_or_else(|| sanitize_title(&folder_name));
             if !resolved.is_empty() {
+                let canonical = self.canonicalize_display_name(&resolved);
                 return Some(ForegroundGameObservation {
                     pid,
-                    name: truncate_utf8(&resolved, MAX_GAME_NAME_BYTES),
+                    name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                     process_name: exe_lower,
                 });
             }
@@ -416,9 +193,10 @@ impl GameCatalog {
                 .or_else(|| fallback_name_from_exe_stem(exe_name))
                 .unwrap_or_default();
             if !resolved.is_empty() {
+                let canonical = self.canonicalize_display_name(&resolved);
                 return Some(ForegroundGameObservation {
                     pid,
-                    name: truncate_utf8(&resolved, MAX_GAME_NAME_BYTES),
+                    name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                     process_name: exe_lower,
                 });
             }
@@ -439,10 +217,16 @@ impl GameCatalog {
         if is_hard_excluded(&exe_lower, "") {
             return None;
         }
-        if let Some(&canonical) = self.curated_exes.get(exe_lower.as_str()) {
+        if let Some(entry) = self.shared.match_process(&ProcessQuery {
+            os: Some(PlatformOs::Windows),
+            exe_name: &exe_lower,
+            full_path: None,
+            window_title: Some(window_title),
+            steam_app_id: None,
+        }) {
             return Some(ForegroundGameObservation {
                 pid,
-                name: truncate_utf8(canonical, MAX_GAME_NAME_BYTES),
+                name: truncate_utf8(entry.canonical_name(), MAX_GAME_NAME_BYTES),
                 process_name: exe_lower,
             });
         }
@@ -453,18 +237,27 @@ impl GameCatalog {
                 (!window_title.trim().is_empty()).then(|| window_title.trim().to_owned())
             })
         {
+            let canonical = self.canonicalize_display_name(&name);
             return Some(ForegroundGameObservation {
                 pid,
-                name: truncate_utf8(&name, MAX_GAME_NAME_BYTES),
+                name: truncate_utf8(&canonical, MAX_GAME_NAME_BYTES),
                 process_name: exe_lower,
             });
         }
         None
     }
 
+    // Normalizes storefront or PE display titles onto canonical catalog titles when recognized.
+    fn canonicalize_display_name(&self, raw: &str) -> String {
+        self.shared
+            .canonical_name(raw)
+            .map(str::to_owned)
+            .unwrap_or_else(|| raw.to_owned())
+    }
+
     fn scan_steam_root(&mut self, root: &Path) {
         let canonical_root = PathBuf::from(normalize_windows_path(&root.to_string_lossy()));
-        if !self.scanned_steam_roots.insert(canonical_root.clone()) {
+        if !self.scanned_steam_roots.insert(canonical_root) {
             return;
         }
         let steamapps = root.join("steamapps");
@@ -472,7 +265,7 @@ impl GameCatalog {
             return;
         }
 
-        // Also follow secondary Steam library paths declared in `libraryfolders.vdf`.
+        // Follow secondary Steam library paths declared in `libraryfolders.vdf`.
         let vdf_path = steamapps.join("libraryfolders.vdf");
         if let Ok(content) = fs::read_to_string(&vdf_path) {
             for lib_path in parse_steam_library_folders_vdf(&content) {
@@ -489,11 +282,10 @@ impl GameCatalog {
                 if fname.starts_with("appmanifest_")
                     && fname.ends_with(".acf")
                     && let Ok(text) = fs::read_to_string(&path)
-                    && let Some((install_dir, name)) = parse_steam_appmanifest(&text)
+                    && let Some(manifest) = parse_steam_appmanifest(&text)
                 {
-                    self.steam_dirs
-                        .entry(install_dir.to_ascii_lowercase())
-                        .or_insert(name);
+                    let dir_key = manifest.install_dir.to_ascii_lowercase();
+                    self.steam_dirs.entry(dir_key).or_insert(manifest);
                 }
             }
         }
@@ -536,30 +328,8 @@ impl GameCatalog {
 
 /// Returns `true` when `exe_lower` or `path_lower` belongs to an excluded non-game app/component.
 pub(crate) fn is_hard_excluded(exe_lower: &str, path_lower: &str) -> bool {
-    if HARD_EXCLUDED_EXES.contains(&exe_lower) {
-        return true;
-    }
-    if exe_lower.starts_with("zephyrvox")
-        || exe_lower.starts_with("unins")
-        || exe_lower.starts_with("setup")
-        || exe_lower.ends_with("crashhandler.exe")
-        || exe_lower.ends_with("launcher.exe")
-        || exe_lower.contains("crashreport")
-        || exe_lower.contains("webhelper")
-        || exe_lower.contains("cefsubprocess")
-        || matches!(
-            exe_lower,
-            "redprelauncher.exe"
-                | "dowser.exe"
-                | "start_protected_game.exe"
-                | "crashpad_handler.exe"
-        )
-    {
-        return true;
-    }
-    EXCLUDED_PATH_FRAGMENTS
-        .iter()
-        .any(|fragment| path_lower.contains(fragment))
+    let full_path = (!path_lower.is_empty()).then_some(path_lower);
+    global_catalog().is_excluded(PlatformOs::Windows, exe_lower, full_path)
 }
 
 fn default_steam_roots() -> Vec<PathBuf> {
@@ -588,13 +358,16 @@ pub(crate) fn parse_steam_library_folders_vdf(text: &str) -> Vec<PathBuf> {
     paths
 }
 
-/// Extracts `(installdir, name)` from a Steam `appmanifest_*.acf` file.
-pub(crate) fn parse_steam_appmanifest(text: &str) -> Option<(String, String)> {
+/// Extracts `appid`, `installdir`, and `name` from a Steam `appmanifest_*.acf` file.
+pub(crate) fn parse_steam_appmanifest(text: &str) -> Option<SteamAppManifest> {
+    let mut app_id = None;
     let mut install_dir = None;
     let mut name = None;
     for line in text.lines() {
         if let Some((key, value)) = parse_vdf_kv_line(line) {
-            if key.eq_ignore_ascii_case("installdir") && !value.is_empty() {
+            if key.eq_ignore_ascii_case("appid") {
+                app_id = value.trim().parse::<u32>().ok();
+            } else if key.eq_ignore_ascii_case("installdir") && !value.is_empty() {
                 install_dir = Some(value);
             } else if key.eq_ignore_ascii_case("name") && !value.is_empty() {
                 name = Some(value);
@@ -602,7 +375,11 @@ pub(crate) fn parse_steam_appmanifest(text: &str) -> Option<(String, String)> {
         }
     }
     match (install_dir, name) {
-        (Some(dir), Some(title)) => Some((dir, title)),
+        (Some(install_dir), Some(name)) => Some(SteamAppManifest {
+            app_id,
+            install_dir,
+            name,
+        }),
         _ => None,
     }
 }
@@ -700,7 +477,7 @@ fn extract_xml_attr(xml: &str, attr_name: &str) -> Option<String> {
 }
 
 fn extract_publisher_game_dir(path_lower: &str) -> Option<String> {
-    for needle in ["\\riot games\\", "\\hoyoplay\\games\\", "\\wegameapps\\"] {
+    for needle in PUBLISHER_GAME_DIRS {
         if let Some(idx) = path_lower.find(needle) {
             let rest = &path_lower[idx + needle.len()..];
             if let Some(dir) = rest.split('\\').next() {
@@ -765,7 +542,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> String {
     text[..end].trim_end().to_owned()
 }
 
-/// Reads `ProductName` / `FileDescription` from the PE version resource of `exe_path`.
+// Reads `ProductName` / `FileDescription` from the PE version resource of `exe_path`.
 fn read_pe_display_name(exe_path: &Path) -> Option<String> {
     let wide_path = to_wide_null(&exe_path.to_string_lossy());
     // SAFETY: `wide_path` is null-terminated UTF-16 for the call duration.
@@ -855,7 +632,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn steam_vdf_and_acf_parsers_extract_libraries_and_game_names() {
+    fn steam_vdf_and_acf_parsers_extract_libraries_app_ids_and_game_names() {
         let vdf = r#"
 "libraryfolders"
 {
@@ -889,10 +666,11 @@ mod tests {
         let parsed = parse_steam_appmanifest(acf).expect("valid acf");
         assert_eq!(
             parsed,
-            (
-                "Counter-Strike Global Offensive".to_owned(),
-                "Counter-Strike 2".to_owned()
-            )
+            SteamAppManifest {
+                app_id: Some(730),
+                install_dir: "Counter-Strike Global Offensive".to_owned(),
+                name: "Counter-Strike 2".to_owned(),
+            }
         );
     }
 
@@ -903,7 +681,6 @@ mod tests {
             "InstallLocation": "E:/Games/Epic/AlanWake2"
         }"#;
         let mut catalog = GameCatalog {
-            curated_exes: CURATED_GAMES.iter().copied().collect(),
             epic_installs: vec![parse_epic_manifest(epic_json).expect("epic manifest")],
             ..Default::default()
         };
@@ -957,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn unreal_shipping_and_java_minecraft_heuristics_avoid_false_positives() {
+    fn unreal_shipping_disambiguated_cn_games_and_java_minecraft_avoid_false_positives() {
         let mut catalog = GameCatalog::default();
         assert!(
             catalog
@@ -972,6 +749,22 @@ mod tests {
             )
             .expect("minecraft java");
         assert_eq!(mc.name, "Minecraft");
+
+        let wuwa = catalog
+            .classify(
+                8,
+                Path::new(
+                    r"D:\Kuro Games\Wuthering Waves\Wuthering Waves Game\Client\Binaries\Win64\Client-Win64-Shipping.exe",
+                ),
+                "",
+            )
+            .expect("Wuthering Waves disambiguated by path suffix");
+        assert_eq!(wuwa.name, "Wuthering Waves");
+
+        let wuwa_fallback = catalog
+            .classify_exe_name(9, "Client-Win64-Shipping.exe", "鸣潮")
+            .expect("Wuthering Waves disambiguated by window title when path blocked");
+        assert_eq!(wuwa_fallback.name, "Wuthering Waves");
 
         let indie = catalog
             .classify(

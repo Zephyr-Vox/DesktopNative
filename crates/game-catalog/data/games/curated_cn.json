@@ -1,0 +1,171 @@
+{
+  "version": 1,
+  "tier": "curated",
+  "games": [
+    {
+      "id": "arena_breakout_infinite",
+      "names": {
+        "en": "Arena Breakout: Infinite",
+        "zh-CN": "暗区突围：无限"
+      },
+      "store_ids": {
+        "steam": [2073620]
+      },
+      "executables": [
+        { "os": "windows", "name": "uagame.exe" },
+        { "os": "windows", "name": "abinfinite-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "black_myth_wukong",
+      "names": {
+        "en": "Black Myth: Wukong",
+        "zh-CN": "黑神话：悟空"
+      },
+      "store_ids": {
+        "steam": [2358720]
+      },
+      "executables": [
+        { "os": "windows", "name": "b1-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "delta_force",
+      "names": {
+        "en": "Delta Force",
+        "zh-CN": "三角洲行动"
+      },
+      "aliases": ["Delta Force: Hawk Ops"],
+      "store_ids": {
+        "steam": [2507950]
+      },
+      "executables": [
+        { "os": "windows", "name": "deltaforceclient-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "genshin_impact",
+      "names": {
+        "en": "Genshin Impact",
+        "zh-CN": "原神"
+      },
+      "aliases": ["YuanShen"],
+      "executables": [
+        { "os": "windows", "name": "yuanshen.exe" },
+        { "os": "windows", "name": "genshinimpact.exe" }
+      ]
+    },
+    {
+      "id": "honkai_impact_3rd",
+      "names": {
+        "en": "Honkai Impact 3rd",
+        "zh-CN": "崩坏3"
+      },
+      "aliases": ["Honkai Impact 3"],
+      "store_ids": {
+        "steam": [1671200]
+      },
+      "executables": [
+        { "os": "windows", "name": "bh3.exe" }
+      ]
+    },
+    {
+      "id": "honkai_star_rail",
+      "names": {
+        "en": "Honkai: Star Rail",
+        "zh-CN": "崩坏：星穹铁道"
+      },
+      "aliases": ["星穹铁道"],
+      "executables": [
+        { "os": "windows", "name": "starrail.exe" }
+      ]
+    },
+    {
+      "id": "marvel_rivals",
+      "names": {
+        "en": "Marvel Rivals",
+        "zh-CN": "漫威争锋"
+      },
+      "store_ids": {
+        "steam": [2767030]
+      },
+      "executables": [
+        { "os": "windows", "name": "marvel-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "naraka_bladepoint",
+      "names": {
+        "en": "NARAKA: BLADEPOINT",
+        "zh-CN": "永劫无间"
+      },
+      "store_ids": {
+        "steam": [1203220]
+      },
+      "executables": [
+        { "os": "windows", "name": "narakabladepoint.exe" }
+      ]
+    },
+    {
+      "id": "snowbreak",
+      "names": {
+        "en": "Snowbreak: Containment Zone",
+        "zh-CN": "尘白禁区"
+      },
+      "store_ids": {
+        "steam": [2668080]
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "game-win64-shipping.exe",
+          "path_suffix": "snow/game/binaries/win64/game-win64-shipping.exe",
+          "window_titles": ["Snowbreak", "尘白禁区"]
+        }
+      ]
+    },
+    {
+      "id": "stellar_blade",
+      "names": {
+        "en": "Stellar Blade",
+        "zh-CN": "剑星"
+      },
+      "store_ids": {
+        "steam": [3489700]
+      },
+      "executables": [
+        { "os": "windows", "name": "sb-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "wuthering_waves",
+      "names": {
+        "en": "Wuthering Waves",
+        "zh-CN": "鸣潮"
+      },
+      "aliases": ["WuWa"],
+      "store_ids": {
+        "steam": [3513350]
+      },
+      "executables": [
+        {
+          "os": "windows",
+          "name": "client-win64-shipping.exe",
+          "path_suffix": "wuthering waves game/client/binaries/win64/client-win64-shipping.exe",
+          "window_titles": ["Wuthering Waves", "鸣潮"]
+        }
+      ]
+    },
+    {
+      "id": "zenless_zone_zero",
+      "names": {
+        "en": "Zenless Zone Zero",
+        "zh-CN": "绝区零"
+      },
+      "aliases": ["ZZZ"],
+      "executables": [
+        { "os": "windows", "name": "zenlesszonezero.exe" }
+      ]
+    }
+  ]
+}

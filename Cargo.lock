@@ -1104,6 +1104,7 @@ version = "0.0.2"
 dependencies = [
  "client-core",
  "cpal",
+ "game-catalog",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1529,6 +1530,7 @@ dependencies = [
  "crc32fast",
  "embed-resource",
  "flate2",
+ "game-catalog",
  "gpui-kit",
  "image",
  "jiff 1.1.1",
@@ -2181,6 +2183,16 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "game-catalog"
+version = "0.0.2"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

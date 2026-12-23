@@ -1,0 +1,899 @@
+{
+  "version": 1,
+  "tier": "curated",
+  "games": [
+    {
+      "id": "alan_wake_2",
+      "names": {
+        "en": "Alan Wake 2",
+        "zh-CN": "心灵杀手 2"
+      },
+      "aliases": ["Alan Wake II"],
+      "executables": [
+        { "os": "windows", "name": "alanwake2.exe" }
+      ]
+    },
+    {
+      "id": "apex_legends",
+      "names": {
+        "en": "Apex Legends",
+        "zh-CN": "Apex 英雄"
+      },
+      "store_ids": {
+        "steam": [1172470]
+      },
+      "executables": [
+        { "os": "windows", "name": "r5apex.exe" },
+        { "os": "windows", "name": "r5apex_dx12.exe" }
+      ]
+    },
+    {
+      "id": "baldurs_gate_3",
+      "names": {
+        "en": "Baldur's Gate 3",
+        "zh-CN": "博德之门 3"
+      },
+      "aliases": ["Baldur's Gate III"],
+      "store_ids": {
+        "steam": [1086940]
+      },
+      "executables": [
+        { "os": "windows", "name": "bg3.exe" },
+        { "os": "windows", "name": "bg3_dx11.exe" }
+      ]
+    },
+    {
+      "id": "battlefield_2042",
+      "names": {
+        "en": "Battlefield 2042",
+        "zh-CN": "战地风云 2042"
+      },
+      "aliases": ["战地2042"],
+      "store_ids": {
+        "steam": [1517290]
+      },
+      "executables": [
+        { "os": "windows", "name": "bf2042.exe" }
+      ]
+    },
+    {
+      "id": "call_of_duty",
+      "names": {
+        "en": "Call of Duty",
+        "zh-CN": "使命召唤"
+      },
+      "store_ids": {
+        "steam": [1938090]
+      },
+      "executables": [
+        { "os": "windows", "name": "cod.exe" }
+      ]
+    },
+    {
+      "id": "cities_skylines_2",
+      "names": {
+        "en": "Cities: Skylines II",
+        "zh-CN": "都市：天际线 2"
+      },
+      "aliases": ["Cities: Skylines 2", "城市天际线2"],
+      "store_ids": {
+        "steam": [949230]
+      },
+      "executables": [
+        { "os": "windows", "name": "cities2.exe" }
+      ]
+    },
+    {
+      "id": "civilization_6",
+      "names": {
+        "en": "Sid Meier's Civilization VI",
+        "zh-CN": "文明 VI"
+      },
+      "aliases": ["Civilization VI", "Civilization 6", "文明6"],
+      "store_ids": {
+        "steam": [289070]
+      },
+      "executables": [
+        { "os": "windows", "name": "civilizationvi.exe" },
+        { "os": "windows", "name": "civilizationvi_dx12.exe" }
+      ]
+    },
+    {
+      "id": "civilization_7",
+      "names": {
+        "en": "Sid Meier's Civilization VII",
+        "zh-CN": "文明 VII"
+      },
+      "aliases": ["Civilization VII", "Civilization 7", "文明7"],
+      "store_ids": {
+        "steam": [1295660]
+      },
+      "executables": [
+        { "os": "windows", "name": "civ7_win64_dx12_finalrelease.exe" }
+      ]
+    },
+    {
+      "id": "counter_strike_2",
+      "names": {
+        "en": "Counter-Strike 2",
+        "zh-CN": "反恐精英 2"
+      },
+      "aliases": ["CS2"],
+      "store_ids": {
+        "steam": [730]
+      },
+      "executables": [
+        { "os": "windows", "name": "cs2.exe" }
+      ]
+    },
+    {
+      "id": "cyberpunk_2077",
+      "names": {
+        "en": "Cyberpunk 2077",
+        "zh-CN": "赛博朋克 2077"
+      },
+      "store_ids": {
+        "steam": [1091500]
+      },
+      "executables": [
+        { "os": "windows", "name": "cyberpunk2077.exe" }
+      ]
+    },
+    {
+      "id": "dark_souls_3",
+      "names": {
+        "en": "Dark Souls III",
+        "zh-CN": "黑暗之魂 3"
+      },
+      "aliases": ["Dark Souls 3"],
+      "store_ids": {
+        "steam": [374320]
+      },
+      "executables": [
+        { "os": "windows", "name": "darksoulsiii.exe" }
+      ]
+    },
+    {
+      "id": "dead_by_daylight",
+      "names": {
+        "en": "Dead by Daylight",
+        "zh-CN": "黎明杀机"
+      },
+      "store_ids": {
+        "steam": [381210]
+      },
+      "executables": [
+        { "os": "windows", "name": "deadbydaylight-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "destiny_2",
+      "names": {
+        "en": "Destiny 2",
+        "zh-CN": "命运 2"
+      },
+      "store_ids": {
+        "steam": [1085660]
+      },
+      "executables": [
+        { "os": "windows", "name": "destiny2.exe" }
+      ]
+    },
+    {
+      "id": "diablo_4",
+      "names": {
+        "en": "Diablo IV",
+        "zh-CN": "暗黑破坏神 IV"
+      },
+      "aliases": ["Diablo 4", "暗黑破坏神4"],
+      "store_ids": {
+        "steam": [2344520]
+      },
+      "executables": [
+        { "os": "windows", "name": "diablo iv.exe" }
+      ]
+    },
+    {
+      "id": "dont_starve_together",
+      "names": {
+        "en": "Don't Starve Together",
+        "zh-CN": "饥荒联机版"
+      },
+      "store_ids": {
+        "steam": [322330]
+      },
+      "executables": [
+        { "os": "windows", "name": "dontstarve_steam_x64.exe" },
+        { "os": "windows", "name": "dontstarve_steam.exe" }
+      ]
+    },
+    {
+      "id": "dota_2",
+      "names": {
+        "en": "Dota 2",
+        "zh-CN": "刀塔 2"
+      },
+      "store_ids": {
+        "steam": [570]
+      },
+      "executables": [
+        { "os": "windows", "name": "dota2.exe" }
+      ]
+    },
+    {
+      "id": "ea_sports_fc_25",
+      "names": {
+        "en": "EA SPORTS FC 25",
+        "zh-CN": "EA SPORTS FC 25"
+      },
+      "aliases": ["FC 25"],
+      "store_ids": {
+        "steam": [2669320]
+      },
+      "executables": [
+        { "os": "windows", "name": "fc25.exe" }
+      ]
+    },
+    {
+      "id": "elden_ring",
+      "names": {
+        "en": "ELDEN RING",
+        "zh-CN": "艾尔登法环"
+      },
+      "store_ids": {
+        "steam": [1245620]
+      },
+      "executables": [
+        { "os": "windows", "name": "eldenring.exe" }
+      ]
+    },
+    {
+      "id": "escape_from_tarkov",
+      "names": {
+        "en": "Escape from Tarkov",
+        "zh-CN": "逃离塔科夫"
+      },
+      "executables": [
+        { "os": "windows", "name": "escapefromtarkov.exe" }
+      ]
+    },
+    {
+      "id": "euro_truck_simulator_2",
+      "names": {
+        "en": "Euro Truck Simulator 2",
+        "zh-CN": "欧洲卡车模拟 2"
+      },
+      "aliases": ["ETS2"],
+      "store_ids": {
+        "steam": [227300]
+      },
+      "executables": [
+        { "os": "windows", "name": "eurotrucks2.exe" }
+      ]
+    },
+    {
+      "id": "factorio",
+      "names": {
+        "en": "Factorio",
+        "zh-CN": "异星工厂"
+      },
+      "store_ids": {
+        "steam": [427520]
+      },
+      "executables": [
+        { "os": "windows", "name": "factorio.exe" }
+      ]
+    },
+    {
+      "id": "ffxiv",
+      "names": {
+        "en": "FINAL FANTASY XIV",
+        "zh-CN": "最终幻想 14"
+      },
+      "aliases": [
+        "FINAL FANTASY XIV Online",
+        "FINAL FANTASY 14",
+        "FFXIV",
+        "FF14",
+        "最终幻想XIV"
+      ],
+      "store_ids": {
+        "steam": [39210]
+      },
+      "executables": [
+        { "os": "windows", "name": "ffxiv_dx11.exe" }
+      ]
+    },
+    {
+      "id": "fortnite",
+      "names": {
+        "en": "Fortnite",
+        "zh-CN": "堡垒之夜"
+      },
+      "executables": [
+        { "os": "windows", "name": "fortniteclient-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "forza_horizon_5",
+      "names": {
+        "en": "Forza Horizon 5",
+        "zh-CN": "极限竞速：地平线 5"
+      },
+      "store_ids": {
+        "steam": [1551360]
+      },
+      "executables": [
+        { "os": "windows", "name": "forzahorizon5.exe" }
+      ]
+    },
+    {
+      "id": "gta_v",
+      "names": {
+        "en": "Grand Theft Auto V",
+        "zh-CN": "侠盗猎车手 V"
+      },
+      "aliases": ["Grand Theft Auto 5", "GTAV", "GTA5", "侠盗猎车手5"],
+      "store_ids": {
+        "steam": [271590]
+      },
+      "executables": [
+        { "os": "windows", "name": "gta5.exe" }
+      ]
+    },
+    {
+      "id": "gta_v_enhanced",
+      "names": {
+        "en": "Grand Theft Auto V Enhanced",
+        "zh-CN": "侠盗猎车手 V 增强版"
+      },
+      "aliases": [
+        "Grand Theft Auto 5 Enhanced",
+        "GTAV Enhanced",
+        "GTA5 Enhanced",
+        "侠盗猎车手5增强版",
+        "GTA5增强版",
+        "GTAV增强版"
+      ],
+      "store_ids": {
+        "steam": [3240220]
+      },
+      "executables": [
+        { "os": "windows", "name": "gta5_enhanced.exe" }
+      ]
+    },
+    {
+      "id": "hades",
+      "names": {
+        "en": "Hades",
+        "zh-CN": "黑帝斯"
+      },
+      "aliases": ["哈迪斯"],
+      "store_ids": {
+        "steam": [1145360]
+      },
+      "executables": [
+        { "os": "windows", "name": "hades.exe" }
+      ]
+    },
+    {
+      "id": "hades_2",
+      "names": {
+        "en": "Hades II",
+        "zh-CN": "黑帝斯 2"
+      },
+      "aliases": ["Hades 2", "哈迪斯2"],
+      "store_ids": {
+        "steam": [1145350]
+      },
+      "executables": [
+        { "os": "windows", "name": "hades2.exe" }
+      ]
+    },
+    {
+      "id": "hearthstone",
+      "names": {
+        "en": "Hearthstone",
+        "zh-CN": "炉石传说"
+      },
+      "executables": [
+        { "os": "windows", "name": "hearthstone.exe" }
+      ]
+    },
+    {
+      "id": "helldivers_2",
+      "names": {
+        "en": "HELLDIVERS 2",
+        "zh-CN": "绝地潜兵 2"
+      },
+      "aliases": ["HELLDIVERS II", "地狱潜兵2"],
+      "store_ids": {
+        "steam": [553850]
+      },
+      "executables": [
+        { "os": "windows", "name": "helldivers2.exe" }
+      ]
+    },
+    {
+      "id": "hollow_knight",
+      "names": {
+        "en": "Hollow Knight",
+        "zh-CN": "空洞骑士"
+      },
+      "store_ids": {
+        "steam": [367520]
+      },
+      "executables": [
+        { "os": "windows", "name": "hollow_knight.exe" }
+      ]
+    },
+    {
+      "id": "it_takes_two",
+      "names": {
+        "en": "It Takes Two",
+        "zh-CN": "双人成行"
+      },
+      "store_ids": {
+        "steam": [1426210]
+      },
+      "executables": [
+        { "os": "windows", "name": "ittakestwo.exe" }
+      ]
+    },
+    {
+      "id": "league_of_legends",
+      "names": {
+        "en": "League of Legends",
+        "zh-CN": "英雄联盟"
+      },
+      "aliases": ["LoL"],
+      "executables": [
+        { "os": "windows", "name": "league of legends.exe" }
+      ]
+    },
+    {
+      "id": "left_4_dead_2",
+      "names": {
+        "en": "Left 4 Dead 2",
+        "zh-CN": "求生之路 2"
+      },
+      "aliases": ["L4D2"],
+      "store_ids": {
+        "steam": [550]
+      },
+      "executables": [
+        { "os": "windows", "name": "left4dead2.exe" }
+      ]
+    },
+    {
+      "id": "lethal_company",
+      "names": {
+        "en": "Lethal Company",
+        "zh-CN": "致命公司"
+      },
+      "store_ids": {
+        "steam": [1966720]
+      },
+      "executables": [
+        { "os": "windows", "name": "lethal company.exe" }
+      ]
+    },
+    {
+      "id": "minecraft",
+      "names": {
+        "en": "Minecraft",
+        "zh-CN": "我的世界"
+      },
+      "aliases": ["Minecraft Java Edition", "Minecraft Bedrock Edition"],
+      "executables": [
+        { "os": "windows", "name": "minecraft.windows.exe" },
+        { "os": "windows", "name": "javaw.exe", "window_titles": ["Minecraft"] },
+        { "os": "windows", "name": "java.exe", "window_titles": ["Minecraft"] }
+      ]
+    },
+    {
+      "id": "monster_hunter_rise",
+      "names": {
+        "en": "Monster Hunter Rise",
+        "zh-CN": "怪物猎人：崛起"
+      },
+      "store_ids": {
+        "steam": [1446780]
+      },
+      "executables": [
+        { "os": "windows", "name": "monsterhunterrise.exe" }
+      ]
+    },
+    {
+      "id": "monster_hunter_wilds",
+      "names": {
+        "en": "Monster Hunter Wilds",
+        "zh-CN": "怪物猎人：荒野"
+      },
+      "store_ids": {
+        "steam": [2246340]
+      },
+      "executables": [
+        { "os": "windows", "name": "monsterhunterwilds.exe" }
+      ]
+    },
+    {
+      "id": "monster_hunter_world",
+      "names": {
+        "en": "Monster Hunter: World",
+        "zh-CN": "怪物猎人：世界"
+      },
+      "store_ids": {
+        "steam": [582010]
+      },
+      "executables": [
+        { "os": "windows", "name": "monsterhunterworld.exe" }
+      ]
+    },
+    {
+      "id": "osu",
+      "names": {
+        "en": "osu!",
+        "zh-CN": "osu!"
+      },
+      "executables": [
+        { "os": "windows", "name": "osu!.exe" }
+      ]
+    },
+    {
+      "id": "overwatch_2",
+      "names": {
+        "en": "Overwatch 2",
+        "zh-CN": "守望先锋"
+      },
+      "aliases": ["Overwatch", "守望先锋2", "守望先锋：归来"],
+      "store_ids": {
+        "steam": [2357570]
+      },
+      "executables": [
+        { "os": "windows", "name": "overwatch.exe" }
+      ]
+    },
+    {
+      "id": "oxygen_not_included",
+      "names": {
+        "en": "Oxygen Not Included",
+        "zh-CN": "缺氧"
+      },
+      "store_ids": {
+        "steam": [457140]
+      },
+      "executables": [
+        { "os": "windows", "name": "oxygennotincluded.exe" }
+      ]
+    },
+    {
+      "id": "palworld",
+      "names": {
+        "en": "Palworld",
+        "zh-CN": "幻兽帕鲁"
+      },
+      "store_ids": {
+        "steam": [1623730]
+      },
+      "executables": [
+        { "os": "windows", "name": "palworld-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "path_of_exile",
+      "names": {
+        "en": "Path of Exile",
+        "zh-CN": "流放之路"
+      },
+      "store_ids": {
+        "steam": [238960]
+      },
+      "executables": [
+        { "os": "windows", "name": "pathofexile.exe" },
+        { "os": "windows", "name": "pathofexile_x64.exe" },
+        { "os": "windows", "name": "pathofexilesteam.exe" }
+      ]
+    },
+    {
+      "id": "path_of_exile_2",
+      "names": {
+        "en": "Path of Exile 2",
+        "zh-CN": "流放之路 2"
+      },
+      "store_ids": {
+        "steam": [2694490]
+      },
+      "executables": [
+        { "os": "windows", "name": "pathofexile2.exe" }
+      ]
+    },
+    {
+      "id": "persona_5_royal",
+      "names": {
+        "en": "Persona 5 Royal",
+        "zh-CN": "女神异闻录 5 皇家版"
+      },
+      "aliases": ["P5R"],
+      "store_ids": {
+        "steam": [1687950]
+      },
+      "executables": [
+        { "os": "windows", "name": "p5r.exe" }
+      ]
+    },
+    {
+      "id": "phasmophobia",
+      "names": {
+        "en": "Phasmophobia",
+        "zh-CN": "恐鬼症"
+      },
+      "store_ids": {
+        "steam": [739630]
+      },
+      "executables": [
+        { "os": "windows", "name": "phasmophobia.exe" }
+      ]
+    },
+    {
+      "id": "pubg",
+      "names": {
+        "en": "PUBG: BATTLEGROUNDS",
+        "zh-CN": "绝地求生"
+      },
+      "aliases": ["PLAYERUNKNOWN'S BATTLEGROUNDS", "PUBG"],
+      "store_ids": {
+        "steam": [578080]
+      },
+      "executables": [
+        { "os": "windows", "name": "tslgame.exe" }
+      ]
+    },
+    {
+      "id": "rainbow_six_siege",
+      "names": {
+        "en": "Rainbow Six Siege",
+        "zh-CN": "彩虹六号：围攻"
+      },
+      "aliases": ["Tom Clancy's Rainbow Six Siege", "R6S"],
+      "store_ids": {
+        "steam": [359550]
+      },
+      "executables": [
+        { "os": "windows", "name": "rainbowsix.exe" },
+        { "os": "windows", "name": "rainbowsix_vulkan.exe" }
+      ]
+    },
+    {
+      "id": "red_dead_redemption_2",
+      "names": {
+        "en": "Red Dead Redemption 2",
+        "zh-CN": "荒野大镖客：救赎 2"
+      },
+      "aliases": ["Red Dead Redemption II", "RDR2", "荒野大镖客2"],
+      "store_ids": {
+        "steam": [1174180]
+      },
+      "executables": [
+        { "os": "windows", "name": "rdr2.exe" }
+      ]
+    },
+    {
+      "id": "rimworld",
+      "names": {
+        "en": "RimWorld",
+        "zh-CN": "环世界"
+      },
+      "aliases": ["边缘世界"],
+      "store_ids": {
+        "steam": [294100]
+      },
+      "executables": [
+        { "os": "windows", "name": "rimworldwin64.exe" }
+      ]
+    },
+    {
+      "id": "risk_of_rain_2",
+      "names": {
+        "en": "Risk of Rain 2",
+        "zh-CN": "雨中冒险 2"
+      },
+      "aliases": ["Risk of Rain II"],
+      "store_ids": {
+        "steam": [632360]
+      },
+      "executables": [
+        { "os": "windows", "name": "risk of rain 2.exe" }
+      ]
+    },
+    {
+      "id": "rocket_league",
+      "names": {
+        "en": "Rocket League",
+        "zh-CN": "火箭联盟"
+      },
+      "store_ids": {
+        "steam": [252950]
+      },
+      "executables": [
+        { "os": "windows", "name": "rocketleague.exe" }
+      ]
+    },
+    {
+      "id": "rust",
+      "names": {
+        "en": "Rust",
+        "zh-CN": "腐蚀"
+      },
+      "store_ids": {
+        "steam": [252490]
+      },
+      "executables": [
+        { "os": "windows", "name": "rustclient.exe" }
+      ]
+    },
+    {
+      "id": "sekiro",
+      "names": {
+        "en": "Sekiro: Shadows Die Twice",
+        "zh-CN": "只狼：影逝二度"
+      },
+      "aliases": ["Sekiro", "只狼"],
+      "store_ids": {
+        "steam": [814380]
+      },
+      "executables": [
+        { "os": "windows", "name": "sekiro.exe" }
+      ]
+    },
+    {
+      "id": "slay_the_spire",
+      "names": {
+        "en": "Slay the Spire",
+        "zh-CN": "杀戮尖塔"
+      },
+      "store_ids": {
+        "steam": [646570]
+      },
+      "executables": [
+        { "os": "windows", "name": "slaythespire.exe" }
+      ]
+    },
+    {
+      "id": "split_fiction",
+      "names": {
+        "en": "Split Fiction",
+        "zh-CN": "双影奇境"
+      },
+      "store_ids": {
+        "steam": [2001120]
+      },
+      "executables": [
+        { "os": "windows", "name": "splitfiction.exe" }
+      ]
+    },
+    {
+      "id": "starcraft_2",
+      "names": {
+        "en": "StarCraft II",
+        "zh-CN": "星际争霸 II"
+      },
+      "aliases": ["StarCraft 2", "星际争霸2"],
+      "executables": [
+        { "os": "windows", "name": "sc2_x64.exe" }
+      ]
+    },
+    {
+      "id": "stardew_valley",
+      "names": {
+        "en": "Stardew Valley",
+        "zh-CN": "星露谷物语"
+      },
+      "store_ids": {
+        "steam": [413150]
+      },
+      "executables": [
+        { "os": "windows", "name": "stardew valley.exe" }
+      ]
+    },
+    {
+      "id": "team_fortress_2",
+      "names": {
+        "en": "Team Fortress 2",
+        "zh-CN": "军团要塞 2"
+      },
+      "aliases": ["TF2"],
+      "store_ids": {
+        "steam": [440]
+      },
+      "executables": [
+        { "os": "windows", "name": "tf_win64.exe" }
+      ]
+    },
+    {
+      "id": "terraria",
+      "names": {
+        "en": "Terraria",
+        "zh-CN": "泰拉瑞亚"
+      },
+      "store_ids": {
+        "steam": [105600]
+      },
+      "executables": [
+        { "os": "windows", "name": "terraria.exe" }
+      ]
+    },
+    {
+      "id": "valorant",
+      "names": {
+        "en": "VALORANT",
+        "zh-CN": "无畏契约"
+      },
+      "executables": [
+        { "os": "windows", "name": "valorant-win64-shipping.exe" }
+      ]
+    },
+    {
+      "id": "vrchat",
+      "names": {
+        "en": "VRChat",
+        "zh-CN": "VRChat"
+      },
+      "store_ids": {
+        "steam": [438100]
+      },
+      "executables": [
+        { "os": "windows", "name": "vrchat.exe" }
+      ]
+    },
+    {
+      "id": "warframe",
+      "names": {
+        "en": "Warframe",
+        "zh-CN": "星际战甲"
+      },
+      "store_ids": {
+        "steam": [230410]
+      },
+      "executables": [
+        { "os": "windows", "name": "warframe.x64.exe" }
+      ]
+    },
+    {
+      "id": "witcher_3",
+      "names": {
+        "en": "The Witcher 3: Wild Hunt",
+        "zh-CN": "巫师 3：狂猎"
+      },
+      "aliases": ["Witcher 3: Wild Hunt", "Witcher 3", "巫师3"],
+      "store_ids": {
+        "steam": [292030]
+      },
+      "executables": [
+        { "os": "windows", "name": "witcher3.exe" }
+      ]
+    },
+    {
+      "id": "world_of_warcraft",
+      "names": {
+        "en": "World of Warcraft",
+        "zh-CN": "魔兽世界"
+      },
+      "aliases": ["WoW"],
+      "executables": [
+        { "os": "windows", "name": "wow.exe" }
+      ]
+    },
+    {
+      "id": "world_of_warcraft_classic",
+      "names": {
+        "en": "World of Warcraft Classic",
+        "zh-CN": "魔兽世界：经典怀旧服"
+      },
+      "aliases": ["WoW Classic", "魔兽世界怀旧服"],
+      "executables": [
+        { "os": "windows", "name": "wowclassic.exe" }
+      ]
+    }
+  ]
+}

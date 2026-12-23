@@ -21,6 +21,7 @@ cpal = { workspace = true, features = ["pulseaudio"] }
 cpal.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+game-catalog.workspace = true
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "Foundation",
