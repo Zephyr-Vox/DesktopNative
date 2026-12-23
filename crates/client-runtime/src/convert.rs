@@ -551,6 +551,9 @@ pub fn sdk_voice_stats_to_core(
         packet_loss_percent: stats.packet_loss_percent,
         bitrate_bps: stats.bitrate_bps,
         jitter_ms: stats.jitter_ms.unwrap_or(0),
+        downlink_packet_loss_percent: 0.0,
+        downlink_bitrate_bps: 0,
+        downlink_jitter_ms: 0,
         latency_ms: stats
             .latency_ms
             .or_else(|| transport_rtt_ms.map(i64::from))

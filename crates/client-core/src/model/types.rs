@@ -727,19 +727,29 @@ pub enum CongestionLevel {
     Overloaded,
 }
 
-/// Scoped latest-only voice telemetry pushed by WS `voice.stats`.
+/// Scoped latest-only voice telemetry combining server-reported uplink `voice.stats`
+/// with client-measured downlink media diagnostics.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct VoiceStats {
     /// Received uplink packets in the rolling 10-second window.
     pub packets_received: u64,
     /// Dropped uplink/relay packets in the rolling 10-second window.
     pub packets_dropped: u64,
-    /// Packet loss percentage (`0.0..=100.0`).
+    /// Uplink packet loss percentage (`0.0..=100.0`).
     pub packet_loss_percent: f64,
     /// Effective uplink bitrate in bits per second.
     pub bitrate_bps: u64,
     /// Smoothed uplink jitter in milliseconds.
     pub jitter_ms: i64,
+    /// Client-measured downlink packet loss percentage (`0.0..=100.0`) in the rolling window.
+    #[serde(default)]
+    pub downlink_packet_loss_percent: f64,
+    /// Client-measured aggregate downlink bitrate in bits per second.
+    #[serde(default)]
+    pub downlink_bitrate_bps: u64,
+    /// Client-measured smoothed downlink jitter in milliseconds.
+    #[serde(default)]
+    pub downlink_jitter_ms: i64,
     /// Smoothed RTT in milliseconds from UDP path probes.
     pub latency_ms: i64,
     /// Current server congestion level.

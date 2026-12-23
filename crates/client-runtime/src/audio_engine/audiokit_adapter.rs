@@ -7,6 +7,7 @@ use crate::audio_engine::mapping::{
     ptime_ms_for, source_key_for, stream_kind_for, stream_type_for, user_id_from_voice_source_key,
 };
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
+use crate::downlink_stats::{DownlinkDiagnostics, DownlinkStatsSnapshot};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
 use audiokit_engine::{
     AudioEngine as KitEngine, AudioHost, EngineCommand, EngineDeviceDirection, EngineError,
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle as TokioHandle;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -75,6 +77,7 @@ struct BridgeShared {
     last_local_speaking: AtomicBool,
     last_local_input_dbfs_bits: AtomicU32,
     last_remote_voice_dbfs: StdMutex<BTreeMap<SnowflakeId, f32>>,
+    last_downlink_stats: StdMutex<DownlinkStatsSnapshot>,
 }
 
 impl BridgeShared {
@@ -86,6 +89,31 @@ impl BridgeShared {
             last_local_speaking: AtomicBool::new(false),
             last_local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
             last_remote_voice_dbfs: StdMutex::new(BTreeMap::new()),
+            last_downlink_stats: StdMutex::new(DownlinkStatsSnapshot::default()),
+        }
+    }
+
+    fn update_downlink_stats(&self, next: DownlinkStatsSnapshot) {
+        let changed = {
+            let mut guard = self
+                .last_downlink_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if guard.display_key() == next.display_key() {
+                false
+            } else {
+                *guard = next;
+                true
+            }
+        };
+        if changed
+            && let Some(cb) = self
+                .callback
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        {
+            cb.on_downlink_stats_changed(next);
         }
     }
 
@@ -104,7 +132,16 @@ impl BridgeShared {
             guard.clear();
             had_any
         };
-        if (speaking_changed || prev_dbfs.is_some() || remote_cleared)
+        let downlink_cleared = {
+            let mut guard = self
+                .last_downlink_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let had_any = *guard != DownlinkStatsSnapshot::default();
+            *guard = DownlinkStatsSnapshot::default();
+            had_any
+        };
+        if (speaking_changed || prev_dbfs.is_some() || remote_cleared || downlink_cleared)
             && let Some(cb) = self
                 .callback
                 .read()
@@ -119,6 +156,9 @@ impl BridgeShared {
             }
             if remote_cleared {
                 cb.on_remote_voice_levels_changed(BTreeMap::new());
+            }
+            if downlink_cleared {
+                cb.on_downlink_stats_changed(DownlinkStatsSnapshot::default());
             }
         }
     }
@@ -627,16 +667,20 @@ impl AudioEngine for AudioKitEngine {
                 }
 
                 // Spawn inbound UDP media pump translating ZVX2 frames into AudioKit packets.
+                self.shared
+                    .update_downlink_stats(DownlinkStatsSnapshot::default());
                 st.session_gen = st.session_gen.wrapping_add(1).max(1);
                 let base_epoch = st.session_gen.saturating_mul(1 << 16);
                 if let Some(tokio) = st.tokio.as_ref() {
                     let engine_ref = Arc::clone(&self.engine);
                     let tracked_ref = Arc::clone(&st.tracked_remote_sources);
+                    let shared_ref = Arc::clone(&self.shared);
                     let inbound_sess = sess;
                     st.inbound_task = Some(tokio.spawn(run_inbound_media_bridge(
                         inbound_sess,
                         engine_ref,
                         tracked_ref,
+                        shared_ref,
                         base_epoch,
                     )));
                 } else {
@@ -888,109 +932,133 @@ struct SourceEpochState {
     epoch: u64,
 }
 
-// Streams inbound authenticated ZVX2 UDP media frames from `session` into `audiokit-engine`.
+// Streams inbound authenticated ZVX2 UDP media frames from `session` into `audiokit-engine`
+// while tracking rolling-window downlink bitrate, packet loss, and jitter at 1 Hz.
 async fn run_inbound_media_bridge(
     session: VoiceSession,
     engine_slot: Arc<StdMutex<Option<KitEngine>>>,
     tracked_sources: Arc<StdMutex<BTreeSet<SourceKey>>>,
+    shared: Arc<BridgeShared>,
     base_epoch: u64,
 ) {
     let mut rx = session.subscribe_media();
     let mut source_states: HashMap<SourceKey, SourceEpochState> = HashMap::new();
+    let mut downlink_diag = DownlinkDiagnostics::new();
+    let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
+    stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
-        match rx.recv().await {
-            Ok(media) => {
+        tokio::select! {
+            _ = stats_tick.tick() => {
                 if !session.is_current() {
                     break;
                 }
-                if media.codec_id != CodecId::OPUS {
-                    tracing::trace!(
-                        target: "client_runtime::audio",
-                        speaker = media.speaker_id.get(),
-                        codec = media.codec_id.get(),
-                        "skipping inbound media with unsupported codec_id"
-                    );
-                    continue;
-                }
-                let Some(kind) = stream_kind_for(media.stream_type) else {
-                    continue;
-                };
-                let Some(source) = source_key_for(
-                    crate::convert::sdk_snowflake_to_core(media.speaker_id),
-                    media.stream_type,
-                ) else {
-                    continue;
-                };
-                let Ok(duration) = PacketDuration::try_from(u16::from(media.ptime_ms)) else {
-                    tracing::trace!(
-                        target: "client_runtime::audio",
-                        speaker = media.speaker_id.get(),
-                        stream = media.stream_type.get(),
-                        ptime_ms = media.ptime_ms,
-                        "skipping inbound voice packet with unsupported ZVX2 ptime_ms"
-                    );
-                    continue;
-                };
-
-                // Bump AudioKit `StreamEpoch` whenever a peer's ZVX2 `stream_epoch` or `ptime_ms`
-                // changes so the decoder resets cleanly without dropping packets.
-                let epoch = match source_states.get_mut(&source) {
-                    Some(entry) => {
-                        if entry.wire_epoch != media.stream_epoch || entry.duration != duration {
-                            entry.wire_epoch = media.stream_epoch;
-                            entry.duration = duration;
-                            entry.epoch = entry.epoch.saturating_add(1);
-                        }
-                        entry.epoch
+                shared.update_downlink_stats(downlink_diag.snapshot_at(Instant::now()));
+            }
+            recv = rx.recv() => match recv {
+                Ok(media) => {
+                    if !session.is_current() {
+                        break;
                     }
-                    None => {
-                        let initial_epoch = base_epoch.saturating_add(1);
-                        source_states.insert(
-                            source,
-                            SourceEpochState {
-                                wire_epoch: media.stream_epoch,
-                                duration,
-                                epoch: initial_epoch,
-                            },
+                    downlink_diag.observe_at(
+                        Instant::now(),
+                        media.speaker_id.get(),
+                        media.stream_type.get(),
+                        media.stream_epoch,
+                        media.channel_seq,
+                        media.ptime_ms,
+                        media.payload.len(),
+                    );
+                    if media.codec_id != CodecId::OPUS {
+                        tracing::trace!(
+                            target: "client_runtime::audio",
+                            speaker = media.speaker_id.get(),
+                            codec = media.codec_id.get(),
+                            "skipping inbound media with unsupported codec_id"
                         );
-                        tracked_sources
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(source);
-                        initial_epoch
+                        continue;
                     }
-                };
+                    let Some(kind) = stream_kind_for(media.stream_type) else {
+                        continue;
+                    };
+                    let Some(source) = source_key_for(
+                        crate::convert::sdk_snowflake_to_core(media.speaker_id),
+                        media.stream_type,
+                    ) else {
+                        continue;
+                    };
+                    let Ok(duration) = PacketDuration::try_from(u16::from(media.ptime_ms)) else {
+                        tracing::trace!(
+                            target: "client_runtime::audio",
+                            speaker = media.speaker_id.get(),
+                            stream = media.stream_type.get(),
+                            ptime_ms = media.ptime_ms,
+                            "skipping inbound voice packet with unsupported ZVX2 ptime_ms"
+                        );
+                        continue;
+                    };
 
-                let packet = InboundPacket {
-                    source,
-                    epoch: StreamEpoch(epoch),
-                    kind,
-                    sequence: media.channel_seq,
-                    duration,
-                    arrival_ns: 0,
-                    payload: media.payload.to_vec(),
-                };
-                let guard = engine_slot.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(engine) = guard.as_ref() else {
-                    break;
-                };
-                if !engine.push_inbound_packet(packet) {
-                    tracing::trace!(
+                    // Bump AudioKit `StreamEpoch` whenever a peer's ZVX2 `stream_epoch` or `ptime_ms`
+                    // changes so the decoder resets cleanly without dropping packets.
+                    let epoch = match source_states.get_mut(&source) {
+                        Some(entry) => {
+                            if entry.wire_epoch != media.stream_epoch || entry.duration != duration {
+                                entry.wire_epoch = media.stream_epoch;
+                                entry.duration = duration;
+                                entry.epoch = entry.epoch.saturating_add(1);
+                            }
+                            entry.epoch
+                        }
+                        None => {
+                            let initial_epoch = base_epoch.saturating_add(1);
+                            source_states.insert(
+                                source,
+                                SourceEpochState {
+                                    wire_epoch: media.stream_epoch,
+                                    duration,
+                                    epoch: initial_epoch,
+                                },
+                            );
+                            tracked_sources
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(source);
+                            initial_epoch
+                        }
+                    };
+
+                    let packet = InboundPacket {
+                        source,
+                        epoch: StreamEpoch(epoch),
+                        kind,
+                        sequence: media.channel_seq,
+                        duration,
+                        arrival_ns: 0,
+                        payload: media.payload.to_vec(),
+                    };
+                    let guard = engine_slot.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(engine) = guard.as_ref() else {
+                        break;
+                    };
+                    if !engine.push_inbound_packet(packet) {
+                        tracing::trace!(
+                            target: "client_runtime::audio",
+                            speaker = media.speaker_id.get(),
+                            "inbound audio queue full; dropped packet"
+                        );
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::debug!(
                         target: "client_runtime::audio",
-                        speaker = media.speaker_id.get(),
-                        "inbound audio queue full; dropped packet"
+                        skipped,
+                        "inbound voice media bridge lagged behind UDP receiver"
                     );
                 }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
-            Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                tracing::debug!(
-                    target: "client_runtime::audio",
-                    skipped,
-                    "inbound voice media bridge lagged behind UDP receiver"
-                );
-            }
-            Err(broadcast::error::RecvError::Closed) => break,
         }
     }
+
+    shared.update_downlink_stats(DownlinkStatsSnapshot::default());
 }

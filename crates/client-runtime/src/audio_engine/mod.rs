@@ -10,6 +10,7 @@ pub mod mapping;
 
 pub use audiokit_adapter::AudioKitEngine;
 
+use crate::downlink_stats::DownlinkStatsSnapshot;
 use client_core::model::{
     LocalAudioSettings, LocalUserAudio, RecordingFinishedReport, RecordingSettings,
     RecordingStatus, SnowflakeId, SoundCue,
@@ -38,6 +39,12 @@ pub trait AudioRuntimeCallback: Send + Sync + 'static {
     /// significantly for any participant, or clears to an empty map on detach.
     fn on_remote_voice_levels_changed(&self, levels: BTreeMap<SnowflakeId, f32>) {
         let _ = levels;
+    }
+
+    /// Notifies the runtime when client-measured rolling downlink voice diagnostics change
+    /// significantly, or reset to zeros on voice session detach.
+    fn on_downlink_stats_changed(&self, stats: DownlinkStatsSnapshot) {
+        let _ = stats;
     }
 
     /// Notifies the runtime when local desktop audio capture stops (explicitly, on failed start,

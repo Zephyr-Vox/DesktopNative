@@ -10,6 +10,7 @@ mod avatar_cache;
 mod cloud_sync;
 pub mod convert;
 mod credentials;
+pub mod downlink_stats;
 mod persistence;
 pub mod presence_sync;
 mod rpc;
@@ -21,6 +22,7 @@ pub use audio_engine::{AudioEngine, AudioKitEngine, AudioRuntimeCallback, StubAu
 
 use crate::avatar_cache::AvatarCache;
 use crate::cloud_sync::CloudSyncController;
+use crate::downlink_stats::DownlinkStatsSnapshot;
 use crate::persistence::{REGISTRY_VERSION, SettingsStore, load_registry};
 use crate::presence_sync::{
     ActivityCoordinatorCmd, empty_signal_receiver, spawn_activity_coordinator,
@@ -204,6 +206,7 @@ impl SdkRuntime {
             local_speaking: AtomicBool::new(false),
             local_input_dbfs_bits: AtomicU32::new(f32::NAN.to_bits()),
             remote_voice_dbfs: StdMutex::new(BTreeMap::new()),
+            downlink_stats: StdMutex::new(DownlinkStatsSnapshot::default()),
             shutdown_started: AtomicBool::new(false),
         });
 
@@ -401,6 +404,21 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
             .remote_voice_dbfs
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = levels;
+        if let Some(owner_sid) = shared.voice_owner_server_id()
+            && let Ok(slot) = shared.slot(&owner_sid)
+        {
+            shared.emit_telemetry_if_active(&slot);
+        }
+    }
+
+    fn on_downlink_stats_changed(&self, stats: DownlinkStatsSnapshot) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        *shared
+            .downlink_stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = stats;
         if let Some(owner_sid) = shared.voice_owner_server_id()
             && let Ok(slot) = shared.slot(&owner_sid)
         {

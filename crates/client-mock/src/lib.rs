@@ -2332,6 +2332,17 @@ impl ClientBackend for MockBackend {
         };
         srv.voice_stats.packet_loss_percent = if srv.overload_enabled { 4.8 } else { 0.3 };
         srv.voice_stats.bitrate_bps = if srv.overload_enabled { 38_400 } else { 64_200 };
+        srv.voice_stats.downlink_jitter_ms = if srv.overload_enabled {
+            19 + jitter_delta * 2
+        } else {
+            3 + jitter_delta
+        };
+        srv.voice_stats.downlink_packet_loss_percent = if srv.overload_enabled { 3.6 } else { 0.2 };
+        srv.voice_stats.downlink_bitrate_bps = if srv.overload_enabled {
+            118_600
+        } else {
+            192_400
+        };
         srv.voice_stats.congestion_level = if srv.overload_enabled {
             CongestionLevel::Overloaded
         } else {

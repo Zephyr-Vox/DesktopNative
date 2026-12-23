@@ -9,6 +9,7 @@ use crate::convert::{
     sdk_state_to_snapshot, sdk_voice_stats_to_core, state_event_invalidations,
 };
 use crate::credentials::PlatformCredentialStore;
+use crate::downlink_stats::DownlinkStatsSnapshot;
 use crate::persistence::{
     PersistedRegistry, PersistedServerEntry, REGISTRY_VERSION, SettingsStore, save_registry,
 };
@@ -97,6 +98,8 @@ pub struct RuntimeShared {
     pub local_input_dbfs_bits: AtomicU32,
     /// Latest audible post-gain remote voice RMS levels in dBFS keyed by participant Snowflake ID.
     pub remote_voice_dbfs: StdMutex<BTreeMap<SnowflakeId, f32>>,
+    /// Latest client-measured rolling downlink voice diagnostics for the active voice owner.
+    pub downlink_stats: StdMutex<DownlinkStatsSnapshot>,
     /// Guard ensuring [`Self::shutdown_async`] executes at most once.
     pub shutdown_started: AtomicBool,
 }
@@ -624,6 +627,10 @@ impl RuntimeShared {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
+            *self
+                .downlink_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = DownlinkStatsSnapshot::default();
             self.audio.set_server_mute_state(false, false);
             self.audio.set_server_overloaded(false);
             self.audio.attach_voice_session(None);
@@ -1725,6 +1732,15 @@ fn build_voice_telemetry(shared: &RuntimeShared, slot: &ServerSlot) -> VoiceTele
         .unwrap_or_default();
     let stats_opt = client.voice_session().map(|sess| {
         let mut merged = stats;
+        if owns_voice {
+            let dl = *shared
+                .downlink_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            merged.downlink_packet_loss_percent = dl.packet_loss_percent;
+            merged.downlink_bitrate_bps = dl.bitrate_bps;
+            merged.downlink_jitter_ms = dl.jitter_ms;
+        }
         if merged.latency_ms == 0
             && let Some(rtt) = sess.metrics().rtt_ms
         {

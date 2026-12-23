@@ -26,7 +26,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext as _, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
+    MouseButton, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
@@ -998,59 +998,93 @@ pub fn render_desktop_audio_flyout(
         .into_any_element()
 }
 
+// Wider popover width accommodating bidirectional (`↑ up • ↓ down`) telemetry readouts on a
+// single line across both English and Chinese locales without truncation.
+const SIGNAL_FLYOUT_WIDTH: Rems = ui_rem(288.);
+
 /// Renders the live `voice.stats` telemetry diagnostics hover preview card.
 pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> AnyElement {
-    let row = |label: SharedString, value: String| {
+    let single_row = |label: SharedString, value: String| {
         h_flex()
             .w_full()
+            .h_8()
             .px_2()
             .items_center()
             .justify_between()
-            .gap_4()
+            .gap_3()
             .text_xs()
             .line_height(ui_rem(16.))
-            .child(div().text_color(cx.theme().muted_foreground).child(label))
+            .child(div().flex_shrink_0().child(label))
             .child(
                 div()
-                    .font_semibold()
+                    .flex_shrink_0()
+                    .font_medium()
                     .font_features(tabular_numerals())
+                    .whitespace_nowrap()
                     .child(value),
+            )
+    };
+
+    let directional_row = |label: SharedString, up: String, down: String| {
+        h_flex()
+            .w_full()
+            .h_8()
+            .px_2()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .text_xs()
+            .line_height(ui_rem(16.))
+            .child(div().flex_shrink_0().child(label))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1p5()
+                    .font_medium()
+                    .font_features(tabular_numerals())
+                    .whitespace_nowrap()
+                    .child(format!("↑ {up}"))
+                    .child(div().text_color(cx.theme().muted_foreground).child("•"))
+                    .child(format!("↓ {down}")),
             )
     };
 
     v_flex()
         .id("capsule-signal-flyout")
-        .w(POPOVER_WIDTH)
+        .w(SIGNAL_FLYOUT_WIDTH)
         .popover_style(cx)
         .p_3()
         .gap_2()
-        .child(div().pt_1().pb_0p5().child(flyout_section_heading(
+        .child(flyout_section_heading(
             t!("app.voice.diagnostics_title"),
             cx,
-        )))
+        ))
         .child(flyout_divider(cx))
         .child(
             v_flex()
                 .w_full()
-                .py_1()
-                .gap_2()
-                .child(row(
+                .gap_0p5()
+                .child(single_row(
                     t!("app.voice.latency").into(),
                     format!("{} ms", stats.latency_ms),
                 ))
-                .child(row(
+                .child(directional_row(
                     t!("app.voice.jitter").into(),
                     format!("{} ms", stats.jitter_ms),
+                    format!("{} ms", stats.downlink_jitter_ms),
                 ))
-                .child(row(
+                .child(directional_row(
                     t!("app.voice.packet_loss").into(),
                     format!("{:.1}%", stats.packet_loss_percent),
+                    format!("{:.1}%", stats.downlink_packet_loss_percent),
                 ))
-                .child(row(
+                .child(directional_row(
                     t!("app.voice.bitrate").into(),
                     format!("{:.1} kbps", stats.bitrate_bps as f64 / 1000.0),
+                    format!("{:.1} kbps", stats.downlink_bitrate_bps as f64 / 1000.0),
                 ))
-                .child(row(
+                .child(single_row(
                     t!("app.voice.congestion").into(),
                     if stats.congestion_level == CongestionLevel::Overloaded {
                         t!("app.voice.congestion_overloaded").to_string()
@@ -1058,7 +1092,7 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
                         t!("app.voice.congestion_normal").to_string()
                     },
                 ))
-                .child(row(
+                .child(single_row(
                     t!("app.voice.encryption").into(),
                     if encrypted {
                         t!("app.voice.encrypted_aes").to_string()
