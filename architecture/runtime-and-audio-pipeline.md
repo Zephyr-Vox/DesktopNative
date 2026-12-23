@@ -4,7 +4,7 @@ document_id: "zephyr-client-arch-runtime-and-audio-pipeline"
 status: "active"
 version: "0.1"
 language: "en"
-last_updated: "2026-12-20"
+last_updated: "2026-12-23"
 ---
 
 # Runtime and Audio Pipeline Architecture
@@ -13,18 +13,19 @@ This document describes the multi-crate workspace layering, integration boundari
 
 ## 1. Workspace Layering and Unidirectional Dependency Boundaries
 
-The client is split into five packages by responsibility, enforcing unidirectional dependencies that are guarded automatically by root-package architecture unit tests:
+The client is split into six packages by responsibility, enforcing unidirectional dependencies that are guarded automatically by root-package architecture unit tests:
 
 ```text
 desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
   ├── client-core      Pure domain models, settings structs, and ClientRuntime / RuntimeEvent / LocalAudioCommand contracts
-  ├── client-platform  OS platform capabilities (storage, credentials, tray, global hotkeys, audio device enumeration/hotplug, desktop window discovery, activity detection, power/network)
+  ├── game-catalog     Unified offline game catalog, non-game denylist, process matcher, and bidirectional game-title localization
+  ├── client-platform  OS platform capabilities (storage, credentials, single-instance lock & IPC, tray, global hotkeys, audio device enumeration/hotplug, desktop window discovery, activity detection, power/network)
   ├── client-mock      Hardware-free, network-free in-memory MockRuntime (--mock / ZEPHYRVOX_MOCK=1)
   └── client-runtime   Production SdkRuntime (the only crate depending on zephyrvox-sdk, AudioKit, and Tokio together)
 ```
 
-- `src/app` and `src/ui` consume only `client-core` contracts and `client-platform` window/tray abstractions; they **never depend directly** on `client-runtime`, `client-mock`, `zephyrvox-sdk`, `audiokit*`, `cpal`, `hound`, or `tokio`.
-- `client-core`, `client-platform`, and `client-mock` remain free of GPUI, `zephyrvox-sdk`, `audiokit*`, and `tokio`.
+- `src/app` and `src/ui` consume only `client-core` contracts, `game-catalog` localization lookups, and `client-platform` window/tray abstractions; they **never depend directly** on `client-runtime`, `client-mock`, `zephyrvox-sdk`, `audiokit*`, `cpal`, `hound`, or `tokio`.
+- `client-core`, `game-catalog`, `client-platform`, and `client-mock` remain free of GPUI, `zephyrvox-sdk`, `audiokit*`, and `tokio`.
 
 ## 2. `AudioKit` Integration Architecture
 

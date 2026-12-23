@@ -64,13 +64,14 @@ impl Drop for KernelHandle {
     }
 }
 
+// Active Named Mutex handle and background pipe server thread owned by the Windows backend.
 #[derive(Debug)]
 struct WindowsLockState {
     mutex: KernelHandle,
     join: Option<JoinHandle<()>>,
 }
 
-/// Windows backend holding the Named Mutex handle and overlapped Named Pipe listener thread.
+// Windows backend holding the Named Mutex handle and overlapped Named Pipe listener thread.
 #[derive(Debug)]
 pub(crate) struct WindowsSingleInstanceBackend {
     shutdown: Arc<AtomicBool>,
@@ -79,6 +80,7 @@ pub(crate) struct WindowsSingleInstanceBackend {
 }
 
 impl WindowsSingleInstanceBackend {
+    // Signals the pipe server thread to stop, joins it, and releases the Named Mutex.
     pub(crate) fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
         // SAFETY: `shutdown_event` stays valid for the lifetime of this backend; setting it
@@ -98,6 +100,7 @@ impl WindowsSingleInstanceBackend {
     }
 }
 
+// Acquires the session-local Named Mutex or forwards `activation` over the primary Named Pipe.
 pub(crate) fn acquire(
     scope: &SingleInstanceScope,
     activation: &SingleInstanceActivation,

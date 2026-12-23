@@ -351,7 +351,7 @@ impl Drop for PlatformWindowHost {
 }
 
 // Pumps secondary-instance activation payloads onto GPUI's foreground executor, restoring
-// the main window and preserving forwarded arguments for future deep-link dispatch.
+// the main window and logging any forwarded launch arguments.
 fn spawn_activation_pump(
     store: &Entity<AppStore>,
     host: &Rc<PlatformWindowHost>,

@@ -1,5 +1,5 @@
 //! High-performance $O(1)$ in-memory game catalog index with multi-signal process matching,
-//! bidirectional title localization, and overlay merging for future remote/user catalog extensions.
+//! bidirectional title localization, and overlay merging for supplemental catalog bundles.
 
 use crate::normalize::{normalize_game_lookup_key, normalize_match_path, path_matches_suffix};
 use crate::schema::{CatalogBundle, GameEntry, PlatformDenylist, PlatformOs};
@@ -229,7 +229,8 @@ impl GameCatalogIndex {
     /// Merges `overlay` on top of this catalog (overriding entries with matching `id`, appending
     /// new entries, and extending denylist rules) and rebuilds the lookup index.
     ///
-    /// Designed for future remote catalog hot-updates and user-defined local game overrides.
+    /// # Errors
+    /// Returns [`CatalogError::Validation`] if the merged bundle violates any uniqueness or schema invariant.
     pub fn with_overlay(&self, overlay: CatalogBundle) -> Result<Self, CatalogError> {
         let mut merged = self.bundle.clone();
         extend_denylist(&mut merged.denylist.windows, &overlay.denylist.windows);
@@ -292,14 +293,14 @@ impl GameCatalogIndex {
             return None;
         }
 
-        // 1. Storefront AppID match (authoritative even if executable/folder names change).
+        // Match authoritative storefront AppID before filename heuristics.
         if let Some(app_id) = query.steam_app_id
             && let Some(entry) = self.match_steam_app_id(app_id)
         {
             return Some(entry);
         }
 
-        // 2. Disambiguated executable rules (longest path suffix first, then window title fallback).
+        // Evaluate disambiguated executable rules (longest path suffix first, then window title).
         if let Some(rules) = self.ambiguous_exes.get(&(os, exe_lower.clone())) {
             if let Some(path) = path_lower.as_deref() {
                 for rule in rules {
@@ -331,7 +332,7 @@ impl GameCatalogIndex {
             }
         }
 
-        // 3. Unambiguous exact executable name match.
+        // Fall back to unambiguous exact executable name lookup.
         self.exact_exes
             .get(&(os, exe_lower))
             .and_then(|&idx| self.bundle.games.get(idx))
@@ -366,6 +367,7 @@ impl GameCatalogIndex {
         }
     }
 
+    // Selects the pre-indexed denylist bucket for `os`.
     fn denylist_for(&self, os: PlatformOs) -> &DenylistIndex {
         match os {
             PlatformOs::Windows => &self.windows_deny,
@@ -375,6 +377,7 @@ impl GameCatalogIndex {
     }
 }
 
+// Appends non-duplicate denylist entries from `extra` into `target`.
 fn extend_denylist(target: &mut PlatformDenylist, extra: &PlatformDenylist) {
     extend_unique(&mut target.exes, &extra.exes);
     extend_unique(&mut target.exe_prefixes, &extra.exe_prefixes);
@@ -383,6 +386,7 @@ fn extend_denylist(target: &mut PlatformDenylist, extra: &PlatformDenylist) {
     extend_unique(&mut target.path_fragments, &extra.path_fragments);
 }
 
+// Appends items from `extra` into `target`, skipping ASCII case-insensitive duplicates.
 fn extend_unique(target: &mut Vec<String>, extra: &[String]) {
     for item in extra {
         if !target

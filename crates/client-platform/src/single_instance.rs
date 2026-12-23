@@ -1,8 +1,8 @@
 //! Cross-platform single-instance process lock and activation forwarding.
 //!
 //! Ensures only one desktop instance owns a given data-directory scope at a time while
-//! forwarding activation payloads (including CLI arguments for future deep-link handling)
-//! from secondary launches to the running primary instance:
+//! forwarding activation payloads (including secondary CLI arguments) from secondary launches
+//! to the running primary instance:
 //! - **Windows**: session-local Named Mutex (`CreateMutexW`) paired with a local Named Pipe
 //!   (`CreateNamedPipeW` with `PIPE_REJECT_REMOTE_CLIENTS` and overlapped I/O) plus
 //!   `AllowSetForegroundWindow(ASFW_ANY)` so the primary window can focus cleanly.
@@ -25,8 +25,7 @@ pub(crate) const MAX_ACTIVATION_PAYLOAD_BYTES: usize = 64 * 1024;
 
 /// Activation payload sent from a secondary launch attempt to the active primary instance.
 ///
-/// Carries secondary command-line arguments (excluding `argv[0]`) so future deep-link URLs
-/// (such as `zephyrvox://...`) can be dispatched without changing the IPC wire format.
+/// Carries secondary command-line arguments (excluding `argv[0]`) over the local IPC channel.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SingleInstanceActivation {
     /// Command-line arguments passed to the secondary launch (excluding the executable path).
@@ -123,6 +122,7 @@ impl std::fmt::Debug for SingleInstanceGuard {
 }
 
 impl SingleInstanceGuard {
+    // Wraps a platform lock backend and its activation receiver in an RAII ownership guard.
     pub(crate) fn new(
         activations: EventReceiver<SingleInstanceActivation>,
         backend: PlatformLockBackend,
@@ -315,6 +315,7 @@ mod unix_impl {
     const NOTIFY_RETRY_DELAY: Duration = Duration::from_millis(25);
     const STREAM_IO_TIMEOUT: Duration = Duration::from_secs(2);
 
+    // Active file-lock handle, bound socket path, and listener thread owned by the Unix backend.
     #[derive(Debug)]
     struct UnixLockState {
         lock_file: File,
@@ -322,6 +323,7 @@ mod unix_impl {
         join: Option<JoinHandle<()>>,
     }
 
+    // Unix backend holding the advisory lock file and Unix domain socket listener thread.
     #[derive(Debug)]
     pub(crate) struct UnixSingleInstanceBackend {
         shutdown: Arc<AtomicBool>,
@@ -329,6 +331,7 @@ mod unix_impl {
     }
 
     impl UnixSingleInstanceBackend {
+        // Wakes and joins the Unix socket listener, removes the socket file, and releases the lock.
         pub(crate) fn shutdown(&self) {
             self.shutdown.store(true, Ordering::Release);
             let Some(mut state) = self.state.lock().unwrap_or_else(|e| e.into_inner()).take()
@@ -351,6 +354,7 @@ mod unix_impl {
         }
     }
 
+    // Acquires the Unix advisory file lock or forwards `activation` to the running primary socket.
     pub(crate) fn acquire(
         scope: &SingleInstanceScope,
         activation: &SingleInstanceActivation,

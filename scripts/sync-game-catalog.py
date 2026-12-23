@@ -190,7 +190,6 @@ def transform_discord_dataset(
         raw_exes = item.get("executables") or []
         parsed_exes: list[tuple[str, str, str | None]] = []
         seen_exe_keys: set[tuple[str, str, str | None]] = set()
-        conflicts_with_curated = False
 
         for exe in raw_exes:
             if exe.get("is_launcher"):
@@ -208,7 +207,6 @@ def transform_discord_dataset(
             if is_denylisted(denylist, os_name, base, f"/{lower_path}"):
                 continue
             if (os_name, base) in curated_exact_exes and "/" not in lower_path:
-                conflicts_with_curated = True
                 continue
             path_suffix = lower_path if "/" in lower_path else None
             key = (os_name, base, path_suffix)
@@ -216,7 +214,7 @@ def transform_discord_dataset(
                 seen_exe_keys.add(key)
                 parsed_exes.append(key)
 
-        if not parsed_exes or (conflicts_with_curated and not parsed_exes):
+        if not parsed_exes:
             continue
 
         # Filter optional aliases so they never collide with curated or earlier imported entries.
@@ -257,23 +255,28 @@ def transform_discord_dataset(
     games_out: list[dict[str, Any]] = []
     for cand in sorted(candidates, key=lambda c: c["id"]):
         exe_rules: list[dict[str, Any]] = []
+        seen_rules: set[tuple[str, str, str | None, tuple[str, ...]]] = set()
         for os_name, base, path_suffix in cand["parsed_exes"]:
             must_disambiguate = (
                 base in ALWAYS_DISAMBIGUATE_EXES
                 or (os_name, base) in curated_exact_exes
                 or len(basename_owners[(os_name, base)]) > 1
             )
+            # Keep unique basenames unconditional so anti-cheat fallback without full paths still matches.
             rule: dict[str, Any] = {"os": os_name, "name": base}
+            emitted_suffix: str | None = None
+            emitted_titles: tuple[str, ...] = ()
             if must_disambiguate:
                 if path_suffix:
                     rule["path_suffix"] = path_suffix
+                    emitted_suffix = path_suffix
                 else:
                     rule["window_titles"] = [cand["names"]["en"]]
-            elif path_suffix:
-                # Preserve path_suffix on multi-segment paths only when helpful; keep unique
-                # basenames unconditional so anti-cheat fallback without full paths still matches.
-                pass
-            exe_rules.append(rule)
+                    emitted_titles = (cand["names"]["en"],)
+            rule_key = (os_name, base, emitted_suffix, emitted_titles)
+            if rule_key not in seen_rules:
+                seen_rules.add(rule_key)
+                exe_rules.append(rule)
 
         entry: dict[str, Any] = {
             "id": cand["id"],
@@ -318,11 +321,14 @@ def run_self_test(repo_root: Path) -> None:
             "name": "Google Chrome",
             "executables": [{"os": "win32", "name": "chrome.exe"}],
         },
-        # Clean unique game with Chinese translation enrichment.
+        # Clean unique game with duplicate multi-path variants that should collapse into one rule.
         {
             "name": "Slime Rancher 2",
             "aliases": ["SR2"],
-            "executables": [{"os": "win32", "name": "slimerancher2.exe"}],
+            "executables": [
+                {"os": "win32", "name": "bin/x64/slimerancher2.exe"},
+                {"os": "win32", "name": "bin/x86/slimerancher2.exe"},
+            ],
         },
         # Two distinct games sharing a generic exe -> both must be disambiguated.
         {

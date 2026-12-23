@@ -7,63 +7,26 @@
 
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum PlatformOs {
-    Windows,
-    MacOs,
-    Linux,
-}
+#[path = "src/normalize.rs"]
+#[allow(dead_code)]
+mod normalize;
+#[path = "src/schema.rs"]
+#[allow(dead_code)]
+mod schema;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum CatalogTier {
-    #[default]
-    Curated,
-    Imported,
-}
+use normalize::normalize_game_lookup_key;
+use schema::{
+    CatalogBundle, CatalogDenylist, CatalogTier, GameEntry, PlatformDenylist, PlatformOs,
+};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ExecutableRule {
-    os: PlatformOs,
-    name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    path_suffix: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    window_titles: Vec<String>,
-}
-
-impl ExecutableRule {
-    fn is_disambiguated(&self) -> bool {
-        self.path_suffix.is_some() || !self.window_titles.is_empty()
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StoreIds {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    steam: Vec<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct GameEntry {
-    id: String,
-    names: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    aliases: Vec<String>,
-    #[serde(default)]
-    store_ids: StoreIds,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    executables: Vec<ExecutableRule>,
-}
-
+// On-disk JSON shard envelope holding either curated or imported game records.
 #[derive(Debug, Deserialize)]
 struct GamesShardFile {
     version: u32,
@@ -72,6 +35,7 @@ struct GamesShardFile {
     games: Vec<GameEntry>,
 }
 
+// On-disk per-OS denylist grouping exact executables by semantic category.
 #[derive(Debug, Default, Deserialize)]
 struct RawPlatformDenylist {
     #[serde(default)]
@@ -86,6 +50,7 @@ struct RawPlatformDenylist {
     path_fragments: Vec<String>,
 }
 
+// On-disk root denylist JSON file across supported desktop operating systems.
 #[derive(Debug, Default, Deserialize)]
 struct RawDenylistFile {
     version: u32,
@@ -95,29 +60,6 @@ struct RawDenylistFile {
     macos: RawPlatformDenylist,
     #[serde(default)]
     linux: RawPlatformDenylist,
-}
-
-#[derive(Debug, Default, Serialize)]
-struct CompiledPlatformDenylist {
-    exes: Vec<String>,
-    exe_prefixes: Vec<String>,
-    exe_suffixes: Vec<String>,
-    exe_contains: Vec<String>,
-    path_fragments: Vec<String>,
-}
-
-#[derive(Debug, Default, Serialize)]
-struct CompiledDenylist {
-    windows: CompiledPlatformDenylist,
-    macos: CompiledPlatformDenylist,
-    linux: CompiledPlatformDenylist,
-}
-
-#[derive(Debug, Serialize)]
-struct CompiledCatalogBundle {
-    version: u32,
-    denylist: CompiledDenylist,
-    games: Vec<GameEntry>,
 }
 
 fn main() {
@@ -133,7 +75,7 @@ fn main() {
     let denylist = load_and_compile_denylist(&denylist_path);
     let games = load_and_validate_games(&games_dir, &denylist);
 
-    let bundle = CompiledCatalogBundle {
+    let bundle = CatalogBundle {
         version: 1,
         denylist,
         games,
@@ -152,7 +94,8 @@ fn main() {
     fs::write(out_dir.join("catalog.deflate"), compressed).expect("write catalog.deflate");
 }
 
-fn load_and_compile_denylist(path: &Path) -> CompiledDenylist {
+// Parses `denylist.json` and flattens categorized rules into sorted per-OS denylists.
+fn load_and_compile_denylist(path: &Path) -> CatalogDenylist {
     let raw = fs::read_to_string(path)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
     let parsed: RawDenylistFile = serde_json::from_str(&raw)
@@ -165,14 +108,15 @@ fn load_and_compile_denylist(path: &Path) -> CompiledDenylist {
         path.display()
     );
 
-    CompiledDenylist {
+    CatalogDenylist {
         windows: compile_platform_denylist(parsed.windows),
         macos: compile_platform_denylist(parsed.macos),
         linux: compile_platform_denylist(parsed.linux),
     }
 }
 
-fn compile_platform_denylist(raw: RawPlatformDenylist) -> CompiledPlatformDenylist {
+// Deduplicates and normalizes all denylist patterns for a single operating system.
+fn compile_platform_denylist(raw: RawPlatformDenylist) -> PlatformDenylist {
     let mut exes = Vec::new();
     let mut seen = HashSet::new();
     for entries in raw.exes.into_values() {
@@ -186,7 +130,7 @@ fn compile_platform_denylist(raw: RawPlatformDenylist) -> CompiledPlatformDenyli
     }
     exes.sort();
 
-    CompiledPlatformDenylist {
+    PlatformDenylist {
         exes,
         exe_prefixes: normalize_list(raw.exe_prefixes, false),
         exe_suffixes: normalize_list(raw.exe_suffixes, false),
@@ -195,6 +139,7 @@ fn compile_platform_denylist(raw: RawPlatformDenylist) -> CompiledPlatformDenyli
     }
 }
 
+// Lowercases, deduplicates, sorts, and optionally normalizes path separators in pattern lists.
 fn normalize_list(items: Vec<String>, normalize_slashes: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -212,7 +157,8 @@ fn normalize_list(items: Vec<String>, normalize_slashes: bool) -> Vec<String> {
     out
 }
 
-fn load_and_validate_games(games_dir: &Path, denylist: &CompiledDenylist) -> Vec<GameEntry> {
+// Loads all game shards, merges `curated` over `imported`, and validates global uniqueness invariants.
+fn load_and_validate_games(games_dir: &Path, denylist: &CatalogDenylist) -> Vec<GameEntry> {
     let mut shard_paths: Vec<PathBuf> = fs::read_dir(games_dir)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", games_dir.display()))
         .filter_map(|entry| {
@@ -313,7 +259,7 @@ fn load_and_validate_games(games_dir: &Path, denylist: &CompiledDenylist) -> Vec
         // Validate unique normalized aliases across distinct games.
         let mut entry_keys = HashSet::new();
         for name in game.names.values() {
-            let key = normalize_lookup_key(name);
+            let key = normalize_game_lookup_key(name);
             assert!(
                 !key.is_empty(),
                 "game `{}` has name `{name}` that normalizes to empty",
@@ -322,7 +268,7 @@ fn load_and_validate_games(games_dir: &Path, denylist: &CompiledDenylist) -> Vec
             entry_keys.insert(key);
         }
         for alias in &game.aliases {
-            let key = normalize_lookup_key(alias);
+            let key = normalize_game_lookup_key(alias);
             assert!(
                 !key.is_empty(),
                 "game `{}` has alias `{alias}` that normalizes to empty",
@@ -377,6 +323,7 @@ fn load_and_validate_games(games_dir: &Path, denylist: &CompiledDenylist) -> Vec
     final_games
 }
 
+// Normalizes and validates one game record against tier-specific schema requirements.
 fn validate_single_entry(game: &mut GameEntry, tier: CatalogTier, path: &Path) {
     assert!(
         !game.id.is_empty()
@@ -428,41 +375,4 @@ fn validate_single_entry(game: &mut GameEntry, tier: CatalogTier, path: &Path) {
             );
         }
     }
-}
-
-fn is_cjk_punctuation(ch: char) -> bool {
-    matches!(
-        ch,
-        '：' | '·'
-            | '—'
-            | '－'
-            | '（'
-            | '）'
-            | '《'
-            | '》'
-            | '「'
-            | '」'
-            | '【'
-            | '】'
-            | '、'
-            | '。'
-            | '，'
-            | '！'
-            | '？'
-    )
-}
-
-fn normalize_lookup_key(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(ch, '™' | '®' | '©') {
-            continue;
-        }
-        if ch.is_ascii_alphanumeric() {
-            out.push(ch.to_ascii_lowercase());
-        } else if !ch.is_ascii() && !ch.is_whitespace() && !is_cjk_punctuation(ch) {
-            out.push(ch);
-        }
-    }
-    out
 }

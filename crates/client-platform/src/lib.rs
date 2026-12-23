@@ -191,8 +191,9 @@ impl PlatformBundle {
         self.shutdown_runtime_listeners();
     }
 
-    /// Shuts down backend runtime listeners owned by [`ClientRuntime`] implementations,
-    /// leaving desktop-shell services (`SystemTray` and `GlobalHotkeyService`) to the window host.
+    /// Shuts down backend runtime listeners owned by [`client_core::runtime::ClientRuntime`]
+    /// implementations, leaving desktop-shell services (`SystemTray` and `GlobalHotkeyService`)
+    /// to the window host.
     pub fn shutdown_runtime_listeners(&self) {
         self.audio_devices.shutdown();
         self.desktop_capture.shutdown();

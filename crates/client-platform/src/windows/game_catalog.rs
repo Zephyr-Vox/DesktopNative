@@ -120,7 +120,7 @@ impl GameCatalog {
             .as_ref()
             .and_then(|(_, manifest)| manifest.as_ref()?.app_id);
 
-        // 1. Unified catalog match (Steam AppID -> disambiguated path/window rules -> exact EXE).
+        // Query the unified catalog first (Steam AppID, disambiguated path/window rules, then exact EXE).
         if let Some(entry) = self.shared.match_process(&ProcessQuery {
             os: Some(PlatformOs::Windows),
             exe_name: &exe_lower,
@@ -135,7 +135,7 @@ impl GameCatalog {
             });
         }
 
-        // 2. Steam library directory fallback (`...\steamapps\common\<GameDir>\...`).
+        // Fall back to Steam library manifest or directory name (`...\steamapps\common\<GameDir>\...`).
         if let Some((install_dir, manifest)) = steam_entry {
             let resolved = manifest
                 .map(|m| m.name)
@@ -151,7 +151,7 @@ impl GameCatalog {
             }
         }
 
-        // 3. Epic Games manifest install prefix match.
+        // Match against locally installed Epic Games manifest paths.
         if let Some(display) = self.match_epic_install(&path_lower) {
             let canonical = self.canonicalize_display_name(&display);
             return Some(ForegroundGameObservation {
@@ -161,7 +161,7 @@ impl GameCatalog {
             });
         }
 
-        // 4. Xbox / PC Game Pass (`MicrosoftGame.config` or `\XboxGames\<GameName>`).
+        // Match Xbox / PC Game Pass installs (`MicrosoftGame.config` or `\XboxGames\<GameName>`).
         if let Some(xbox_name) =
             find_microsoft_game_config_name(exe_path).or_else(|| extract_xbox_games_dir(exe_path))
         {
@@ -173,7 +173,7 @@ impl GameCatalog {
             });
         }
 
-        // 5. Known publisher game folders (`\Riot Games\<Dir>`, `\HoYoPlay\games\<Dir>`, etc.).
+        // Match known publisher game folders (`\Riot Games\<Dir>`, `\HoYoPlay\games\<Dir>`, etc.).
         if let Some(folder_name) = extract_publisher_game_dir(&path_lower) {
             let resolved =
                 read_pe_display_name(exe_path).unwrap_or_else(|| sanitize_title(&folder_name));
@@ -187,7 +187,7 @@ impl GameCatalog {
             }
         }
 
-        // 6. Packaged game engine runtimes (Unreal `*-Win64-Shipping.exe` / Unity `UnityPlayer.dll`).
+        // Identify packaged game engine runtimes (Unreal `*-Win64-Shipping.exe` / Unity `UnityPlayer.dll`).
         if is_packaged_game_runtime(exe_path, &exe_lower) {
             let resolved = read_pe_display_name(exe_path)
                 .or_else(|| fallback_name_from_exe_stem(exe_name))

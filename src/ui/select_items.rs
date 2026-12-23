@@ -1,5 +1,5 @@
-//! Reusable searchable [`Select`] option types and list builders for scopes, members, roles,
-//! and channel groups across Server Settings and modal dialogs.
+//! Reusable searchable [`gpui_kit::component::select::Select`] option types and list builders
+//! for scopes, members, roles, and channel groups across Server Settings and modal dialogs.
 
 use crate::ui::components::IconLabel;
 use client_core::model::{

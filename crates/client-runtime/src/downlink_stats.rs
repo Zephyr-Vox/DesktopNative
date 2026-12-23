@@ -35,6 +35,7 @@ impl DownlinkStatsSnapshot {
     }
 }
 
+// One-second ring-buffer slot aggregating downlink packet and payload byte counts.
 #[derive(Debug, Clone, Copy, Default)]
 struct Bucket {
     second_index: Option<u64>,
@@ -43,6 +44,7 @@ struct Bucket {
     bytes: u64,
 }
 
+// Per-`(speaker_id, stream_type)` sequence tracking state for gap and re-baseline detection.
 #[derive(Debug, Clone, Copy)]
 struct StreamState {
     wire_epoch: u16,

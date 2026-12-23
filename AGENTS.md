@@ -25,7 +25,7 @@
 # 提交规范
 
 - 提交标题统一使用英文 Conventional Commits 格式 `<type>(<scope>): <English description>`，例如 `feat(ui): implement voice channel tree and double-click join`
-- `type` 使用 `feat`、`fix`、`refactor`、`docs`、`chore` 等类型；测试、构建、持续集成和性能优化可分别使用 `test`、`build`、`ci`、`perf`
+- `type` 使用 `feat`、`fix`、`refactor`、`style`、`docs`、`chore` 等类型；测试、构建、持续集成和性能优化可分别使用 `test`、`build`、`ci`、`perf`
 - `scope` 必填，使用简短的英文模块或领域名称，例如 `ui`、`model`、`mock`、`i18n`、`design`、`spec`、`architecture`
 - 描述使用简洁英文祈使句，与 `CommunityServer` 提交风格保持一致
 - 单次提交聚焦一个逻辑变更；完成实现与校验后先给出拟定提交信息，待确认后再执行提交
