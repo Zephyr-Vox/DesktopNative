@@ -409,7 +409,9 @@ fn fnv1a_128_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{LocalUserAudio, LogLevelPreference, SnowflakeId, UiScalePreference};
+    use crate::model::{
+        LocalUserAudio, LogLevelPreference, SnowflakeId, UiScalePreference, WindowGeometry,
+    };
 
     fn entry(url: &str, name: Option<&str>, privacy: ActivityPrivacy) -> SyncedServerEntry {
         let card = ServerCard::parse(url).expect("valid card");
@@ -421,6 +423,11 @@ mod tests {
         let mut source = ClientSettings {
             theme: ThemePreference::Light,
             ui_scale: UiScalePreference::Scale200,
+            window_geometry: Some(WindowGeometry {
+                width: 1920.0,
+                height: 1080.0,
+                maximized: true,
+            }),
             locale: Some("zh-CN".into()),
             close_window_behavior: CloseWindowBehavior::HideToTray,
             last_close_action: CloseWindowAction::HideToTray,
@@ -447,6 +454,11 @@ mod tests {
 
         let mut target = ClientSettings {
             ui_scale: UiScalePreference::Scale125,
+            window_geometry: Some(WindowGeometry {
+                width: 1520.0,
+                height: 860.0,
+                maximized: false,
+            }),
             active_server_id: Some("srv-target".into()),
             log_level: LogLevelPreference::Info,
             hide_startup_console: true,
@@ -484,6 +496,14 @@ mod tests {
 
         // Machine-local fields must stay untouched.
         assert_eq!(target.ui_scale, UiScalePreference::Scale125);
+        assert_eq!(
+            target.window_geometry,
+            Some(WindowGeometry {
+                width: 1520.0,
+                height: 860.0,
+                maximized: false,
+            })
+        );
         assert_eq!(target.audio.input_device, "pulse-target-mic");
         assert_eq!(target.audio.output_device, "pulse-target-spk");
         assert_eq!(target.active_server_id.as_deref(), Some("srv-target"));

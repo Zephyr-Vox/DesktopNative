@@ -6,6 +6,9 @@
 //! change.
 
 use crate::fonts::BASE_FONT_SIZE_PX;
+use client_core::model::{
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
@@ -75,10 +78,10 @@ fn settings_select_menu_max_h_for_rem(rem: Pixels) -> Pixels {
 // ---------------------------------------------------------------------------
 
 /// Default initial desktop window width (`1440px`) on startup.
-pub const WINDOW_DEFAULT_WIDTH: Pixels = px(1440.);
+pub const WINDOW_DEFAULT_WIDTH: Pixels = px(DEFAULT_WINDOW_WIDTH);
 
 /// Default initial desktop window height (`800px`) on startup.
-pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
+pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(DEFAULT_WINDOW_HEIGHT);
 
 /// Minimum desktop window width (`1360px`) derived from the widest 100%-scale layouts:
 /// - Main 3-column workspace (`64 + 256 + 272 = 592px`) plus the full floating voice
@@ -90,12 +93,12 @@ pub const WINDOW_DEFAULT_HEIGHT: Pixels = px(800.);
 ///
 /// Leaves comfortable headroom on `1366px+` laptop panels and standard desktop displays while
 /// preserving margin for Linux X11 client-side shadow insets (`40px` horizontal).
-pub const WINDOW_MIN_WIDTH: Pixels = px(1360.);
+pub const WINDOW_MIN_WIDTH: Pixels = px(MIN_WINDOW_WIDTH);
 
 /// Minimum desktop window height (`720px`) guaranteeing onboarding forms, native modal dialogs,
 /// voice flyouts, and the 3-column Channels editor fit cleanly across Windows, macOS, Wayland,
 /// and Linux X11 CSD frames.
-pub const WINDOW_MIN_HEIGHT: Pixels = px(720.);
+pub const WINDOW_MIN_HEIGHT: Pixels = px(MIN_WINDOW_HEIGHT);
 
 /// Unified height for primary panel headers across the workspace and settings overlays (`48px` at 100%).
 pub const HEADER_HEIGHT: Rems = ui_rem(48.);

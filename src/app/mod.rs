@@ -206,6 +206,7 @@ pub struct AppStore {
     pub(super) debug_panel_open: bool,
     pub(super) theme_mode: ThemeMode,
     pub(super) ui_scale: UiScalePreference,
+    pub(super) window_geometry: Option<WindowGeometry>,
     pub(super) locale: AppLocale,
     pub(super) persisted_locale: Option<String>,
     pub(super) close_window_behavior: CloseWindowBehavior,
@@ -365,6 +366,7 @@ impl AppStore {
             debug_panel_open: false,
             theme_mode: theme_preference_to_mode(settings.theme),
             ui_scale: settings.ui_scale,
+            window_geometry: settings.window_geometry,
             locale: initial_locale,
             persisted_locale: settings.locale,
             close_window_behavior: settings.close_window_behavior,
@@ -846,6 +848,7 @@ impl AppStore {
         let mut settings = ClientSettings {
             theme: theme_mode_to_preference(self.theme_mode),
             ui_scale: self.ui_scale,
+            window_geometry: self.window_geometry,
             locale: self.persisted_locale.clone(),
             close_window_behavior: self.close_window_behavior,
             last_close_action: self.last_close_action,
@@ -1765,6 +1768,26 @@ impl AppStore {
     /// Returns the active device-local desktop UI scale preference.
     pub fn ui_scale(&self) -> UiScalePreference {
         self.ui_scale
+    }
+
+    /// Returns the persisted device-local main window size and maximized state, if recorded.
+    pub fn window_geometry(&self) -> Option<WindowGeometry> {
+        self.window_geometry
+    }
+
+    /// Updates the device-local main window geometry and schedules a local settings save.
+    ///
+    /// Does not emit a GPUI view notification because window resize events already drive layout
+    /// invalidation, and never triggers ZephyrPass cloud sync.
+    pub fn set_window_geometry(&mut self, geometry: WindowGeometry) {
+        let Some(normalized) = geometry.normalized() else {
+            return;
+        };
+        if self.window_geometry == Some(normalized) {
+            return;
+        }
+        self.window_geometry = Some(normalized);
+        self.persist_settings();
     }
 
     /// Returns the active UI locale.

@@ -9,8 +9,10 @@ use crate::fonts::apply_global_typography;
 use crate::i18n::{AppLocale, set_app_locale};
 use crate::ui::RootView;
 use crate::ui::dialogs::handle_window_close_request;
-use crate::ui::tokens::{
-    WINDOW_DEFAULT_HEIGHT, WINDOW_DEFAULT_WIDTH, WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH,
+use crate::ui::tokens::{WINDOW_MIN_HEIGHT, WINDOW_MIN_WIDTH};
+use client_core::model::{
+    DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    WindowGeometry,
 };
 use client_core::runtime::{EventReceiver, RuntimeChannels, RuntimeHandle, event_channel};
 use client_platform::{
@@ -19,8 +21,8 @@ use client_platform::{
 };
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, QuitMode, Size, Task,
-    Window, WindowBounds, WindowDecorations, WindowOptions,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity, Global, Pixels, QuitMode, Size,
+    Task, Window, WindowBounds, WindowDecorations, WindowOptions, px,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -174,6 +176,9 @@ impl DesktopSession {
                 // Cancel the activation pump first so late secondary launches cannot reopen
                 // a window while the session is tearing down.
                 session.activation_pump.take();
+                session
+                    .host
+                    .capture_main_window_geometry(&session.store, cx);
                 let runtime = session.store.read(cx).runtime_handle();
                 session.store.read(cx).flush_settings();
                 session.host.shutdown();
@@ -315,6 +320,19 @@ impl PlatformWindowHost {
         }
     }
 
+    /// Snapshots the currently open main window's geometry into `store`, if a window exists.
+    pub fn capture_main_window_geometry(&self, store: &Entity<AppStore>, cx: &mut App) {
+        let existing = self
+            .main_window
+            .borrow()
+            .filter(|handle| cx.windows().contains(handle));
+        if let Some(handle) = existing {
+            let _ = handle.update(cx, |_, window, cx| {
+                record_window_geometry(store, window, cx);
+            });
+        }
+    }
+
     /// Stops tray and hotkey event pumps and tears down both native services idempotently.
     pub fn shutdown(&self) {
         self.tray_active.set(false);
@@ -420,13 +438,9 @@ impl DesktopWindowHost for PlatformWindowHost {
             return;
         }
 
-        let bounds = Bounds::centered(
-            None,
-            Size::new(WINDOW_DEFAULT_WIDTH, WINDOW_DEFAULT_HEIGHT),
-            cx,
-        );
+        let window_bounds = resolve_initial_window_bounds(store.read(cx).window_geometry(), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             window_min_size: Some(Size::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("com.zephyrvox.client".to_string()),
@@ -527,6 +541,119 @@ impl DesktopWindowHost for PlatformWindowHost {
             gate.resume(Instant::now());
         }
         self.hotkey_gate.set(gate);
+    }
+}
+
+// Minimum fraction of `MIN_WINDOW_*` accepted when reading transient platform window bounds.
+// Filters out collapsed/0x0 intermediate states emitted during minimize or teardown.
+const CAPTURE_SANITY_MIN_WIDTH: f32 = MIN_WINDOW_WIDTH * 0.5;
+const CAPTURE_SANITY_MIN_HEIGHT: f32 = MIN_WINDOW_HEIGHT * 0.5;
+
+// Resolves the initial logical window size and maximized state from persisted local geometry,
+// clamping oversized saved dimensions to the active display when available.
+fn resolve_window_size(
+    saved: Option<WindowGeometry>,
+    display_size: Option<Size<Pixels>>,
+) -> (Size<Pixels>, bool) {
+    let (mut width, mut height, maximized) = match saved.and_then(WindowGeometry::normalized) {
+        Some(geometry) => (geometry.width, geometry.height, geometry.maximized),
+        None => (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT, false),
+    };
+
+    if let Some(display) = display_size {
+        let display_w = f32::from(display.width);
+        let display_h = f32::from(display.height);
+        if display_w.is_finite() && display_w >= MIN_WINDOW_WIDTH {
+            width = width.min(display_w.floor());
+        }
+        if display_h.is_finite() && display_h >= MIN_WINDOW_HEIGHT {
+            height = height.min(display_h.floor());
+        }
+    }
+
+    (Size::new(px(width), px(height)), maximized)
+}
+
+// Computes centered startup/reopen [`WindowBounds`] from persisted device-local geometry.
+fn resolve_initial_window_bounds(saved: Option<WindowGeometry>, cx: &App) -> WindowBounds {
+    let display_size = cx.primary_display().map(|display| display.bounds().size);
+    let (size, maximized) = resolve_window_size(saved, display_size);
+    let bounds = Bounds::centered(None, size, cx);
+    if maximized {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    }
+}
+
+// Projects a GPUI [`WindowBounds`] snapshot into a normalized [`WindowGeometry`], preserving the
+// previous windowed restore dimensions across maximized transitions and ignoring hidden/minimized
+// or fullscreen states.
+fn capture_window_geometry_from_bounds(
+    bounds: WindowBounds,
+    visible: bool,
+    previous: Option<WindowGeometry>,
+) -> Option<WindowGeometry> {
+    if !visible {
+        return None;
+    }
+
+    let is_sane = |size: Size<Pixels>| {
+        let w = f32::from(size.width);
+        let h = f32::from(size.height);
+        w.is_finite()
+            && h.is_finite()
+            && w >= CAPTURE_SANITY_MIN_WIDTH
+            && h >= CAPTURE_SANITY_MIN_HEIGHT
+    };
+
+    match bounds {
+        WindowBounds::Windowed(rect) => {
+            if !is_sane(rect.size) {
+                return None;
+            }
+            WindowGeometry {
+                width: f32::from(rect.size.width),
+                height: f32::from(rect.size.height),
+                maximized: false,
+            }
+            .normalized()
+        }
+        WindowBounds::Maximized(rect) => {
+            // Preserve the last known windowed restore size when already tracked so platforms
+            // whose maximized bounds report screen size (such as Linux X11) do not clobber the
+            // user's un-maximized dimensions.
+            let (width, height) = if let Some(prev) = previous.and_then(WindowGeometry::normalized)
+            {
+                (prev.width, prev.height)
+            } else if is_sane(rect.size) {
+                (f32::from(rect.size.width), f32::from(rect.size.height))
+            } else {
+                (DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT)
+            };
+            WindowGeometry {
+                width,
+                height,
+                maximized: true,
+            }
+            .normalized()
+        }
+        WindowBounds::Fullscreen(_) => None,
+    }
+}
+
+/// Captures `window`'s current logical size and maximized state into `store` for local persistence.
+pub(crate) fn record_window_geometry(store: &Entity<AppStore>, window: &Window, cx: &mut App) {
+    let previous = store.read(cx).window_geometry();
+    let Some(next) = capture_window_geometry_from_bounds(
+        window.window_bounds(),
+        window.visibility().is_visible(),
+        previous,
+    ) else {
+        return;
+    };
+    if previous != Some(next) {
+        store.update(cx, |store, _| store.set_window_geometry(next));
     }
 }
 
@@ -680,5 +807,111 @@ mod tests {
             now + HOTKEY_RESUME_COOLDOWN + Duration::from_millis(1)
         ));
         assert_eq!(gate, HotkeyGate::Active);
+    }
+
+    #[test]
+    fn resolve_window_size_uses_defaults_saved_values_and_display_clamping() {
+        // Default dimensions when nothing is persisted.
+        assert_eq!(
+            resolve_window_size(None, Some(Size::new(px(1920.), px(1080.)))),
+            (
+                Size::new(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
+                false
+            )
+        );
+
+        // Restores saved size and maximized state verbatim when within display bounds.
+        let saved = WindowGeometry {
+            width: 1680.0,
+            height: 960.0,
+            maximized: true,
+        };
+        assert_eq!(
+            resolve_window_size(Some(saved), Some(Size::new(px(2560.), px(1440.)))),
+            (Size::new(px(1680.), px(960.)), true)
+        );
+
+        // Caps a large saved window to fit a smaller monitor while staying above minimum size.
+        let saved_4k = WindowGeometry {
+            width: 2560.0,
+            height: 1440.0,
+            maximized: false,
+        };
+        assert_eq!(
+            resolve_window_size(Some(saved_4k), Some(Size::new(px(1920.), px(1080.)))),
+            (Size::new(px(1920.), px(1080.)), false)
+        );
+
+        // Falls back to minimum supported size when persisted bounds are undersized.
+        let tiny = WindowGeometry {
+            width: 800.0,
+            height: 600.0,
+            maximized: false,
+        };
+        assert_eq!(
+            resolve_window_size(Some(tiny), Some(Size::new(px(1920.), px(1080.)))),
+            (
+                Size::new(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)),
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn capture_window_geometry_preserves_restore_size_and_ignores_hidden_or_transient_states() {
+        let windowed_rect = Bounds::new(Default::default(), Size::new(px(1640.4), px(920.6)));
+        let captured =
+            capture_window_geometry_from_bounds(WindowBounds::Windowed(windowed_rect), true, None);
+        assert_eq!(
+            captured,
+            Some(WindowGeometry {
+                width: 1640.0,
+                height: 921.0,
+                maximized: false,
+            })
+        );
+
+        // Maximizing retains the previously tracked windowed restore size.
+        let screen_rect = Bounds::new(Default::default(), Size::new(px(2560.), px(1440.)));
+        let maximized = capture_window_geometry_from_bounds(
+            WindowBounds::Maximized(screen_rect),
+            true,
+            captured,
+        );
+        assert_eq!(
+            maximized,
+            Some(WindowGeometry {
+                width: 1640.0,
+                height: 921.0,
+                maximized: true,
+            })
+        );
+
+        // Minimized/hidden windows must not overwrite saved maximized or windowed geometry.
+        assert_eq!(
+            capture_window_geometry_from_bounds(
+                WindowBounds::Windowed(windowed_rect),
+                false,
+                maximized
+            ),
+            None
+        );
+
+        // Tiny collapsed bounds emitted transiently during teardown are ignored.
+        let collapsed = Bounds::new(Default::default(), Size::new(px(0.), px(0.)));
+        assert_eq!(
+            capture_window_geometry_from_bounds(WindowBounds::Windowed(collapsed), true, captured),
+            None
+        );
+
+        // Fullscreen does not overwrite normal startup geometry.
+        assert_eq!(
+            capture_window_geometry_from_bounds(
+                WindowBounds::Fullscreen(screen_rect),
+                true,
+                captured
+            ),
+            None
+        );
     }
 }

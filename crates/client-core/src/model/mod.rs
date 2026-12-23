@@ -32,8 +32,9 @@ pub use server_card::{
     ServerCard, ServerCardError, is_valid_server_id, normalize_base_path, normalize_fingerprint,
 };
 pub use settings::{
-    ClientSettings, DEFAULT_HIDE_STARTUP_CONSOLE, LogLevelPreference, ThemePreference,
-    UiScalePreference, UpdateSourcePreference,
+    ClientSettings, DEFAULT_HIDE_STARTUP_CONSOLE, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH,
+    LogLevelPreference, MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
+    ThemePreference, UiScalePreference, UpdateSourcePreference, WindowGeometry,
 };
 use std::collections::{BTreeMap, BTreeSet};
 pub use sync::{

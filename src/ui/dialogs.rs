@@ -1203,6 +1203,7 @@ fn apply_close_window_action(
     window: &mut Window,
     cx: &mut App,
 ) {
+    crate::platform::record_window_geometry(store, window, cx);
     with_store(store, cx, |s, cx| {
         s.set_close_dialog_open(false, cx);
         s.record_close_choice(action, remember, cx);

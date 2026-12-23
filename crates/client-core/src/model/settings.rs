@@ -199,6 +199,63 @@ impl<'de> Deserialize<'de> for UpdateSourcePreference {
 /// Default setting for hiding the OS console window launched with the desktop binary on Windows.
 pub const DEFAULT_HIDE_STARTUP_CONSOLE: bool = true;
 
+/// Default initial desktop window logical width (`1440px`) on first launch.
+pub const DEFAULT_WINDOW_WIDTH: f32 = 1440.0;
+
+/// Default initial desktop window logical height (`800px`) on first launch.
+pub const DEFAULT_WINDOW_HEIGHT: f32 = 800.0;
+
+/// Minimum supported desktop window logical width (`1360px`).
+pub const MIN_WINDOW_WIDTH: f32 = 1360.0;
+
+/// Minimum supported desktop window logical height (`720px`).
+pub const MIN_WINDOW_HEIGHT: f32 = 720.0;
+
+/// Upper sanity bound for persisted desktop window logical width (`7680px` / 8K).
+pub const MAX_WINDOW_WIDTH: f32 = 7680.0;
+
+/// Upper sanity bound for persisted desktop window logical height (`4320px` / 8K).
+pub const MAX_WINDOW_HEIGHT: f32 = 4320.0;
+
+/// Device-local persisted main window logical dimensions and maximized state.
+///
+/// Intentionally excluded from [`crate::model::SyncedSettingsPayload`] because display resolutions
+/// and DPI scaling differ across machines.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    /// Logical windowed width in device-independent pixels.
+    pub width: f32,
+    /// Logical windowed height in device-independent pixels.
+    pub height: f32,
+    /// Whether the window should reopen maximized while retaining `(width, height)` as its
+    /// un-maximized restore size.
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+impl WindowGeometry {
+    /// Validates, rounds to integer logical pixels, and clamps dimensions to supported bounds.
+    ///
+    /// Returns `None` when either dimension is non-finite or non-positive.
+    pub fn normalized(self) -> Option<Self> {
+        if !self.width.is_finite()
+            || !self.height.is_finite()
+            || self.width <= 0.0
+            || self.height <= 0.0
+        {
+            return None;
+        }
+        Some(Self {
+            width: self.width.round().clamp(MIN_WINDOW_WIDTH, MAX_WINDOW_WIDTH),
+            height: self
+                .height
+                .round()
+                .clamp(MIN_WINDOW_HEIGHT, MAX_WINDOW_HEIGHT),
+            maximized: self.maximized,
+        })
+    }
+}
+
 /// Complete client-local preferences persisted across restarts in `settings.json`.
 ///
 /// Server-scoped account data (profiles, avatars, roles) lives on each community server, while
@@ -211,6 +268,9 @@ pub struct ClientSettings {
     pub theme: ThemePreference,
     /// Device-local UI scale factor (`100%`, `125%`, `150%`, or `200%`; not cloud-synced).
     pub ui_scale: UiScalePreference,
+    /// Device-local persisted main window size and maximized state (not cloud-synced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_geometry: Option<WindowGeometry>,
     /// Explicit BCP 47 locale tag (`"en"` or `"zh-CN"`), or `None` to follow OS detection.
     pub locale: Option<String>,
     /// Main window close behavior (`Ask`, `HideToTray`, or `Quit`).
@@ -244,6 +304,7 @@ impl Default for ClientSettings {
         Self {
             theme: ThemePreference::Dark,
             ui_scale: UiScalePreference::default(),
+            window_geometry: None,
             locale: None,
             close_window_behavior: CloseWindowBehavior::default(),
             last_close_action: CloseWindowAction::default(),
@@ -344,6 +405,7 @@ impl ClientSettings {
         }
         crate::model::sanitize_desktop_quick_sources(&mut self.audio.desktop_quick_sources);
         self.recording.sanitize();
+        self.window_geometry = self.window_geometry.and_then(WindowGeometry::normalized);
         for server_map in self.user_audio.values_mut() {
             server_map.retain(|_, mix| {
                 mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);
@@ -669,5 +731,93 @@ mod tests {
         let missing: ClientSettings =
             serde_json::from_str(r#"{}"#).expect("default missing ui_scale");
         assert_eq!(missing.ui_scale, UiScalePreference::Scale100);
+    }
+
+    #[test]
+    fn window_geometry_round_trips_and_sanitizes_invalid_bounds() {
+        let mut settings = ClientSettings::default();
+        assert_eq!(settings.window_geometry, None);
+
+        // Omitted from JSON when unset.
+        let default_json = serde_json::to_string(&settings).expect("serialize default settings");
+        assert!(!default_json.contains("window_geometry"));
+
+        settings.window_geometry = Some(WindowGeometry {
+            width: 1728.4,
+            height: 972.6,
+            maximized: true,
+        });
+        settings.sanitize();
+        assert_eq!(
+            settings.window_geometry,
+            Some(WindowGeometry {
+                width: 1728.0,
+                height: 973.0,
+                maximized: true,
+            })
+        );
+
+        let json = serde_json::to_string(&settings).expect("serialize settings");
+        let decoded: ClientSettings = serde_json::from_str(&json).expect("deserialize settings");
+        assert_eq!(decoded.window_geometry, settings.window_geometry);
+
+        // Clamps undersized and oversized dimensions while preserving maximized flag.
+        assert_eq!(
+            WindowGeometry {
+                width: 640.0,
+                height: 480.0,
+                maximized: false,
+            }
+            .normalized(),
+            Some(WindowGeometry {
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+                maximized: false,
+            })
+        );
+        assert_eq!(
+            WindowGeometry {
+                width: 99_999.0,
+                height: 50_000.0,
+                maximized: true,
+            }
+            .normalized(),
+            Some(WindowGeometry {
+                width: MAX_WINDOW_WIDTH,
+                height: MAX_WINDOW_HEIGHT,
+                maximized: true,
+            })
+        );
+
+        // Drops NaN, Inf, zero, and negative sizes.
+        for bad in [
+            WindowGeometry {
+                width: f32::NAN,
+                height: 800.0,
+                maximized: false,
+            },
+            WindowGeometry {
+                width: 1440.0,
+                height: f32::INFINITY,
+                maximized: false,
+            },
+            WindowGeometry {
+                width: 0.0,
+                height: 800.0,
+                maximized: false,
+            },
+            WindowGeometry {
+                width: 1440.0,
+                height: -10.0,
+                maximized: true,
+            },
+        ] {
+            let mut s = ClientSettings {
+                window_geometry: Some(bad),
+                ..ClientSettings::default()
+            };
+            s.sanitize();
+            assert_eq!(s.window_geometry, None);
+        }
     }
 }

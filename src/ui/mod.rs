@@ -126,6 +126,9 @@ impl RootView {
                 with_store(&this.store, cx, |s, cx| s.on_window_deactivated(cx));
             }
         });
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            crate::platform::record_window_geometry(&this.store, window, cx);
+        });
 
         Self {
             store,
@@ -136,7 +139,13 @@ impl RootView {
             server_settings,
             member_search_input,
             last_locale: locale,
-            _subscriptions: vec![store_sub, telemetry_sub, search_sub, activation_sub],
+            _subscriptions: vec![
+                store_sub,
+                telemetry_sub,
+                search_sub,
+                activation_sub,
+                bounds_sub,
+            ],
         }
     }
 
