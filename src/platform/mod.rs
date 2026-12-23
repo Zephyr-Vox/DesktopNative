@@ -14,8 +14,8 @@ use crate::ui::tokens::{
 };
 use client_core::runtime::{EventReceiver, RuntimeChannels, RuntimeHandle, event_channel};
 use client_platform::{
-    GlobalHotkeyService, HotkeyBindings, HotkeyEvent, PlatformBundle, SystemTray, TrayAction,
-    TrayState,
+    GlobalHotkeyService, HotkeyBindings, HotkeyEvent, PlatformBundle, SingleInstanceActivation,
+    SingleInstanceGuard, SystemTray, TrayAction, TrayState,
 };
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::{
@@ -116,6 +116,8 @@ pub trait DesktopWindowHost: 'static {
 pub struct DesktopSession {
     store: Entity<AppStore>,
     host: Rc<PlatformWindowHost>,
+    single_instance: Option<SingleInstanceGuard>,
+    activation_pump: Option<Task<()>>,
 }
 
 impl Global for DesktopSession {}
@@ -123,10 +125,12 @@ impl Global for DesktopSession {}
 impl DesktopSession {
     /// Launches the resident desktop session: configures `QuitMode::Explicit`, constructs the
     /// platform window host and active runtime, anchors [`AppStore`] in GPUI globals, starts
-    /// native tray and global hotkey bridges, opens the initial window, and binds exit cleanup.
+    /// native tray, global hotkey, and single-instance activation bridges, opens the initial
+    /// window, and binds exit cleanup.
     pub fn launch(
         platform: PlatformBundle,
         initial_locale: AppLocale,
+        single_instance: Option<SingleInstanceGuard>,
         spawn_runtime: impl FnOnce(PlatformBundle) -> (RuntimeHandle, RuntimeChannels),
         cx: &mut App,
     ) {
@@ -148,29 +152,43 @@ impl DesktopSession {
         set_app_locale(effective_locale);
 
         let store = cx.new(|cx| AppStore::new(runtime, channels, host_trait, effective_locale, cx));
+        let activation_pump = single_instance
+            .as_ref()
+            .and_then(SingleInstanceGuard::take_activations)
+            .map(|rx| spawn_activation_pump(&store, &host, rx, cx));
         cx.set_global(Self {
             store: store.clone(),
             host: Rc::clone(&host),
+            single_instance,
+            activation_pump,
         });
 
         cx.on_app_quit(move |cx| {
-            let shutdown_runtime = if cx.has_global::<Self>() {
-                let session = cx.remove_global::<Self>();
+            let (shutdown_runtime, single_instance) = if cx.has_global::<Self>() {
+                let mut session = cx.remove_global::<Self>();
                 tracing::debug!(
                     target: "desktop_native::platform",
                     store = ?session.store.entity_id(),
                     "shutting down resident desktop session"
                 );
+                // Cancel the activation pump first so late secondary launches cannot reopen
+                // a window while the session is tearing down.
+                session.activation_pump.take();
                 let runtime = session.store.read(cx).runtime_handle();
                 session.store.read(cx).flush_settings();
                 session.host.shutdown();
-                Some(runtime)
+                (Some(runtime), session.single_instance.take())
             } else {
-                None
+                (None, None)
             };
             async move {
                 if let Some(runtime) = shutdown_runtime {
                     runtime.shutdown().await;
+                }
+                // Release the single-instance lock only after runtime shutdown finishes so a
+                // relaunched instance never overlaps with teardown or persistence flushes.
+                if let Some(guard) = single_instance {
+                    guard.shutdown();
                 }
             }
         })
@@ -312,6 +330,44 @@ impl Drop for PlatformWindowHost {
     fn drop(&mut self) {
         self.shutdown();
     }
+}
+
+// Pumps secondary-instance activation payloads onto GPUI's foreground executor, restoring
+// the main window and preserving forwarded arguments for future deep-link dispatch.
+fn spawn_activation_pump(
+    store: &Entity<AppStore>,
+    host: &Rc<PlatformWindowHost>,
+    mut rx: EventReceiver<SingleInstanceActivation>,
+    cx: &mut App,
+) -> Task<()> {
+    let store_weak = store.downgrade();
+    let host = Rc::clone(host);
+    cx.spawn(async move |cx| {
+        while let Some(activation) = rx.recv().await {
+            let keep_running = cx.update(|cx| {
+                let Some(store) = store_weak.upgrade() else {
+                    return false;
+                };
+                tracing::info!(
+                    target: "desktop_native::platform",
+                    arg_count = activation.args.len(),
+                    "received activation from secondary instance; restoring main window"
+                );
+                if !activation.args.is_empty() {
+                    tracing::debug!(
+                        target: "desktop_native::platform",
+                        args = ?activation.args,
+                        "captured secondary launch arguments"
+                    );
+                }
+                host.open_or_restore_main_window(&store, cx);
+                true
+            });
+            if !keep_running {
+                break;
+            }
+        }
+    })
 }
 
 // Pumps ordered host platform events into `AppStore` on the GPUI foreground executor.

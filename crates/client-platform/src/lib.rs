@@ -20,6 +20,7 @@ pub mod power;
 pub mod resources;
 pub mod secrets;
 pub mod shell;
+pub mod single_instance;
 pub mod storage;
 pub mod tray;
 pub mod uninstall;
@@ -56,6 +57,10 @@ pub use secrets::{
     FileSecretStore, MemorySecretStore, SecretStore, StoredTokenPair, StoredZephyrPassSession,
 };
 pub use shell::{open_path, open_url};
+pub use single_instance::{
+    SingleInstanceAcquire, SingleInstanceActivation, SingleInstanceGuard, SingleInstanceScope,
+    acquire_single_instance,
+};
 pub use storage::{
     APP_DIR_NAME, AppDirectories, DefaultStoragePaths, FixedStoragePaths, StoragePaths,
     write_file_atomic,

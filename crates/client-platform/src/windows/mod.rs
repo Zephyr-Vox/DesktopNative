@@ -16,6 +16,7 @@ mod desktop_capture;
 mod game_catalog;
 mod hotkeys;
 mod power;
+pub(crate) mod single_instance;
 mod smtc;
 mod tray;
 pub(crate) mod uninstall;

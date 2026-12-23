@@ -24,7 +24,9 @@ use crate::platform::DesktopSession;
 use crate::ui::bind_keys;
 use client_core::model::{DEFAULT_HIDE_STARTUP_CONSOLE, UiScalePreference};
 use client_core::runtime::{RuntimeChannels, RuntimeHandle};
-use client_platform::{DefaultStoragePaths, PlatformBundle, StoragePaths as _};
+use client_platform::{
+    DefaultStoragePaths, PlatformBundle, PlatformError, SingleInstanceGuard, StoragePaths as _,
+};
 use gpui_kit::component::{Theme, ThemeMode};
 
 rust_i18n::i18n!("locales", fallback = "en");
@@ -41,6 +43,20 @@ fn main() {
 
     let dirs = DefaultStoragePaths.directories().ok();
 
+    // Enforce single-instance execution in release builds before opening the startup console or
+    // log files so secondary launches forward their activation payload and exit silently.
+    #[cfg(not(debug_assertions))]
+    let (single_instance, single_instance_err) =
+        match acquire_release_single_instance(dirs.as_ref()) {
+            ReleaseLockOutcome::Primary { guard, error } => (guard, error),
+            ReleaseLockOutcome::ExitSecondary => return,
+        };
+    #[cfg(debug_assertions)]
+    let (single_instance, single_instance_err): (
+        Option<SingleInstanceGuard>,
+        Option<PlatformError>,
+    ) = (None, None);
+
     // Apply persisted Windows startup console visibility (unless `--console` explicitly requests it)
     // before initializing logging so early startup logs immediately reach the console when shown.
     let hide_startup_console =
@@ -52,6 +68,14 @@ fn main() {
         .map(|dirs| dirs.logs_dir())
         .unwrap_or_else(|| std::env::temp_dir().join("ZephyrVox").join("logs"));
     let _logging_guard = logging::init_logging(logs_dir);
+
+    if let Some(err) = single_instance_err {
+        tracing::warn!(
+            target: "desktop_native",
+            %err,
+            "single-instance lock unavailable; continuing startup"
+        );
+    }
 
     // Detect initial UI locale from OS preferences while preserving `en` as fallback.
     let initial_locale = detect_system_locale();
@@ -77,10 +101,46 @@ fn main() {
             DesktopSession::launch(
                 PlatformBundle::for_current_os(),
                 initial_locale,
+                single_instance,
                 spawn_active_runtime,
                 cx,
             );
         });
+}
+
+// Outcome of attempting to acquire the release-only single-instance lock during startup.
+#[cfg(not(debug_assertions))]
+enum ReleaseLockOutcome {
+    Primary {
+        guard: Option<SingleInstanceGuard>,
+        error: Option<PlatformError>,
+    },
+    ExitSecondary,
+}
+
+// Acquires the single-instance lock scoped to the active data directory in release builds.
+#[cfg(not(debug_assertions))]
+fn acquire_release_single_instance(
+    dirs: Option<&client_platform::AppDirectories>,
+) -> ReleaseLockOutcome {
+    let scope = dirs
+        .map(|dirs| client_platform::SingleInstanceScope::for_data_dir(&dirs.data_dir))
+        .unwrap_or_else(client_platform::SingleInstanceScope::default_for_current_os);
+    let activation = client_platform::SingleInstanceActivation::from_current_env();
+
+    match client_platform::acquire_single_instance(&scope, &activation) {
+        Ok(client_platform::SingleInstanceAcquire::Primary(guard)) => ReleaseLockOutcome::Primary {
+            guard: Some(guard),
+            error: None,
+        },
+        Ok(client_platform::SingleInstanceAcquire::Secondary { .. }) => {
+            ReleaseLockOutcome::ExitSecondary
+        }
+        Err(err) => ReleaseLockOutcome::Primary {
+            guard: None,
+            error: Some(err),
+        },
+    }
 }
 
 // Reads `hide_startup_console` directly from persisted `settings.json` before GPUI/runtime start,
