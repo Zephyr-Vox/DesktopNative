@@ -216,6 +216,7 @@ fn render_stage_header(
                         HoverButtonKind::Ghost,
                         move |btn| {
                             btn.small()
+                                .size_7()
                                 .icon(Icon::new(if right_open {
                                     IconName::PanelRightClose
                                 } else {
