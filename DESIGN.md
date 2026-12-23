@@ -1,134 +1,117 @@
-# ZephyrVox DesktopNative 桌面端 UI 设计规范
+# ZephyrVox DesktopNative UI Design Guide
 
-本文档定义 ZephyrVox DesktopNative 桌面端的视觉风格边界、三栏工作台骨架、核心交互规则、统一设置页结构与首期 UI 验收基准，供界面设计、组件实现与交互走查参考。
+This document defines the visual language, three-column workbench skeleton, core interaction conventions, unified settings structure, and visual acceptance criteria for ZephyrVox DesktopNative.
 
-## 设计原则
+## Design Principles
 
-- **直接沿用 `gpui-kit` 原风格**：直接使用 `gpui-kit` 内置语义主题、排版阶梯、圆角、边框与控件尺寸，不另行重造设计系统或大面积覆盖组件默认样式；桌面交互与信息密度参考黑盒语音的清晰三栏语音体验
-- **克制的界面文案**：界面语义优先通过布局归属、信息层级、字段位置、状态呈现与按钮名称表达；默认不添加解释业务用途或重复界面结构的副标题、说明段落与提示标签（详见 [AGENTS.md](AGENTS.md#界面文案与国际化i18n规范)）
-- **原生多语言设计（i18n）**：所有可见文案统一经由翻译键渲染，首期完整支持 `English`（`en`，默认回退）与 `简体中文`（`zh-CN`），布局空间需同时适配英文长词组与中文紧凑排版
-- **保留必要区分与安全文本**：完整保留字段名、操作名、状态标识、错误反馈、不可逆操作确认与安全拦截说明（如 SPKI 指纹冲突、修改密码全端下线、所有权转让、邀请码明文仅展示一次）
-- **诚实反映服务端模型**：严格区分服务器在线（WS）与语音连接（UDP），不虚构服务端未同步的远端状态（如他人本地闭麦图标）；说话态仅在已加入同一语音频道时基于发言流呈现
+- **Stay native to `gpui-kit`**: Build directly on `gpui-kit` semantic themes, typography scales, radii, borders, and control sizes instead of maintaining a parallel design system. Information density and voice-first ergonomics draw inspiration from HeiBox Voice's clean three-column layout.
+- **Restrained interface copy**: Express meaning through layout grouping, hierarchy, field labels, live state, and action verbs. Avoid explanatory subtitles, filler descriptions, or redundant hints unless needed to disambiguate data or highlight irreversible security actions (see [AGENTS.md](AGENTS.md)).
+- **First-class internationalization (i18n)**: Every user-visible string renders through `locales/` keys with strict parity between `en` (default fallback) and `zh-CN`. Layouts must accommodate both verbose English labels and compact Chinese text across `100%`–`200%` UI scale presets.
+- **Explicit safety and destructive confirmations**: Always preserve clear field labels, error feedback, and explicit confirmations for high-impact actions (TLS fingerprint mismatch, password changes revoking all sessions, ownership transfer, account deletion, and one-time plaintext invite display).
+- **Honest reflection of server state**: Distinguish server presence (WebSocket) from active voice ownership (UDP). Never fabricate unsynchronized remote states; speaking rings appear only while joined to the same voice channel and driven by live audio.
 
-## 视觉基础
+## Visual Foundations
 
-### 主题与表面层级
+### Themes, Typography, and Surface Elevation
 
-- 以 `gpui-kit` 默认暗色主题作为首推默认主题，同时兼容其原生亮色主题切换
-- 字体全局统一采用仓库内嵌的小米官方 `MiSans`（内嵌 Medium 380 / Demibold 450 / Bold 630 三个静态字重，分别映射正文 `400` / 中粗 `500` / 标题 `600-700`，完整覆盖拉丁与简体中文字形，并附带 `Noto Sans` 作为启动探针与补充回退）
-- 五层语义表面严格使用 `gpui-kit` 主题令牌（不硬编码颜色、不叠加装饰性重阴影），保证明暗主题一致对比度：
-  - **L0 窗口框架与最左服务器条**：`title_bar` + `title_bar_border`
-  - **L1 导航侧栏（频道树 / 成员目录 / 设置侧栏）**：`sidebar` + `border`（悬停与选中态用 `sidebar_accent`）
-  - **L2 主工作画布**：`background`
-  - **L3 列表项与嵌入式卡片**：`secondary` + `1px border`
-  - **L4 独立弹窗 / 浮层 / 悬浮语音胶囊 / 调试面板**：`popover` + `1px border`
+- **Themes**: Defaults to `gpui-kit`'s Dark theme with instant switching to its Light theme.
+- **Typography**: Uses externally distributed 2-weight `MiSans` (`MiSans-Medium.otf` and `MiSans-Bold.otf` under `<resources>/fonts/`, covering Latin, punctuation, Kana, and GB2312 Chinese) with automatic native OS font fallback (`Microsoft YaHei UI` / `Segoe UI` on Windows, `PingFang SC` on macOS, `Noto Sans CJK SC` / `Noto Sans` / `DejaVu Sans` on Linux).
+- **Five semantic surface layers** (strictly via `gpui-kit` theme tokens; no hardcoded colors or decorative drop shadows):
+  - **L0 Window chrome & server rail**: `title_bar` + `title_bar_border`
+  - **L1 Navigation sidebars (channel tree, member directory, settings sidebar)**: `sidebar` + `border` (`sidebar_accent` for hover/selected rows)
+  - **L2 Primary stage canvas**: `background`
+  - **L3 List rows & embedded cards**: `secondary` + `1px border`
+  - **L4 Modals, popovers, floating voice capsule, debug panel**: `popover` + `1px border`
 
-### 排版标尺与字重层级（`src/ui/tokens.rs`）
+### Typography Scale (`src/ui/tokens.rs`)
 
-全部字号基于 GPUI `rem` 标尺（基准 `Theme::font_size = 16px`，禁止手写固定像素 `text_size(px(...))`）：
+All text sizes derive from GPUI's `rem` scale (`1rem = Theme::font_size`, `16px` at 100%, `20px` at 125%, `24px` at 150%, `32px` at 200%). Hardcoded `text_size(px(...))` is forbidden in UI views.
 
-| 语义角色 | 字号令牌 | 字重 | 典型场景 |
+| Semantic Role | Size Token | Weight | Typical Usage |
 | :--- | :--- | :--- | :--- |
-| `Meta / Caption` | `text_xs` (`12px`) | `font_normal` (`400`) | 辅助说明、人数、时间戳、次行活动、状态横幅（`status_banner` / `inline_notice`） |
-| `Group` | `text_xs` (`12px`) | `font_medium` (`500`) | 分组名、目录分区标题、浮层小节标题（`group_label`）、调试区小节标题 |
-| `Field` | `text_sm` (`14px`) | `font_medium` (`500`) | 模态框与引导页堆叠表单字段名（`field_label`） |
-| `Body / Control` | `text_sm` (`14px`) | `font_normal` (`400`) | 正文、输入框、频道行、设置行标题、空状态提示、小/中号按钮 |
-| `Section / Header` | `text_sm` (`14px`) | `font_semibold` (`600`) | 一级顶栏标题、卡片/面板标题、角色与成员主名、概览与关于页只读值 |
-| `Large Control` | `text_base` (`16px`) | `font_normal` (`400`) | 大号按钮、输入框与 `IconLabel::large()`（与 `gpui-kit` `Size::Large` 对齐） |
-| `Modal / KPI` | `text_lg` (`18px`) | `font_semibold` (`600`) | 原生与自定义弹窗标题（`DialogTitle` / `modal_heading` / `modal_icon_heading`）、邀请码明文、指标读数、居中空态标题 |
-| `Page Hero` | `text_xl` (`20px`) | `font_semibold` (`600`) | 预留欢迎页与首屏展示标题（`text_2xl` `24px` 预留特大空态） |
+| `Meta / Caption` | `text_xs` (`12px`) | `font_normal` (`400`) | Secondary hints, counts, timestamps, activity subtitles, status banners (`status_banner` / `inline_notice`) |
+| `Group` | `text_xs` (`12px`) | `font_medium` (`500`) | Channel group headers, member section titles, flyout section headings (`group_label`) |
+| `Field` | `text_sm` (`14px`) | `font_medium` (`500`) | Stacked form field labels in onboarding and modal dialogs (`field_label`) |
+| `Body / Control` | `text_sm` (`14px`) | `font_normal` (`400`) | Body copy, inputs, channel rows, setting row titles, empty states, small/medium buttons |
+| `Section / Header` | `text_sm` (`14px`) | `font_semibold` (`600`) | Top bar titles, panel headings, role and member display names, overview values |
+| `Large Control` | `text_base` (`16px`) | `font_normal` (`400`) | Large buttons, inputs, and `IconLabel::large()` |
+| `Modal / KPI` | `text_lg` (`18px`) | `font_semibold` (`600`) | Native and custom modal headings (`modal_heading` / `modal_icon_heading`), plaintext invite reveals, KPI counters |
+| `Page Hero` | `text_xl` (`20px`) | `font_semibold` (`600`) | Reserved for welcome and hero empty states (`text_2xl` `24px` for oversized empty states) |
 
-### 间距密度、圆角与标准尺寸（`4px` 网格）
+### Spacing Density, Radii, and Standard Dimensions (`4px` Grid)
 
-- **四级容器密度（padding 与 gap 绑定）**：
-  - **紧凑行（Row）**：`px_2 py_1`（`8×4px`），`gap_1p5`（`6px`）——频道行、分组头、菜单项
-  - **列表卡片（List Card）**：`p_3`（`12px`），`gap_2`（`8px`）——成员管理行、邀请码行、角色/禁言/ACL 条目
-  - **区块面板（Panel Card）**：`p_4`（`16px`），`gap_3`（`12px`）——概览频道卡、语音成员卡、表单面板、指标区块
-  - **模态卡片（Modal Card）**：`p_6`（`24px`），`gap_4`（`16px`）——登录、激活、添加服务器、阻断弹窗
-- **四级圆角**：列表交互行 `rounded_md`；常规卡片/面板/服务器图标 `rounded_lg`；模态框、悬浮语音控制栏与语音成员大卡 `rounded_xl`；头像与状态圆点 `rounded_full`
-- **固定尺寸常量**（集中定义于 `src/ui/tokens.rs`）：标题栏 `34px`（`TITLE_BAR_HEIGHT`）、所有一级顶栏 `48px`（`HEADER_HEIGHT`）、底部个人状态栏 `56px`（`SELF_BAR_HEIGHT`）、双行成员行 `44px`（`MEMBER_ROW_HEIGHT`）、服务器条 `56px`、频道树 `240px`、成员目录 `232px`、设置侧栏 `236px`、调试面板 `276px`、常规模态卡 `440px`（`MODAL_WIDTH_SM`）、信息密集阻断卡 `520px`（`MODAL_WIDTH_LG`）
+- **Four container density tiers**:
+  - **Compact Row**: `px_2 py_1` (`8×4px`), `gap_1p5` (`6px`) — channel rows, group headers, menu items
+  - **List Card**: `p_3` (`12px`), `gap_2` (`8px`) — member admin rows, invite rows, role/mute/ACL items
+  - **Panel Card**: `p_4` (`16px`), `gap_3` (`12px`) — overview channel cards, voice participant cards, form panels, metric blocks
+  - **Modal Card**: `p_6` (`24px`), `gap_4` (`16px`) — sign-in, activation, add-server, and blocking security dialogs
+- **Four radius tiers**: `rounded_md` for interactive list rows; `rounded_lg` for standard cards, panels, and server icons; `rounded_xl` for modal cards, the floating voice capsule, and voice participant cards; `rounded_full` for avatars and status dots.
+- **Canonical layout constants** (`client_core::model` + `src/ui/tokens.rs`, values at 100% scale):
+  - Window bounds: default `1440×800`, minimum `1360×736` (accommodates the full floating voice capsule horizontally and fits three complete voice participant card rows without vertical scrollbars); device-local window size and maximized state persist across restarts and tray restores.
+  - Chrome & rows: `TITLE_BAR_HEIGHT = 34px` (with a `1px` top optical offset yielding an even `32px` inner track), `HEADER_HEIGHT = 48px`, `SELF_BAR_HEIGHT = 56px`, `MEMBER_ROW_HEIGHT = 44px`.
+  - Sidebars & panels: `SERVER_RAIL_WIDTH = 64px`, `CHANNEL_SIDEBAR_WIDTH = 256px`, `MEMBER_SIDEBAR_WIDTH = 272px`, `SETTINGS_SIDEBAR_WIDTH = 268px` (resizable `200..320px`, capped at higher UI scales so content panes remain usable), `DEBUG_PANEL_WIDTH = 276px`.
+  - Cards & popovers: `VOICE_CARD_HEIGHT = 164px`, `VOICE_CARD_MIN_WIDTH = 210px`, `VOICE_LATENCY_BUTTON_WIDTH = 90px`, `MODAL_WIDTH_SM = 440px`, `MODAL_WIDTH_LG = 520px`, `POPOVER_WIDTH = 236px` (and `SIGNAL_FLYOUT_WIDTH = 288px` for bidirectional `↑ / ↓` voice diagnostics).
 
-### 组件与交互一致性约定
+### Component and Interaction Conventions
 
-- **图标 + 文本原语**：所有「左图标 + 右文本」组合强制经由 `src/ui/components/` 的 `IconLabel` / `hover_labeled_button` / `hover_expand_button` / `labeled_menu_button` / `signal_status_button` 渲染，统一间距阶梯（`xs = 4px`、`sm/md = 6px`、`lg = 8px`）与安全偶数行高网格（`xs = 16px`、`sm/md = 20px`、`lg = 24px`），完整容纳 MiSans 下伸部且消除浮点行高带来的纵向取整偏移
-- **弹出菜单与浮层标准**：所有下拉菜单与浮层内的可点击选项统一采用 `32px` 行高（`h_8()`）、`10px` 水平留白（`px_2p5()`）、`14px` 图标（或 `8px` 状态圆点）、`8px` 间距（`gap_2()`）与 `12px` 字号（`text_xs`，行高 `16px`），经由 `src/ui/components/` 的 `context_menu_button` 统一输出；常规项与危险项/扩展分区之间使用 `1px` 分割线分隔；资料卡、混音浮层与网络诊断浮层统一采用 `236px` 宽度
-- **设置页表单标准**：所有全屏设置页表单统一遵循 `gpui-kit Settings` 原生两栏范式（`SettingGroup` / `GroupBox::outline` 铺满容器宽度，左侧标签与次行说明、右侧控件与按钮，输入框与滑块对齐 `w_64()` / `256px`，动作按钮统一继承 `options.size()` 保持等高右齐）；带说明文字的设置项统一经由 `setting_item_row(...)`（配合 `setting_dropdown_button(...)`）渲染以锁定 `12px`（`text_xs`）次行说明，避免原生 `SettingItem::description` 的 `14px` 偏差；提交前风险说明使用行内说明或 `status_banner(..., BannerTone::Warning, ...)`，错误态使用 `status_banner(..., BannerTone::Danger, ...)`，全应用横幅统一锁定 `12px`（`text_xs`）
-- **状态标签对比度标准**：所有语义状态标签统一经由 `src/ui/components/badges.rs` 的 `warning_tag`（`Amber`）、`success_tag`（`Green`）、`danger_tag`（`Red`）、`accent_tag`（`Blue`）基于 `gpui-kit` `Tag::color(ColorName)` 渲染（暗色模式深底高明度前景、亮色模式浅底深色前景），禁止使用对比度偏低的实心 `Tag::warning/success/danger/primary`；行内紧凑角色徽标 `compact_role_tag` 统一使用 `Tag::small()`（`0.625rem`），禁止手写固定像素字号
-- **按钮变体与尺寸**：`primary` 仅用于当前区块唯一主 CTA；`secondary` 用于常驻非危险状态开关；`outline` 用于次要操作与筛选选项组；`ghost` 用于图标按钮、菜单项与行内次要动作；`danger` 行内移除配 `ghost`/`outline`，高危不可逆动作使用实心 `danger`。尺寸分 `XSmall (20px)` 行内/标题栏、`Small (24px)` 常规/工具栏、`Medium (32px)` 主表单提交与悬浮语音控制栏
-- **可点击反馈、等宽数字与截断纪律**：所有可点击自定义行/卡片必须同时具备 `cursor_pointer()` 与 `hover` 态反馈；实时跳动的延迟/人数/指标统一启用 MiSans OpenType 等宽数字（`tabular_numerals()` / `tnum`），悬浮控制栏中的延迟按钮另设固定宽度（`VOICE_LATENCY_BUTTON_WIDTH = 90px`）避免数值跳动引发整条工具栏横向缩放；横向 flex 内的动态文本统一配父级 `min_w_0()` + 子级 `truncate()`，图标/徽标/按钮配 `flex_shrink_0()`
+- **Icon + text primitives**: All left-icon + right-text pairs render through `src/ui/components/` (`IconLabel`, `hover_labeled_button`, `hover_expand_button`, `hover_context_menu_button`, `signal_status_button`) with unified gap steps (`xs = 4px`, `sm/md = 6px`, `lg = 8px`) and even line-height tracks (`xs = 16px`, `sm/md = 20px`, `lg = 24px`) to prevent descender clipping and subpixel vertical drift.
+- **Menus and hover flyouts**: Context menu options and flyout rows use `32px` height (`h_8()`), `text_xs` (`12px`, `16px` line height), and `1px` dividers between regular and destructive sections.
+- **Settings form parity**: All full-screen settings overlays use `gpui-kit`'s native two-column `Settings` layout (`SettingGroup` / `GroupBox::outline`, right-aligned `w_64()` controls, `setting_item_row(...)` locking secondary descriptions to `12px` `text_xs`, and `status_banner` for warnings/errors).
+- **Semantic tags**: Status badges use `warning_tag` (Amber), `success_tag` (Green), `danger_tag` (Red), `accent_tag` (Blue), and `secondary_tag` built on high-contrast `Tag::color(...)`; inline role pills use `compact_role_tag` (`Tag::small()`).
+- **Buttons, tabular numerals, and truncation**:
+  - `Primary` is reserved for the single main CTA per section; `Secondary` for persistent non-destructive toggles; `Outline` for secondary actions; `Ghost` for icon buttons (`size_7()` / `28×28px` across top bars and modal close targets) and menu entries; `Danger` for destructive actions.
+  - Live numeric readouts (RTT, jitter, bitrate, loss, member counts, metrics) use OpenType tabular numerals (`tabular_numerals()` / `tnum`).
+  - Dynamic single-line text inside flex rows pairs `min_w_0()` on the container with `truncate()` on the text node and `flex_shrink_0()` on icons, badges, and buttons.
 
-### 业务状态语义映射
+### Semantic State Colors
 
-状态色仅用于实时状态、网络质量与风险警示，不作装饰用途：
+State colors communicate live status, network quality, or risk — never decoration:
 
-- **成功 / 活跃语义色（绿）**：在线（`online`）、语音已连接、成员正在说话光环、网络状态正常
-- **警告语义色（黄/琥珀）**：离开（`afk`）、明文非加密模式标记、服务器过载拥塞提示
-- **危险 / 阻断语义色（红）**：请勿打扰（`dnd`）、频道满员、本地闭麦/闭耳激活态、挂断语音、指纹冲突、破坏性管理操作
-- **强调语义色（主色）**：当前选中频道、桌面音频流（`desktop_audio`）徽标、主要操作按钮
-- **中性次要色（灰）**：离线（`offline`）、隐身（`invisible`）提示、只读/禁用的边界项
+- **Success (Green)**: `online`, active voice connection, live speaking ring, healthy link quality
+- **Warning (Amber)**: `afk`, plaintext (`zephyrvox://`) transport notice, server overload/congestion
+- **Danger (Red)**: `dnd`, full voice channel, active mic mute / deafen, hang up, fingerprint mismatch, destructive admin actions
+- **Accent (Primary)**: selected channel, desktop audio stream badge, primary CTA
+- **Muted Neutral (Gray)**: `offline`, `invisible` indicator, read-only or disabled controls
 
-## 布局骨架
+## Layout Skeleton
 
-### 桌面端自定义标题栏与三栏工作台
+### Custom Title Bar and Three-Column Workbench
 
-桌面端采用统一自定义标题栏 + 固定左右侧边栏 + 自适应中央主舞台的桌面工作台骨架（推荐最小窗口尺寸 `1024×680`，标准验收基准 `1280×800` 与 `1440×900`）：
+The desktop shell pairs a persistent custom title bar with fixed navigation sidebars and an adaptive center stage (minimum `1360×736`, default `1440×800`):
 
-0. **自定义窗口标题栏（高 `34px`，基于 `gpui-kit` 原生 `TitleBar` 与客户端窗口装饰）**：
-   - 常驻窗口最顶部（位于全屏设置页与状态横幅之上），任何页面均支持拖拽移动、双击最大化/还原、右键窗口菜单（Linux CSD）与最小化/最大化/关闭控制（macOS 自动保留左侧交通灯安全边距）
-   - 左侧展示应用标识、当前上下文面包屑（当前社区名或全屏设置页名称），以及本机处于语音频道时的轻量语音状态跳转入口（点击直接回到并定位当前语音频道）；右侧仅保留平台窗口控制按钮，语言切换统一收口至「个人与应用设置」
+- **Custom Title Bar (`34px`, `gpui-kit` `TitleBar` with client window decorations)**:
+  - Sits above all overlays and banners; supports drag-to-move, double-click maximize/restore, Linux CSD window menu, and native window controls (preserving macOS traffic-light insets).
+  - Left side displays brand identity, active workspace or overlay breadcrumb, an inline non-shifting sync/reconnect indicator when needed, and a quick-jump voice pill whenever this device holds an active voice session.
+- **Left Column (`64px` server rail + `256px` channel sidebar)**:
+  - **Server Rail (`64px`)**: Vertical list of saved community icons with status badges (syncing, auth revoked, plaintext warning) and `+` add-server trigger at the top; ZephyrPass account menu, debug panel toggle (mock builds), light/dark theme switch, and App Settings button at the bottom.
+  - **Channel Sidebar (`256px`)**:
+    - Header (`48px`): community name, transport security badge, and server menu (`Account Settings`, admin-only `Server Settings`, copy ServerCard, sign out).
+    - Scrollable channel tree (`8px` uniform padding, `8px` balanced spacing around group dividers): ungrouped channels at the top, collapsible groups sorted by `position ASC, id ASC`, and **all active voice members expanded directly beneath each voice channel** (showing speaking rings, desktop-audio badges, mute icons, and `count/capacity`).
+    - Persistent **Self User Bar (`56px`)**: local avatar with presence dot, nickname, and live activity subtitle (clicking opens the presence status, activity, and per-server activity privacy popover).
+- **Center Stage (`minmax(0, 1fr)`)**:
+  - Header (`48px`): selected channel icon, name, badges (private, temporary, capacity), join/switch button when previewing another voice channel, and right-sidebar collapse toggle (`size_7()`).
+  - **Joined Voice View**: Responsive `auto-fill` grid (`VOICE_CARD_MIN_WIDTH = 210px`, `VOICE_CARD_HEIGHT = 164px`) that centers partial rows and vertically centers up to three full rows without scrollbars at minimum window height; cards show centered avatars, animated speaking glow, nickname, mute badges, and pinned desktop-audio tags.
+  - **Floating Voice Control Capsule**: Docked at the bottom of the center stage whenever the user holds a voice session (persists while browsing other channels or overview). Contains active room jump button, microphone, speaker/deafen, local recording, desktop audio sharing, audio processing, fixed-width signal/RTT readout (hovering opens the `288px` bidirectional `↑ up • ↓ down` diagnostics flyout), and hang-up button. When another device owns voice, shows a compact takeover bar instead.
+  - **Preview, Text/Announcement, and Overview Views**: Unjoined voice channels preview participants without speaking rings; text/announcement channels display a clean unavailable placeholder (no fake chat input); clearing selection shows the community overview with quick-join voice cards.
+- **Right Member Directory (`272px`, collapsible)**:
+  - Searchable member list grouped into `Online` and `Offline` sections; secondary lines prioritize visible voice channel membership (clickable to focus) before public activity status. Clicking any member opens a lightweight profile and local mix card.
 
-1. **左栏（固定宽约 `296px`，由最左窄服务器条 + 频道树区组成）**：
-   - **最左服务器切换条（宽 `56px`）**：上方垂直排列 `38×38px` 本地已保存社区图标、状态角标（同步中 / 凭证失效 / 明文警告）与 `+` 添加服务器按钮；底部统一以 `38×38px` 完整悬停高亮图标排列调试面板（Mock 阶段）、明暗主题切换与个人/应用设置入口
-   - **频道树区（宽 `240px`）**：
-     - 顶栏（高 `48px`）：社区名称、加密/明文状态徽标与社区菜单入口（含「服务器账户设置」、管理员专属「服务器管理」、复制服务器卡片、退出登录）
-     - 中部滚动区：分组与频道树，无分组频道置顶，分组按 `position ASC, id ASC` 排序并可折叠，分组间以 `1px` 分割线分隔、分组标题悬停仅高亮文本；**所有语音频道下方直接展开显示该频道当前全部在线成员**（`30px` 舒展行高、`20px` 头像 + 昵称 + 同房说话圈/桌面音频微标，且当前用户自身始终保持背景高亮），语音频道行右侧展示 `当前人数/容量`；文字与公告频道展示对应图标与私密/置顶微标
-     - 底部 **个人状态栏**（常驻，高 `56px`）：独占整行展示本人 `32px` 头像与在线状态圆点、昵称与活动字幕（长活动自动省略不挤压，点击弹出 `presence.set` 状态与活动浮层）；音频控制统一收口至中栏底部悬浮控制栏，不重复堆叠按钮
-2. **中栏（自适应主舞台，`minmax(0, 1fr)`）**：
-   - 顶栏（高 `48px`）：当前选中频道图标、名称、状态微标（私密 / 临时 / 人数），以及右栏折叠开关；预览未加入语音频道时右侧提供「加入」/「切换」操作按钮
-   - **已加入语音频道态**：自适应等分网格（`auto-fill`，最小列宽 `VOICE_CARD_MIN_WIDTH = 210px`，横向剩余空间不足以新增一列时自动均分拉伸已有卡片填满主舞台；居中大头像、说话脉冲光环、昵称、桌面音频徽标，右键卡片或左/右栏成员行直接在鼠标右键位置弹出成员菜单）
-   - **底部常驻悬浮语音控制栏**（有语音会话归属时常驻主舞台底部，切到其他频道或社区概览时也保持可用）：本机持有语音时，最左侧展示绿点与当前语音频道名（点击直达），右侧依次为纯图标麦克风、扬声器、桌面音频共享按钮（单击即时开关，悬停分别在按钮上方弹出输入设备/按键说话/声音设置/输入音量、输出设备/声音设置/输出音量、音频来源/「其他音源」级联窗口列表/桌面音频音量浮层），以及固定宽度的网络信号/延迟读数（悬停弹出 `voice.stats` 诊断浮层）与断开语音按钮；其他设备持有语音时展示设备提示与「切换到此设备」接管按钮
-   - **预览未加入语音频道态**：静态成员卡片网格（不显示说话光环）与加入入口；空房间居中展示加入按钮
-   - **文字 / 公告频道态**：仅展示频道标头与简洁功能未开放状态，不渲染伪造的消息输入框或假聊天记录
-   - **未选频道态**：社区概览（服务器名、版本、在线统计与活跃语音频道快捷卡片）
-3. **右栏（固定宽 `232px`，支持顶栏开关折叠）**：
-   - 顶部成员昵称搜索输入框
-   - 按 `在线`（含 `online`/`dnd`/`afk`，本人隐身可见自身状态标记）与 `离线` 分组展示全部成员；成员次行优先显示所在可见语音频道（可点击定位），否则显示公开活动（本人可见私密活动与隐私标记）
-   - 点击成员弹出轻量资料卡（头像、昵称、状态/活动、所在频道快捷入口；若在同一语音频道内附带本地音量调节）
+### Onboarding, Authentication, and Unified Full-Screen Settings
 
-### 认证与接入视图
+- **Standalone centered modal cards** (`MODAL_WIDTH_SM` / `MODAL_WIDTH_LG`) handle adding servers (ServerCard URL or manual configuration), security blocks (SPKI fingerprint mismatch or protocol version mismatch), first-owner activation, and sign-in/registration.
+- **Three full-screen settings overlays** share the `gpui-kit` `Settings` scaffold (resizable sidebar, instant search filter, `ESC` / close button return) while strictly separating device-local, server-account, and server-admin scopes:
+  - **App Settings** (client-local + ZephyrPass sync): `Appearance` (theme, UI scale, language, close behavior, startup console, global hotkeys), `Audio` (input/output devices, desktop audio source & quick sources, VAD/PTT, Opus ptime & overload downgrade, DSP toggles), `Recording` (Opus bitrate, pre-record buffer, max duration, storage quota, directory & cleanup), `ZephyrPass` (signed-in sessions, cloud sync preferences & status), `Developer` (log level, export zip, clear logs), `About` (version, update source mirror, auto-update check/apply).
+  - **Account Settings** (per-server): `Profile` (server nickname, avatar cropper/upload/removal) and `Security` (password change with all-device revocation confirmation, sign out).
+  - **Server Settings** (visible only to owners/admins with matching permissions): `Overview`, `Channels & Groups` (split tree + Basic Settings & ACL with private parent `grant_parent` linkage), `Members` (paginated table), `Invites` (list, revoke, one-time plaintext reveal), `Roles & Permissions` (role hierarchy, bindings, inherited/local permission matrix, owner-only ownership transfer), `Mutes` (server/group/channel scope × voice/desktop/text kind), and `Metrics`.
 
-- 添加服务器（ServerCard 粘贴解析与手动输入）、安全阻断态（SPKI 指纹冲突 / 协议版本不兼容）、首次 Owner 激活页、登录/注册页统一采用独立居中固定宽度卡片布局，不嵌套在主三栏工作台内
+## Core Interaction Rules
 
-### 统一全屏设置页
+- **Single-click previews, double-click joins**: Single-clicking a voice channel previews it in the center stage without disturbing the current call; double-clicking joins or switches smoothly; double-clicking a full channel displays a non-blocking error while keeping the existing call intact.
+- **Member context menu**: Right-clicking a voice card or member row opens local mic/desktop volume controls, local mute/unmute, profile details, and channel voice kick (when permitted by `member.kick`). Account administration lives exclusively in Server Settings.
+- **Non-blocking resilience**: Reconnection and sync states appear inline in the title bar without blanking the workspace; optimistic-lock conflicts (`412 If-Match`) show an in-page refresh bar without discarding unsaved input; losing private channel access exits gracefully; session revocation (`4002`) displays a clear blocking modal returning to sign-in.
 
-三套结构一致的全屏设置覆盖层直接基于 `gpui-kit` 原生 `Settings` 组件构建（可调宽分组侧边栏 + 内置实时搜索过滤 + `SettingPage` / `SettingGroup` / `SettingItem` 表单布局 + 变更页自动撤销重置 + `ESC` / 右上角关闭返回工作台），按客户端全局与每服务器独立账号清晰隔离：
+## Visual Acceptance Criteria
 
-- **应用设置**（最左栏底部齿轮入口，客户端本地全局生效）：`外观与语言`（深浅主题切换、界面语言切换 `English` / `简体中文` 即时生效无需重启、窗口关闭行为、全局快捷键项）、`语音与音频`（输入/输出设备、桌面音频源、语音自动激活/按键说话模式、音频帧长与过载降帧率偏好、音频处理）
-- **服务器账户设置**（社区顶栏菜单入口，按当前服务器独立作用域隔离）：`个人资料`（当前服务器昵称、头像上传预校验/预览与移除）、`账号安全`（修改当前服务器密码 + 全端退出登录安全确认、退出登录）
-- **服务器管理**（社区顶栏菜单入口，**仅具备管理权限的管理员/所有者可见**，左侧分区按 `self.server_permissions` 与所有者权限动态显隐）：
-  - `服务器概览`（名称、版本、协议版本、SPKI 指纹/明文态、复制 ServerCard）
-  - `频道与分组`（左右分栏：左侧分组与频道树管理与新建入口，右侧选中项的「基本设置」与「访问控制 ACL」；私密父分组子频道授权支持联动勾选 `grant_parent`）
-  - `成员管理`（分页表格：昵称编辑、重置密码、封禁/解封、删除，自动保护自身与 Owner）
-  - `邀请码管理`（列表与撤销、新建弹窗、生成后一次性明文展示框与一键复制邀请 ServerCard）
-  - `角色与权限`（子页签：`角色列表` 含职级隔离线、`角色绑定`、`权限矩阵` 含继承/本地快照横幅与重置按钮、Owner 专属 `所有权转让` 危险区）
-  - `禁言管理`（作用域切换 `Server`/`Group`/`Channel` + 类型筛选 `voice`/`desktop_audio`/`text`，支持新建/修改过期时间或永久/解除）
-  - `运行监控`（连接数、UDP/Relay 指标、8 分片队列水位、过载软硬限额与延迟读数）
-
-## 核心交互规则
-
-- **单击预览，双击加入**：
-  - 单击语音频道仅切换中栏预览，不影响当前通话；
-  - 双击未加入的语音频道直接加入（已在其他语音频道则平滑切房）；双击当前所在语音频道仅聚焦中栏舞台；双击满员频道给出轻量错误反馈且保持原连接不断开；
-  - 单击文字/公告频道仅切换本地视图焦点。
-- **成员右键聚焦本地体验与频道踢出**：在左栏成员行或中栏成员卡片右键提供本地麦克风音量、本地桌面音频音量、本地静音与查看资料；若目标成员当前位于语音频道且操作者具备该频道 `member.kick` 权限，还支持将其踢出当前语音频道（仅断开语音而不撤销登录会话）；其余账号管理类操作统一在「服务器设置」完成。
-- **异常与边界反馈**：
-  - WS 同步/重连在顶部显示非阻塞细条，保留已有界面不白屏；
-  - 设置页编辑命中乐观锁冲突（`412 If-Match`）时在页内显示刷新条，不直接丢弃表单输入；
-  - 实时失去私密频道权限时平滑退出预览/语音并给出轻量提示；
-  - 强制下线（`auth.revoked` / `4002`）弹出阻断对话框说明具体原因并返回登录页。
-
-## 界面验收标准
-
-- **多视口稳定性**：在 `1024×680`、`1280×800`、`1440×900` 及高分屏缩放下检查三栏宽度、文字截断、卡片网格折行与弹窗边界，不允许水平溢出或核心控件被遮挡
-- **关键交互闭环**：完整走通接入/激活/登录、多服务器切换、频道树全员展开、单击预览/双击进房切房、多设备语音接管、Presence 切换、两套全屏设置页全部模块、以及权限显隐与异常阻断态
-- **桌面原生与双语体验**：验证键盘焦点可达性、`ESC` 关闭浮层与设置页、中文输入法（IME）在各表单与搜索框中的输入与选词表现、明暗主题切换后语义色对比度，以及在 `en` 与 `zh-CN` 之间即时切换后全部页面（含 `gpui-kit` 内置组件）无硬编码残留、无缺键回退、英文长文本无异常截断或溢出
+- **Multi-viewport stability**: Verify layout, truncation, voice card wrapping, and popover bounds at `1360×736`, `1440×800`, and `1920×1080` across `100%`–`200%` UI scales with zero horizontal overflow or clipped controls.
+- **End-to-end interactive flows**: Verify server onboarding/activation/sign-in (local & ZephyrPass), multi-server switching, channel-tree expansion, single-click preview vs double-click join/switch, cross-device voice takeover, presence/activity updates, all settings overlays, and error/revocation flows.
+- **Native desktop & bilingual polish**: Verify keyboard focus and `ESC` dismissal, Chinese IME composition in inputs and search bars, Dark/Light contrast, and live `en` ↔ `zh-CN` switching (including `gpui-kit` components) with zero hardcoded strings or missing keys.

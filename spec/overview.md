@@ -1,54 +1,55 @@
 ---
-title: "ZephyrVox DesktopNative 概览规范"
+title: "ZephyrVox DesktopNative Overview Specification"
 document_id: "zephyr-client-overview"
-status: "draft"
-version: "0.1"
-language: "zh-CN"
-last_updated: "2026-12-20"
+status: "active"
+version: "0.2"
+language: "en"
+last_updated: "2026-12-23"
 ---
 
-# ZephyrVox DesktopNative 概览规范
+# ZephyrVox DesktopNative Overview Specification
 
-> 本文定义 ZephyrVox DesktopNative 的产品边界、与 `CommunityServer` / `Enterprise` Protocol v2 网关的对接基线、客户端必须遵守的核心行为不变量，以及渐进式演进范围。
+> Defines the product scope, Protocol v2 server integration baseline, client behavioral invariants, and subsystem boundaries for ZephyrVox DesktopNative.
 
-## 1. 定位与服务端对接边界
+## 1. Scope and Server Integration Baseline
 
-ZephyrVox DesktopNative 是对接 ZephyrVox Protocol v2 服务端（控制面 `/api/v2`，统一协议版本 `protocol_version = 2`，UDP 媒体协议 `ZVX2`）的原生桌面客户端。
+ZephyrVox DesktopNative is a native desktop client targeting ZephyrVox Protocol v2 servers (control plane `/api/v2`, `protocol_version = 2`, UDP media protocol `ZVX2`).
 
-- **多社区/多租户隔离**：客户端在本地维护多个社区配置条目，彼此隔离连接配置、证书指纹、`server_id`、账号凭证、同步游标与运行状态；全局桌面级 ZephyrPass OAuth 2.0 会话按 issuer 隔离并由所有支持通行证的服务器共享签发短期票据
-- **当前服务端已提供能力**：
-  - Protocol v2 ServerCard 接入（`zephyrvox://` 明文、`zephyrvoxs://` 标准 WebPKI HTTPS 或 SPKI 指纹固定，支持可选 `base_path` 与 `server` 租户标识）与统一元数据发现（`GET /api/v2/metadata`）
-  - 三模式认证（`local_only` / `hybrid` / `zephyrpass_only`）：首次 Owner 激活（本地或通行证）、开放/仅限邀请/关闭注册、ZephyrPass OAuth 2.0 + PKCE + Loopback 浏览器登录与跨服务票据交换、多设备登录与单次轮换刷新会话、个人资料/头像管理与通行证资料同步、自定义服务器名称与服务器图标（`server.manage`）
-  - WebSocket 5 键信封有序状态同步（全量快照、游标回放、实时事件、在线可见性分片变更）、全局在线状态与活动（Presence）
-  - 分组、永久/临时语音频道与文字/公告频道结构、私密 ACL（含私密父分组联动授权）
-  - WebSocket RPC 语音加入/切换/离开（动态下发 UDP 端点）、`ZVX2` UDP 语音传输（显式 `codec_id` / `ptime_ms` / `stream_epoch` / `channel_seq`）与 `mic` / `desktop_audio` 双音频流、`voice.stats` 通话诊断
-  - RBAC 角色/绑定/作用域权限配置（继承与本地快照）与所有权转让、三级作用域禁言、频道语音踢出、成员与邀请码管理、服务端运行指标
-- **当前服务端未实现边界（客户端不得虚构对应服务端状态）**：
-  - 不存在文字/公告消息收发与历史记录接口
-  - 不存在视频或屏幕画面流
-  - 成员说话指示仅在同语音频道内由入站音频流驱动
+- **Multi-community isolation**: The client maintains multiple independent local community profiles, isolating connection endpoints, TLS fingerprints, `server_id`, credentials, sync cursors, per-server user audio mixes, and activity privacy. Desktop-wide ZephyrPass OAuth 2.0 sessions are isolated per issuer and shared across servers that accept that issuer for short-lived ticket exchange.
+- **Supported server capabilities**:
+  - Protocol v2 ServerCard onboarding (`zephyrvox://` plaintext and `zephyrvoxs://` with standard WebPKI HTTPS or pinned leaf-certificate SPKI SHA-256 fingerprint, optional `base_path` and `server` tenant ID) and metadata discovery (`GET /api/v2/metadata`).
+  - Three authentication modes (`local_only`, `hybrid`, `zephyrpass_only`): first-owner activation (local or ZephyrPass), open/invite-only/closed registration, ZephyrPass OAuth 2.0 + PKCE loopback browser sign-in and ticket exchange, multi-device rotating refresh sessions, profile/avatar management, custom server identity (`server.manage`), and optional ZephyrPass encrypted cloud sync for portable settings and server lists.
+  - Ordered WebSocket 5-key envelope synchronization (full snapshots, cursor replay, live incremental events, live visibility updates) and global presence/activity updates.
+  - Channel groups, permanent and temporary voice channels, text/announcement channel structure, and private ACLs (including private parent-group `grant_parent` authorization).
+  - WebSocket RPC voice join/switch/leave (with dynamic UDP endpoint allocation), encrypted `ZVX2` UDP duplex media transport (explicit `codec_id`, `ptime_ms`, `stream_epoch`, and `channel_seq`), independent `mic` and `desktop_audio` streams, and server-reported uplink `voice.stats` paired with client-measured downlink diagnostics.
+  - RBAC roles, bindings, scoped permission matrices (inherited vs local overrides), ownership transfer, three-tier scoped mutes (`server` / `group` / `channel` × `voice` / `desktop_audio` / `text`), voice channel kicks, member and invite administration, and live server metrics.
+- **Explicit non-goals (must not be fabricated client-side)**:
+  - Text/announcement message sending and message history (not exposed by the server).
+  - Video or screen-image streaming.
+  - Remote speaking indicators outside the user's currently joined voice channel.
 
-## 2. 客户端核心不变量
+## 2. Core Client Invariants
 
-无论由 Mock 后端还是生产后端驱动，客户端可观察行为均须满足以下不变量：
+Whether running against the production `SdkRuntime` or the offline `MockRuntime`, observable client behavior must preserve these invariants:
 
-- **传输安全绝不降级**：带 `fp` 的 `zephyrvoxs://` 必须校验叶子证书 SPKI SHA-256 指纹，无 `fp` 的 `zephyrvoxs://` 走标准 WebPKI HTTPS 验证，TLS 或指纹失败时强阻断连接，禁止回退明文；`zephyrvox://` 必须持续提示明文模式
-- **在线状态与语音归属分离**：WS 维持服务器在线态，UDP 维持单一语音会话；同一账号允许多个在线设备，但同一时刻至多只有一个设备持有语音归属，其他设备仅展示归属状态并允许显式接管
-- **状态同步单一真相**：所有写操作统一走控制面命令模型（未来对接 HTTP，带幂等键与必要 `If-Match`），客户端状态以快照与有序事件流为准，并在乐观锁冲突、可见性热变更或凭证吊销时正确收敛
-- **高精度标识不失真**：所有服务端 63 位 Snowflake ID 在客户端领域层统一表示为 64 位整数语义类型，跨界面与序列化边界不丢失精度
-- **全界面国际化一致**：所有用户可见文本均通过翻译资源渲染，首期完整支持 `en`（默认回退）与 `zh-CN`，运行时切换语言立即生效且同步覆盖内置 UI 组件，不得出现中英混杂的硬编码残留
-- **权限与安全确认诚实呈现**：涉及不可逆或高影响动作（修改密码全端下线、所有权转让、删除账号、移除父分组/频道权限影响语音成员、一次性展示明文邀请码）必须给出明确确认或提示
+- **Transport security never downgrades**: `zephyrvoxs://` with `fp` must verify the leaf certificate's SPKI SHA-256 fingerprint; `zephyrvoxs://` without `fp` uses standard WebPKI HTTPS verification. Any TLS or fingerprint failure blocks connection with no fallback to plaintext, and `zephyrvox://` connections surface a persistent plaintext warning.
+- **Presence and voice ownership stay separate**: WebSocket maintains server presence across multiple devices, while at most one device holds an active UDP voice session per account at a time. Other devices display the active ownership state and offer explicit one-click takeover.
+- **Server-authoritative state convergence**: All mutations execute through control-plane commands (with idempotency keys and `If-Match` preconditions where required). Local state converges strictly from snapshots and ordered event streams, handling `412` optimistic-lock conflicts, live visibility revocations, and `auth.revoked` (`4002`) forced logouts cleanly.
+- **Lossless 64-bit identifiers**: Server 63-bit Snowflake IDs are represented as lossless 64-bit integer domain types across storage, IPC, and UI boundaries.
+- **Strict portable vs device-local settings separation**: Preferences tied to physical hardware or displays — UI scale, audio device bindings, local per-user audio mixes, recording paths/quotas, diagnostic log level, startup console visibility, and main window geometry (`width`, `height`, `maximized`) — remain strictly device-local and are never pushed to or overwritten by ZephyrPass cloud sync.
+- **Consistent runtime localization**: All user-facing copy resolves through translation catalogs with complete `en` (fallback) and `zh-CN` parity; switching locales takes effect immediately across application views and `gpui-kit` components.
+- **Honest confirmation for destructive actions**: Password changes revoking all sessions, ownership transfers, account deletions, permission removals affecting active voice members, and one-time plaintext invite reveals require explicit user confirmation or clear one-time presentation.
+- **Scoped single-instance lifecycle in release builds**: Release builds enforce one active process per data directory, forwarding secondary launch activations (and CLI arguments) to focus or restore the primary window while allowing independent data directories to run side by side.
 
-## 3. 渐进式阶段范围
+## 3. Client Subsystems
 
-客户端按三个阶段渐进交付，各阶段仅固化当前所需规范与技术决策：
+- **Control plane & sync**: HTTP/WebSocket Protocol v2 sessions, single-flight token refresh, OS credential storage, multi-server registry, and optional ZephyrPass cloud sync (3-way server merge and portable settings sync).
+- **Duplex voice & media diagnostics**: Standby-first audio lifecycle, Opus uplink/downlink over encrypted `ZVX2` UDP, system/per-application desktop audio sharing, hybrid VAD and DSP controls, client-side rolling downlink telemetry (bitrate, packet loss, jitter), and local Opus voice channel recording with pre-record buffering and storage quotas.
+- **Offline activity detection & localization**: Unified compile-time-validated game catalog shared across OS foreground process matching, non-game denylist filtering, storefront manifest resolution, and bidirectional display-name localization, paired with local media-session detection and per-server privacy controls.
+- **Desktop shell integration**: Custom title bar, native system tray with explicit quit vs hide-to-tray behavior, global hotkeys (push-to-talk, mute, deafen), remembered window geometry, automatic update checks/installation, and diagnostic log rotation and export.
 
-1. **第一阶段（UI + Mock 调试期）**：完成完整桌面三栏工作台、接入认证流、统一全屏设置页、`en` / `zh-CN` 双语 i18n 支持与本地 Mock 后端（含内置 UI 调试控制面板），覆盖正常交互与全部关键异常态；不发起真实网络请求，不接入真实音频链路
-2. **第二阶段（控制面接入期）**：接入真实 HTTP / TLS SPKI 校验 / WebSocket 同步状态机 / Single-Flight 令牌刷新与本地持久化，替换 Mock 后端；进入本阶段前补全控制面同步与本地存储专题规范
-3. **第三阶段（UDP 语音与音频链路期）**：接入 UDP 媒体协议、加解密、路径验证、双音频流采集播放与桌面系统集成；进入本阶段前补全语音传输与音频管线专题规范
+## 4. Boundaries Between Spec, Design, and Architecture
 
-## 4. 规范、设计与架构的边界
-
-- `spec/` 定义客户端必须满足的可观察行为、状态不变量与外部对接边界
-- [`../DESIGN.md`](../DESIGN.md) 定义视觉风格边界、桌面三栏布局、交互规则与 UI 验收标准
-- [`../architecture/`](../architecture/README.md) 记录各阶段已固定的技术选型、模块划分及延后决策项；具体库选型不得改变或擅自扩展 `spec/` 中的行为契约
+- `spec/` defines client-observable behavior, invariants, and external integration contracts.
+- [`../DESIGN.md`](../DESIGN.md) defines visual language, layout dimensions, interaction conventions, and UI acceptance criteria.
+- [`../architecture/`](../architecture/README.md) documents crate boundaries, concrete library selections, and internal implementation flows; architecture choices must never weaken or alter specification invariants.

@@ -1,13 +1,15 @@
 ---
 title: "Phase 1 Technology Architecture Decisions"
 document_id: "zephyr-client-arch-first-phase-technology"
-status: "draft"
+status: "archived"
 version: "0.1"
 language: "en"
-last_updated: "2026-12-19"
+last_updated: "2026-12-23"
 ---
 
 # Phase 1 Technology Architecture Decisions
+
+> **Historical record**: This document preserves the initial Phase 1 single-crate (UI + Mock) baseline prior to workspace extraction. For the active 6-crate production architecture — including `zephyrvox-sdk`, `AudioKit`, `game-catalog`, and OS platform services — see [`runtime-and-audio-pipeline.md`](runtime-and-audio-pipeline.md).
 
 This document records the technology stack and module boundaries locked for Phase 1 (UI + Mock debugging) of ZephyrVox DesktopNative, along with decisions intentionally deferred to later phases under the progressive locking principle. External behavioral contracts live in [`../spec/overview.md`](../spec/overview.md), and desktop layout and interaction standards live in [`../DESIGN.md`](../DESIGN.md).
 

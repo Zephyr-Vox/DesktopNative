@@ -1,103 +1,101 @@
-# ZephyrVox DesktopNative 仓库代理指南
+# ZephyrVox DesktopNative Agent Guide
 
-## 文档导航
+## Documentation Index
 
-- [`README.md`](README.md) 面向终端用户与新接入者，介绍客户端定位、能力范围、本地运行方式与文档索引；不放入内部模块清单、覆盖率门槛或研发检查清单。
-- [`DESIGN.md`](DESIGN.md) 定义桌面端三栏工作台骨架、参考黑盒语音的交互习惯、`gpui-kit` 原风格边界、统一设置页结构与界面验收标准。
-- [`spec/README.md`](spec/README.md) 索引客户端行为规范；客户端可观察行为、交互契约与服务端对接边界写入对应规范。
-- [`architecture/README.md`](architecture/README.md) 索引渐进式技术选型、模块边界与实现方案；具体技术决策与延后决策清单写入架构文档。
-- 移动或新增文档时同步更新所属索引和相对链接；避免复制维护同一份契约。
+- [`README.md`](README.md): End-user and newcomer overview covering positioning, highlights, running from source, and documentation links; never include internal module inventories, coverage thresholds, or developer checklists.
+- [`DESIGN.md`](DESIGN.md): Visual language, three-column workbench layout, `gpui-kit` style boundaries, unified settings structure, and UI acceptance criteria.
+- [`spec/README.md`](spec/README.md): Client behavioral specifications covering observable behavior, consistency invariants, and server integration boundaries.
+- [`architecture/README.md`](architecture/README.md): Workspace layering, technology selections, module boundaries, and implementation designs.
+- Keep index entries and relative links synchronized whenever adding, moving, or renaming documentation; never duplicate the same contract across multiple files.
 
-## 仓库边界与渐进原则
+## Repository Boundaries & Engineering Principles
 
-- 本仓库为 Rust 2024 原生桌面客户端，对应服务端仓库为同级目录的 `CommunityServer`。服务端 HTTP / WebSocket / UDP 协议契约的唯一真相源位于服务端实现；本仓库仅维护客户端自身的行为规范与适配模型，不重复维护第二份服务端协议文档。
-- **渐进式技术固定原则**：只固定当前开发阶段所需的最小技术栈，不提前绑定尚未进入实施阶段的底层库选型。当前第一阶段聚焦「UI + Mock 调试」，仅固定 UI 与领域建模层技术栈；网络/同步/持久化与 UDP 语音/音频链路的技术选型留待对应阶段启动前专题确定，详见 [`architecture/first-phase-technology.md`](architecture/first-phase-technology.md)。
-- **早期开发阶段非兼容与架构优先原则**：当前产品处于 `1.0.0` 之前的早期开发阶段，不需要保证任何向后兼容（包括本地配置结构、Mock 数据格式、内部 trait 与状态模型、界面持久化偏好）；不允许为了兼容性插入补丁代码或牺牲清晰边界，变更结构时直接重构并同步更新文档。
-- **重构驱动原则（禁止胶水补丁）**：推进新功能或修复缺陷时，如果无法在当前架构中自然、干净地实现而必须编写胶水/补丁逻辑，必须放弃补丁方案并直接对架构进行重构，保持代码库结构清晰、可扩展、无历史包袱；仅当存在特殊约束（如性能瓶颈）或重构成本显著高于收益时，先向用户说明并讨论确认，否则一律坚持重构驱动。
-- **单向依赖边界**：
-  - `model` 保持纯领域模型、状态结构与后端抽象接口，不依赖 `gpui-kit`、网络库或具体后端实现；
-  - `ui` 只通过 `model` 的状态与接口驱动视图，不直接耦合 `mock` 或未来真实网络/语音模块的内部实现；
-  - `mock` 仅作为独立可替换后端实现 `model` 接口，用于第一阶段全链路 UI 调试，后续可平滑切换为真实后端。
-- 首期先在单包内通过严格目录模块维持上述边界；当进入网络/语音阶段且编译或复用边界需要拆分时，再演进为 Cargo Workspace。
-- 常规代码验证使用 `cargo fmt --all --check`、`cargo clippy --all-targets -- -D warnings` 与 `cargo test`；新增或修改的非 UI 纯逻辑模块（领域状态机、解析校验、Mock 行为及后续协议/加密模块）必须配备对应单元测试。不对纯 GPUI 视图渲染层强行设定行覆盖率百分比门槛。
-- 定期清理 Cargo 构建缓存以避免 `target/` 目录膨胀：在完成一轮大型开发、跨平台构建或阶段性提交收尾且 `target/` 体积过大时按需执行 `cargo clean`。
+- **Server contract ownership**: This repository is the Rust 2024 native desktop client for the sibling `CommunityServer` repository. `CommunityServer` is the single source of truth for HTTP, WebSocket, and UDP wire contracts; this repository maintains only client-side behavior specs and adapter models.
+- **Pre-1.0 architecture-first policy**: The product is pre-`1.0.0` and carries no backward-compatibility obligation for local config formats, mock fixtures, internal traits, state models, or persisted UI preferences. Never insert compatibility shims or patch workarounds; refactor cleanly and update documentation together.
+- **Refactor-driven development (no glue patches)**: When implementing a feature or fixing a defect, if it cannot fit naturally and cleanly into the current design without glue or patch code, reject the patch approach and refactor the architecture directly. Only deviate when constrained by a hard performance limit or disproportionate refactor cost, and confirm with the user first.
+- **Unidirectional workspace dependency boundaries** (guarded by automated tests in `src/main.rs`):
+  - `client-core`: Pure domain models, settings schemas, and backend/runtime traits; must remain free of `gpui-kit`, SDK, audio engine, and `tokio` dependencies.
+  - `game-catalog`: Standalone offline game catalog, denylist, process matcher, and display-name localizer; must remain free of `gpui-kit`, SDK, audio engine, and `tokio` dependencies.
+  - `client-platform`: OS capabilities (storage, credentials, single-instance lock & IPC, tray, global hotkeys, audio device discovery, desktop window enumeration, activity detection, power/network); must remain free of `gpui-kit`, SDK, audio engine, and `tokio` dependencies.
+  - `client-mock`: Hardware-free, network-free in-memory `MockRuntime` implementing `client-core` contracts for offline UI development and testing.
+  - `client-runtime`: Production `SdkRuntime` — the only crate combining `zephyrvox-sdk`, `AudioKit`, and `tokio`.
+  - `src/app` and `src/ui`: Consume only `client-core`, `game-catalog`, and `client-platform` UI/window abstractions; never import `client-runtime`, `client-mock`, `zephyrvox-sdk`, `audiokit*`, `cpal`, or `tokio`.
+- **Standard verification**: Validate changes with `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --lib`, `cargo test --bin ZephyrVox`, and `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps`. All new or modified non-UI pure logic (state machines, parsers, validation, audio/telemetry math, mock behavior, platform IPC) must include unit tests; do not enforce artificial line-coverage percentages on pure GPUI render code.
+- **Build cache hygiene**: Run `cargo clean` periodically when `target/` grows excessively after large builds or milestone commits.
 
-# 提交规范
+## Commit Conventions
 
-- 提交标题统一使用英文 Conventional Commits 格式 `<type>(<scope>): <English description>`，例如 `feat(ui): implement voice channel tree and double-click join`
-- `type` 使用 `feat`、`fix`、`refactor`、`style`、`docs`、`chore` 等类型；测试、构建、持续集成和性能优化可分别使用 `test`、`build`、`ci`、`perf`
-- `scope` 必填，使用简短的英文模块或领域名称，例如 `ui`、`model`、`mock`、`i18n`、`design`、`spec`、`architecture`
-- 描述使用简洁英文祈使句，与 `CommunityServer` 提交风格保持一致
-- 单次提交聚焦一个逻辑变更；完成实现与校验后先给出拟定提交信息，待确认后再执行提交
+- Use English Conventional Commits for all commit titles: `<type>(<scope>): <imperative English description>` (for example, `feat(ui): implement voice channel tree and double-click join`).
+- Allowed `type` values: `feat`, `fix`, `refactor`, `style`, `docs`, `chore`, `test`, `build`, `ci`, `perf`.
+- `scope` is required and must be a concise English module or domain name (such as `ui`, `model`, `platform`, `catalog`, `voice`, `mock`, `i18n`, `design`, `spec`, `architecture`, `repo`).
+- Write the description in concise imperative English, matching `CommunityServer` commit style.
+- Keep each commit focused on one logical change; after implementation and verification, present the proposed commit message and wait for user confirmation before committing.
 
-# Release 说明规范
+## Release Notes Guidelines
 
-适用于 ZephyrVox DesktopNative 的发布说明正文，面向对象为终端用户与社区管理员。
+Applies to user-facing release notes for ZephyrVox DesktopNative, aimed at end users and community administrators.
 
-## 基本原则
+### Core Rules
 
-- 统一使用中文编写；命令、参数、配置项、URL Scheme、协议字段与版本号保留原文并用行内代码标记。
-- 聚焦用户可观察的能力变更、兼容性影响与升级步骤；不写内部代码重构细节、测试覆盖率数字、CI 脚本变更或临时研发过程。
-- 仅保留本次有内容的章节，无对应变更时直接省略，不留空章节或占位说明。
-- 不在正文重复 Release 标题（正文章节从二级标题 `##` 开始）；列表项采用 `- **主题**：说明` 形式，保持简明。
+- Write release notes in Chinese; preserve commands, flags, config keys, URL schemes, protocol fields, and version numbers verbatim in inline code.
+- Focus on user-observable feature changes, breaking changes, and upgrade steps; omit internal refactor details, test coverage numbers, CI scripts, or development process notes.
+- Include only sections that have entries for the release; omit empty sections entirely.
+- Do not repeat the release title in the body (start sections at `##`); use concise `- **主题**：说明` bullet points.
 
-## 统一章节与顺序
+### Standard Section Order
 
-1. **首段导语**（必填，1–2 句）：概述本版本定位与核心变化，不加标题。
-2. **`## 破坏性变更与升级注意`**（存在不兼容变更或服务端最低协议版本要求变化时必填，置顶呈现）：说明配置、协议版本、证书信任或数据迁移操作指引。
-3. **`## 新增功能`**：面向用户的新增界面能力、语音/同步功能或管理项。
-4. **`## 优化与修复`**：影响性能、稳定性、音频质量、安全提示或用户可见缺陷的改进与修复。
+1. **Opening summary** (required, 1–2 sentences, no heading): Overview of the release focus and headline changes.
+2. **`## 破坏性变更与升级注意`** (required at top when breaking changes or minimum server protocol changes apply): Actionable guidance for configuration, protocol version, certificate trust, or migration steps.
+3. **`## 新增功能`**: New user-visible UI, voice, sync, or administration capabilities.
+4. **`## 优化与修复`**: User-visible improvements and fixes affecting performance, stability, audio quality, security prompts, or UX.
 
-# 界面文案与国际化（i18n）规范
+## UI Copy & Internationalization (i18n)
 
-- 默认不添加解释业务用途或重复界面结构的副标题、辅助说明和说明性标签；优先通过信息层级、布局、字段位置、状态呈现、按钮名称和交互反馈表达用途。
-- 保留区分数据与输入项所需的字段名、操作名，以及必要的状态、错误、安全确认（如 SPKI 指纹不匹配、改密导致全端下线、所有权转让、明文邀请码一次性展示）和无障碍文本；用户明确要求说明时再补充业务解释。
-- **全面走 i18n**：所有用户可见界面文案（按钮、标签、占位符、状态徽标、错误反馈、安全确认、无障碍文本）必须通过 `locales/` 翻译键提供，禁止在 UI 源码中硬编码中文或英文可见文本。
-- 首期完整维护 `en`（English，默认回退语言）与 `zh-CN`（简体中文）两套语言资源，新增、修改或删除任意翻译键时必须同步更新两套文案，保持键集合严格一致，并与 `gpui-kit` 内置组件语言联动切换。
+- Avoid explanatory subtitles, filler descriptions, and redundant helper labels by default; convey meaning through layout hierarchy, grouping, field names, live status indicators, button labels, and interactive feedback.
+- Retain distinct field labels, action names, status indicators, error feedback, accessibility text, and explicit confirmations for destructive or security-sensitive actions (such as SPKI fingerprint mismatch, password change revoking all sessions, ownership transfer, and one-time plaintext invite reveal).
+- **Strict i18n coverage**: All user-visible UI text (buttons, labels, placeholders, badges, errors, confirmations, accessibility labels) must come from `locales/` translation keys; never hardcode English or Chinese copy in UI source files.
+- Maintain complete key parity between `en` (default fallback) and `zh-CN` in `locales/`, updating both catalogs whenever adding, modifying, or removing keys and keeping `gpui-kit` component locales synchronized at runtime.
 
-# 注释规范
+## Code Comments & Rustdoc Guidelines
 
-## 语言与原则
+### Language & Principles
 
-- **代码内文本统一使用英文**：所有源码注释（`//`）、Rustdoc 文档（`///` / `//!`）、代码内日志消息、内部错误文本与测试说明统一使用清晰、地道的英文；与用户沟通及仓库工作文档继续使用中文。
-- 注释应自包含、精炼，说明契约、目的或行为；不依赖外部文档才能理解。
-- 只描述当前实现，不写开发阶段、未来计划、任务进度或实现过程等临时信息。
-- 不重复代码已清楚表达的内容，不写空泛或无信息量的注释。
-- Rustdoc 与英文注释遵循 Rust 标准库英文风格，表达简洁准确。
+- **English-only in code and project documentation**: All source comments (`//`), Rustdoc (`///` / `//!`), log messages, internal error strings, test descriptions, and repository technical docs (`README.md`, `DESIGN.md`, `spec/`, `architecture/`, `AGENTS.md`) must use clear, idiomatic English. Communicate with the user in the user's language.
+- Keep comments self-contained and concise, describing contracts, intent, or invariants without depending on external documents.
+- Describe only the current implementation; never record development phases, future roadmaps, task progress, or temporary workflow notes in code comments.
+- Avoid restating what the code already expresses verbatim, and omit low-signal boilerplate comments.
+- Match Rust standard library documentation style: direct, accurate, and free of filler.
 
-## 文件与模块
+### File & Module Layout
 
-- 不要把实现堆进巨长的 `main.rs` 或 `lib.rs`；按职责拆分文件和目录模块。
-- 拆分后单个文件仍然过长时，继续按职责细分；包含子模块的目录使用 `mod.rs` 作为入口，单文件模块直接使用同名 `.rs` 文件，不额外建目录。
+- Avoid dumping unrelated logic into monolithic `main.rs` or `lib.rs` files; split modules cleanly by responsibility.
+- Continue subdividing modules when a single file grows overly long; use `<module>/mod.rs` for directories containing submodules and `<module>.rs` for single-file modules without creating unnecessary nested folders.
 
-## 对外接口文档
+### Public API Documentation
 
-- 对外可调用或扩展的接口都必须有完整英文 Rustdoc 文档，使用 `///`；crate 根模块和模块级文档使用 `//!`。
-- 覆盖对外可见的类型、特征（trait）、函数、方法、关联项、宏及其成员；包括公开字段、枚举变体和变体字段，以及对外导出的重导出项。
-- 文档应精炼说明用途、适用条件和可观察行为，达到 Rust 标准库文档的清晰度。
-- 对函数、方法和构造用途的关联函数，按需说明参数约束、返回值、错误、恐慌、状态变化、副作用及线程安全性。使用标准英文 Rustdoc 章节标题（如 `# Arguments`、`# Returns`、`# Errors`、`# Panics`、`# Safety`）。
-- 字段文档说明含义、单位、取值约束和缺省/可空语义；常量说明其代表的契约，而非复述名称。
+- Every public or extensible item must carry complete English Rustdoc (`///`), and crate roots and modules must carry module-level docs (`//!`).
+- Cover public types, traits, functions, methods, associated items, macros, public struct fields, enum variants and variant fields, constants, and public re-exports.
+- Document purpose, preconditions, observable behavior, and contracts concisely; use standard Rustdoc headings (`# Arguments`, `# Returns`, `# Errors`, `# Panics`, `# Safety`) where applicable.
+- Field docs state meaning, units, bounds, and default/nullable semantics; constant docs explain the invariant or contract rather than repeating the identifier.
 
-## 内部实现注释
+### Internal Implementation Comments
 
-- 私有或 `pub(crate)` 的辅助函数、内部类型和临时封装，应在声明紧邻的上一行写简短英文注释，说明职责。
-- 内部注释只解释职责、原因或不明显的约束，不复述实现步骤或代码字面内容。
+- Private and `pub(crate)` helper functions, internal types, and local wrappers should carry a concise single-line English comment immediately above their declaration explaining their responsibility.
+- Explain responsibility, rationale, or non-obvious constraints rather than narrating line-by-line steps.
 
-## 复杂逻辑说明
+### Complex Logic & `unsafe`
 
-- 对复杂实现、不易直接理解的语句和不明显的逻辑决策，在相关代码前添加充分的英文注释。
-- 注释应自包含地说明设计原因、成立条件、关键约束或必须维持的不变量；让维护者理解为何采用该实现及修改时需注意什么，同时避免无关背景和冗长叙述。
-- 对 `unsafe` 块，在相关代码旁以英文 `// SAFETY:` 注释说明其安全不变量及成立前提。
+- Document non-obvious algorithms, subtle invariants, and design trade-offs directly above the relevant code so maintainers understand why the code is written that way and what invariants must hold.
+- Every `unsafe` block or `unsafe impl` must include an adjacent English `// SAFETY:` comment justifying its soundness invariants and preconditions.
 
-## 方法分段
+### Method Sectioning
 
-- 包含多个职责步骤、状态流转或非显然分支的函数与方法体，按职责划分为逻辑段；每段开头用普通英文行注释说明目的，例如 `// Validate input and update selected channel`，不加 `seg:` 前缀。
-- 不同逻辑段之间空一行；注释紧贴其说明的代码段。
-- 一目了然的极短访问器或单一表达式渲染封装不强行在函数体内补凑复述字面的行注释。
-- 分段注释描述行为或目的，不使用序号；例如 `// Switch active voice channel and update focus`。
+- Split multi-step functions and state transitions into logical sections separated by blank lines, each introduced by a plain English purpose comment (for example, `// Validate input and update selected channel`), without `seg:` prefixes.
+- Do not add artificial comments inside trivial one-line accessors or self-evident single-expression render helpers.
+- Describe intent or behavior directly without numbering (for example, `// Switch active voice channel and update focus`).
 
-## 禁止的注释形式
+### Prohibited Comment Forms
 
-- 不使用 `//===========` 等装饰性分隔线；逻辑段只通过目的注释和空行区分。
-- 不写 `// 1`、`// Step 1` 等序号注释；直接描述目的。
-- 不写依赖其他文档才能成立的注释，也不把阶段、后续计划或开发进度写成代码说明。
+- Never use decorative divider lines (such as `//===========` or `//-----------`); separate logical sections with purpose comments and blank lines.
+- Never write numbered step comments (such as `// 1.` or `// Step 1`); describe purpose directly.
+- Never write comments that depend on external documents or describe development phases, future plans, or task progress.
