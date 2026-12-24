@@ -1235,21 +1235,17 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
     let status_row = match status.phase {
         RecordingPhase::Recording { elapsed_ms, .. } => Some((
             cx.theme().danger,
-            t!(
-                "app.voice.recording_status_live",
-                duration = format_recording_duration(elapsed_ms),
-                kbps = status.bitrate_kbps
-            )
-            .to_string(),
+            t!("app.voice.recording_status_live").to_string(),
+            format_recording_duration(elapsed_ms),
         )),
         RecordingPhase::PreRecording { buffered_secs } => Some((
             cx.theme().primary,
-            t!(
-                "app.voice.recording_status_prerecord",
-                buffered = buffered_secs.min(rec.pre_record_secs),
-                max = rec.pre_record_secs
-            )
-            .to_string(),
+            t!("app.voice.recording_status_prerecord").to_string(),
+            format!(
+                "{}s / {}s",
+                buffered_secs.min(rec.pre_record_secs),
+                rec.pre_record_secs
+            ),
         )),
         RecordingPhase::Idle => None,
     };
@@ -1260,61 +1256,88 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
         .popover_style(cx)
         .p_3()
         .gap_2()
-        .when_some(status_row, |col, (dot_color, label)| {
-            col.child(
-                h_flex()
-                    .w_full()
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .items_center()
-                    .rounded_md()
-                    .bg(cx.theme().secondary)
-                    .child(status_dot(dot_color, ui_rem(7.)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .line_height(ui_rem(16.))
-                            .truncate()
-                            .text_xs()
-                            .font_medium()
-                            .font_features(tabular_numerals())
-                            .child(label),
-                    ),
-            )
-        })
         .child(
             v_flex()
-                .gap_0p5()
-                .child(render_flyout_switch_row(
-                    "flyout-pre-record-switch",
-                    t!("app.voice.pre_record_toggle", secs = rec.pre_record_secs).to_string(),
-                    rec.pre_record_enabled,
-                    {
-                        let store = store.clone();
-                        move |checked, _, cx| {
-                            let enabled = *checked;
-                            with_store(&store, cx, |s, cx| {
-                                s.update_recording_settings(|r| r.pre_record_enabled = enabled, cx);
-                            });
-                        }
-                    },
-                ))
-                .child(render_flyout_switch_row(
-                    "flyout-auto-record-channel-switch",
-                    t!("app.voice.auto_record_channel"),
-                    auto_record,
-                    {
-                        let store = store.clone();
-                        move |checked, _, cx| {
-                            let enabled = *checked;
-                            with_store(&store, cx, |s, cx| {
-                                s.set_auto_record_current_channel(enabled, cx);
-                            });
-                        }
-                    },
-                )),
+                .gap_1()
+                .when_some(status_row, |col, (dot_color, label, metric)| {
+                    col.child(
+                        h_flex()
+                            .w_full()
+                            .h_8()
+                            .px_2()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .rounded_md()
+                            .bg(cx.theme().secondary)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(status_dot(dot_color, ui_rem(8.)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .mb(ui_rem(1.))
+                                            .line_height(ui_rem(16.))
+                                            .truncate()
+                                            .text_xs()
+                                            .font_medium()
+                                            .child(label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .mb(ui_rem(1.))
+                                    .line_height(ui_rem(16.))
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .font_medium()
+                                    .font_features(tabular_numerals())
+                                    .child(metric),
+                            ),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(render_flyout_switch_row(
+                            "flyout-pre-record-switch",
+                            t!("app.voice.pre_record_toggle", secs = rec.pre_record_secs)
+                                .to_string(),
+                            rec.pre_record_enabled,
+                            {
+                                let store = store.clone();
+                                move |checked, _, cx| {
+                                    let enabled = *checked;
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_recording_settings(
+                                            |r| r.pre_record_enabled = enabled,
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        ))
+                        .child(render_flyout_switch_row(
+                            "flyout-auto-record-channel-switch",
+                            t!("app.voice.auto_record_channel"),
+                            auto_record,
+                            {
+                                let store = store.clone();
+                                move |checked, _, cx| {
+                                    let enabled = *checked;
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_auto_record_current_channel(enabled, cx);
+                                    });
+                                }
+                            },
+                        )),
+                ),
         )
         .child(flyout_divider(cx))
         .child(
