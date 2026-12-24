@@ -6,8 +6,8 @@ use crate::ui::components::{
     hover_surface, lerp_oklab,
 };
 use crate::ui::tokens::{
-    HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label, sidebar_surface_bg,
-    ui_rem, workspace_divider_border,
+    HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label, interactive_hover_bg,
+    sidebar_surface_bg, ui_rem, workspace_divider_border,
 };
 use client_core::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
 use gpui_kit::assets::IconName;
@@ -48,7 +48,7 @@ pub fn render_member_directory(
                 .flex()
                 .items_center()
                 .border_b_1()
-                .border_color(cx.theme().border)
+                .border_color(workspace_divider_border(wallpaper_opacity, cx))
                 .child(
                     Input::new(search_input)
                         .small()
@@ -70,7 +70,12 @@ pub fn render_member_directory(
                     online,
                     cx,
                 ))
-                .child(div().w_full().h(px(1.)).bg(cx.theme().border))
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(workspace_divider_border(wallpaper_opacity, cx)),
+                )
                 .child(render_member_section(
                     store,
                     snap,
@@ -90,6 +95,7 @@ fn render_member_section(
     cx: &App,
 ) -> impl IntoElement {
     let store_ref = store.read(cx);
+    let has_wallpaper = store_ref.has_workspace_background();
     v_flex()
         .gap_1()
         .child(group_label(heading, cx))
@@ -137,7 +143,7 @@ fn render_member_section(
                     .cursor_pointer()
                     .bg(lerp_oklab(
                         cx.theme().transparent,
-                        cx.theme().sidebar_accent,
+                        interactive_hover_bg(has_wallpaper, cx),
                         t,
                     ))
                     .on_mouse_down(MouseButton::Left, move |event, _, cx| {

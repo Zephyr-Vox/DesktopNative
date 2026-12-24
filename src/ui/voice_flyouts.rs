@@ -10,7 +10,8 @@ use crate::ui::components::{
     volume_slider_header,
 };
 use crate::ui::tokens::{
-    POPOVER_WIDTH, PopoverEnterDirection, animate_popover_enter, tabular_numerals, ui_rem,
+    POPOVER_WIDTH, PopoverEnterDirection, animate_popover_enter, interactive_hover_bg,
+    interactive_selected_bg, tabular_numerals, ui_rem,
 };
 use client_core::model::{
     CongestionLevel, DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode,
@@ -600,7 +601,7 @@ pub fn render_desktop_audio_flyout(
                             .when(is_running, |row| {
                                 row.cursor_pointer().bg(lerp_oklab(
                                     cx.theme().transparent,
-                                    cx.theme().sidebar_accent,
+                                    interactive_hover_bg(false, cx),
                                     t,
                                 ))
                             })
@@ -702,7 +703,7 @@ pub fn render_desktop_audio_flyout(
                                     .cursor_pointer()
                                     .bg(lerp_oklab(
                                         cx.theme().transparent,
-                                        cx.theme().sidebar_accent,
+                                        interactive_hover_bg(false, cx),
                                         t,
                                     ))
                                     .on_click(move |_, _, cx| {
@@ -784,11 +785,11 @@ pub fn render_desktop_audio_flyout(
                                     .rounded_md()
                                     .cursor_pointer()
                                     .bg(if other_selected {
-                                        cx.theme().sidebar_accent
+                                        interactive_selected_bg(false, cx)
                                     } else {
                                         lerp_oklab(
                                             cx.theme().transparent,
-                                            cx.theme().sidebar_accent,
+                                            interactive_hover_bg(false, cx),
                                             t,
                                         )
                                     })
@@ -913,8 +914,7 @@ pub fn render_desktop_audio_flyout(
                                                                                 .bg(lerp_oklab(
                                                                                     cx.theme()
                                                                                         .transparent,
-                                                                                    cx.theme()
-                                                                                        .sidebar_accent,
+                                                                                    interactive_hover_bg(false, cx),
                                                                                     t,
                                                                                 ))
                                                                                 .on_click(move |_, _, cx| {
@@ -1173,7 +1173,7 @@ fn render_device_radio_row(
             .cursor_pointer()
             .bg(lerp_oklab(
                 cx.theme().transparent,
-                cx.theme().sidebar_accent,
+                interactive_hover_bg(false, cx),
                 t,
             ))
             .on_click(on_click)
@@ -1227,7 +1227,7 @@ fn render_flyout_action_row(
             .cursor_pointer()
             .bg(lerp_oklab(
                 cx.theme().transparent,
-                cx.theme().sidebar_accent,
+                interactive_hover_bg(false, cx),
                 t,
             ))
             .on_click(move |_, window, cx| on_click(window, cx))

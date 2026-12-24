@@ -4,7 +4,9 @@
 //! from the current interpolated color over `Theme::motion_tokens().duration_fast`, stops
 //! requesting animation frames once settled, and honors the system reduced-motion setting.
 
-use crate::ui::tokens::{secondary_surface_active, secondary_surface_hover};
+use crate::ui::tokens::{
+    interactive_active_bg, interactive_hover_bg, secondary_surface_active, secondary_surface_hover,
+};
 use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{
     ActiveTheme as _, Colorize as _, Disableable as _, Selectable,
@@ -265,20 +267,16 @@ impl HoverButtonKind {
             },
             Self::Ghost => ButtonPalette {
                 idle_bg: theme.transparent,
-                hover_bg: if theme.mode.is_dark() {
-                    theme.accent.opacity(0.5)
-                } else {
-                    theme.accent
-                },
-                active_bg: theme.button_active,
+                hover_bg: interactive_hover_bg(false, cx),
+                active_bg: interactive_active_bg(false, cx),
                 idle_fg: theme.secondary_foreground,
                 hover_fg: theme.accent_foreground,
                 border: None,
             },
             Self::RailTool => ButtonPalette {
                 idle_bg: theme.transparent,
-                hover_bg: secondary_surface_hover(cx),
-                active_bg: secondary_surface_active(cx),
+                hover_bg: interactive_hover_bg(false, cx),
+                active_bg: interactive_active_bg(false, cx),
                 idle_fg: theme.muted_foreground,
                 hover_fg: theme.foreground,
                 border: None,

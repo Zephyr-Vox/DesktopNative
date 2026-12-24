@@ -13,8 +13,8 @@ use crate::ui::components::{
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, PopoverEnterDirection, SELF_BAR_HEIGHT,
-    animate_popover_enter, sidebar_surface_bg, tabular_numerals, ui_px, ui_rem,
-    workspace_divider_border,
+    animate_popover_enter, interactive_hover_bg, interactive_selected_bg, interactive_subtle_bg,
+    sidebar_surface_bg, tabular_numerals, ui_px, ui_rem, workspace_divider_border,
 };
 use client_core::model::{
     ActivityPrivacy, Channel, ChannelMode, PresenceStatus, ServerConnectionState, ServerProfile,
@@ -93,10 +93,9 @@ pub fn render_channel_sidebar(
                                 .when(show_divider, |col| {
                                     // `gap_1` (4px) + `mt_1` (4px) = 8px above the divider, matching
                                     // `p_2` (8px) at the top of the list and `pt_2` (8px) below it.
-                                    col.mt_1()
-                                        .pt_2()
-                                        .border_t_1()
-                                        .border_color(cx.theme().border)
+                                    col.mt_1().pt_2().border_t_1().border_color(
+                                        workspace_divider_border(wallpaper_opacity, cx),
+                                    )
                                 })
                                 .child({
                                     let hdr_id = ("group-hdr", gid.raw() as u64);
@@ -173,6 +172,8 @@ fn render_server_header(
 ) -> impl IntoElement {
     let card_url = profile.card.without_invite().to_canonical_url();
     let has_mgmt = snap.has_any_management_permission();
+    let wallpaper_opacity = store.read(cx).workspace_background_opacity();
+    let has_wallpaper = wallpaper_opacity.is_some();
 
     h_flex()
         .h(HEADER_HEIGHT)
@@ -181,7 +182,7 @@ fn render_server_header(
         .items_center()
         .justify_between()
         .border_b_1()
-        .border_color(cx.theme().border)
+        .border_color(workspace_divider_border(wallpaper_opacity, cx))
         .child({
             let server_name = snap.server_name.clone();
             let card = profile.card.clone();
@@ -199,7 +200,7 @@ fn render_server_header(
                     .cursor_pointer()
                     .bg(lerp_oklab(
                         cx.theme().transparent,
-                        HoverButtonKind::Ghost.hover_bg(cx),
+                        interactive_hover_bg(has_wallpaper, cx),
                         t,
                     ))
                     .on_click(move |_, _, cx| {
@@ -360,6 +361,7 @@ fn render_channel_block(
     let voice_busy = store_ref.is_joining_voice() || store_ref.is_pending(&PendingOp::VoiceLeave);
     let active_sid = store_ref.active_server_id();
     let local_audio = store_ref.local_audio();
+    let has_wallpaper = store_ref.has_workspace_background();
     let telemetry = store_ref.telemetry().read(cx);
 
     let mode_icon = match channel.mode {
@@ -388,9 +390,13 @@ fn render_channel_block(
                     .rounded_md()
                     .cursor_pointer()
                     .bg(if selected {
-                        cx.theme().sidebar_accent
+                        interactive_selected_bg(has_wallpaper, cx)
                     } else {
-                        lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+                        lerp_oklab(
+                            cx.theme().transparent,
+                            interactive_hover_bg(has_wallpaper, cx),
+                            t,
+                        )
                     })
                     .on_click(move |event, window, cx| {
                         // Single-click previews in the stage; double-click joins/switches voice.
@@ -533,8 +539,8 @@ fn render_channel_block(
                             mix.is_mic_muted(),
                         );
 
-                        // Keep the local user's row subtly tinted below full `sidebar_accent` so
-                        // it stays identifiable without competing visually with the active channel.
+                        // Keep the local user's row subtly tinted below hover/selected state
+                        // layers so it stays identifiable without competing with the active channel.
                         let row_id = ("tree-member-row", uid.raw() as u64);
                         let store_left = store.clone();
                         let store_right = store.clone();
@@ -551,12 +557,16 @@ fn render_channel_block(
                                 .cursor_pointer()
                                 .bg(if is_self {
                                     lerp_oklab(
-                                        cx.theme().sidebar_accent.opacity(0.55),
-                                        cx.theme().sidebar_accent,
+                                        interactive_subtle_bg(has_wallpaper, cx),
+                                        interactive_hover_bg(has_wallpaper, cx),
                                         t,
                                     )
                                 } else {
-                                    lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+                                    lerp_oklab(
+                                        cx.theme().transparent,
+                                        interactive_hover_bg(has_wallpaper, cx),
+                                        t,
+                                    )
                                 })
                                 .on_mouse_down(MouseButton::Left, move |event, _, cx| {
                                     cx.stop_propagation();
@@ -664,13 +674,14 @@ fn render_self_user_bar(
         wrapper.style().clone()
     };
 
+    let wallpaper_opacity = store_ref.workspace_background_opacity();
     h_flex()
         .h(SELF_BAR_HEIGHT)
         .w_full()
         .p(ui_rem(5.))
         .items_center()
         .border_t_1()
-        .border_color(cx.theme().border)
+        .border_color(workspace_divider_border(wallpaper_opacity, cx))
         .child(
             Popover::new("self-presence-popover")
                 .anchor(Anchor::BottomLeft)

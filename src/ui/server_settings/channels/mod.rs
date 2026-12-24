@@ -15,7 +15,9 @@ use crate::ui::select_items::{
     build_parent_group_options, build_role_options,
 };
 use crate::ui::server_settings::ServerSettingsView;
-use crate::ui::tokens::{HEADER_HEIGHT, group_label, ui_rem};
+use crate::ui::tokens::{
+    HEADER_HEIGHT, group_label, interactive_hover_bg, interactive_selected_bg, ui_rem,
+};
 use client_core::model::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -818,9 +820,9 @@ fn list_item_row(
             .rounded_md()
             .cursor_pointer()
             .bg(if active {
-                cx.theme().sidebar_accent
+                interactive_selected_bg(false, cx)
             } else {
-                lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
+                lerp_oklab(cx.theme().transparent, interactive_hover_bg(false, cx), t)
             })
             .on_click(on_click)
             .child(

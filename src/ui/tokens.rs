@@ -381,6 +381,46 @@ pub fn workspace_divider_border(wallpaper_opacity: Option<f32>, cx: &App) -> Hsl
     cx.theme().border.opacity(alpha)
 }
 
+// Builds a translucent foreground state-layer color (pure white lift in Dark mode, cool graphite
+// darkening veil in Light mode) so interactive states remain legible and glass-consistent on both
+// solid theme panels and arbitrary custom wallpapers.
+fn interactive_state_layer(
+    dark_alpha: f32,
+    light_alpha: f32,
+    wallpaper_boost: f32,
+    has_wallpaper: bool,
+    cx: &App,
+) -> Hsla {
+    let boost = if has_wallpaper { wallpaper_boost } else { 0.0 };
+    if cx.theme().is_dark() {
+        hsla(0.0, 0.0, 1.0, (dark_alpha + boost).clamp(0.0, 1.0))
+    } else {
+        cx.theme()
+            .foreground
+            .opacity((light_alpha + boost).clamp(0.0, 1.0))
+    }
+}
+
+/// Translucent subtle resting tint for softly distinguished rows (such as the local voice-tree row).
+pub fn interactive_subtle_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    interactive_state_layer(0.05, 0.045, 0.02, has_wallpaper, cx)
+}
+
+/// Translucent hover state layer for list rows, ghost buttons, and rail tools.
+pub fn interactive_hover_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    interactive_state_layer(0.09, 0.075, 0.03, has_wallpaper, cx)
+}
+
+/// Translucent selected state layer for active navigation rows (such as the selected channel).
+pub fn interactive_selected_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    interactive_state_layer(0.13, 0.105, 0.04, has_wallpaper, cx)
+}
+
+/// Translucent pressed/active state layer for ghost buttons and rail tools.
+pub fn interactive_active_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    interactive_state_layer(0.17, 0.145, 0.04, has_wallpaper, cx)
+}
+
 /// Builds a vertical panel card (`p_4`, `gap_3`, `rounded_lg`, theme-adaptive elevated surface).
 pub fn panel_card(cx: &App) -> Div {
     v_flex()
@@ -863,5 +903,23 @@ mod tests {
             context_menu_unfold_bounds(full, px(495.0), radius, 1.0),
             full
         );
+    }
+
+    #[test]
+    fn interactive_state_layer_ramps_monotonically_and_boosts_on_wallpapers() {
+        let dark_solid = [0.05_f32, 0.09, 0.13, 0.17];
+        let dark_boost = [0.02_f32, 0.03, 0.04, 0.04];
+        let light_solid = [0.045_f32, 0.075, 0.105, 0.145];
+        let light_boost = [0.02_f32, 0.03, 0.04, 0.04];
+
+        for (solid, boost) in [(dark_solid, dark_boost), (light_solid, light_boost)] {
+            for i in 0..solid.len() - 1 {
+                assert!(solid[i] < solid[i + 1]);
+                assert!(solid[i] + boost[i] < solid[i + 1] + boost[i + 1]);
+            }
+            for i in 0..solid.len() {
+                assert!(solid[i] > 0.0 && solid[i] + boost[i] <= 0.25);
+            }
+        }
     }
 }

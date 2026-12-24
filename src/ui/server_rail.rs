@@ -10,8 +10,8 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_context_menu_unfold,
-    animate_popover_enter, chrome_surface_bg, elevated_card_bg, elevated_card_hover_bg, ui_px,
-    ui_rem, workspace_divider_border,
+    animate_popover_enter, chrome_surface_bg, ui_px, ui_rem, workspace_card_bg,
+    workspace_card_hover_bg, workspace_divider_border,
 };
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
@@ -170,8 +170,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                             cx.theme().primary
                                         } else {
                                             lerp_oklab(
-                                                elevated_card_bg(cx),
-                                                elevated_card_hover_bg(cx),
+                                                workspace_card_bg(wallpaper_opacity, cx),
+                                                workspace_card_hover_bg(wallpaper_opacity, cx),
                                                 t,
                                             )
                                         };
@@ -288,7 +288,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                 .py(RAIL_BOTTOM_PADDING)
                 .gap(RAIL_ITEM_GAP)
                 .border_t_1()
-                .border_color(cx.theme().border)
+                .border_color(workspace_divider_border(wallpaper_opacity, cx))
                 .map(|this| {
                     #[cfg(feature = "mock-runtime")]
                     {

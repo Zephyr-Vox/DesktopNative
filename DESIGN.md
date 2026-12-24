@@ -22,7 +22,7 @@ This document defines the visual language, three-column workbench skeleton, core
   - **L2 Primary stage canvas**: `background` (transparent when a custom full-workspace background image is active)
   - **L3 List rows & embedded cards**: `elevated_card_bg` (`secondary` in Dark, `popover` in Light) + `1px border` (voice participant cards omit resting border strokes to stay visually clean)
   - **L4 Modals, popovers, floating voice capsule, debug panel**: `popover` + `1px border` (popovers retain `gpui-kit`'s native `.popover_style(cx)` hairline ring and compact elevation shadow)
-- **Custom workspace wallpaper translucency**: When a device-local background image is active (`src/app/background.rs`), all workspace chrome, sidebars, headers, cards, and the floating voice capsule scale their translucent glass veil inversely with the user's wallpaper opacity slider (`wallpaper_surface_alpha` in `src/ui/tokens.rs`).
+- **Custom workspace wallpaper translucency & state layers**: When a device-local background image is active (`src/app/background.rs`), all workspace chrome, sidebars, headers, cards, internal dividers, and the floating voice capsule scale their translucent glass veil inversely with the user's wallpaper opacity slider (`wallpaper_surface_alpha` in `src/ui/tokens.rs`). Interactive hover, selected, subtle, and pressed states on transparent list rows, ghost buttons, and rail tools use translucent foreground state layers (`interactive_*_bg` — white lift in Dark mode, graphite veil in Light mode) rather than opaque pre-baked grays, preserving both glass depth and contrast over arbitrary wallpapers.
 
 ### Typography Scale (`src/ui/tokens.rs`)
 
