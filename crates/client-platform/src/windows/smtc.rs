@@ -576,8 +576,8 @@ fn run_smtc_worker(
             }
         };
 
-        // 1. Refresh WinRT SMTC sessions only when WinRT fired an event or requested a refresh.
-        //    Event-handler watches are torn down and recreated only when `SessionsChanged` fired.
+        // Refresh WinRT SMTC sessions only when WinRT fired an event or requested a refresh.
+        // Event-handler watches are torn down and recreated only when `SessionsChanged` fired.
         if rebuild_watches {
             watches.clear();
             cached_winrt_sessions.clear();
@@ -602,8 +602,8 @@ fn run_smtc_worker(
             }
         }
 
-        // 2. Skip CoreAudio fallback completely whenever an active standalone SMTC player is
-        //    already playing (top trust tier); otherwise poll classic non-SMTC players.
+        // Skip CoreAudio fallback completely whenever an active standalone SMTC player is
+        // already playing (top trust tier); otherwise poll classic non-SMTC players.
         let smtc_standalone_playing = has_playing_smtc_standalone(&cached_winrt_sessions);
         sleep_until_winrt_event = smtc_standalone_playing;
         let best = if smtc_standalone_playing {

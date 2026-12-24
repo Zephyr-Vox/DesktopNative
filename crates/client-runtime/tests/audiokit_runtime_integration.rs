@@ -229,7 +229,7 @@ async fn connect_and_join_voice(
 async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
     let virtual_host = Arc::new(VirtualAudioHost::new());
 
-    // 1. Standby UI cue playback lazily opens virtual playback and outputs real audio.
+    // Standby UI cue playback lazily opens virtual playback and outputs real audio.
     let dir = unique_test_dir("standby-cue");
     let platform = PlatformBundle::for_testing(&dir);
     let cue_engine = Arc::new(
@@ -277,7 +277,7 @@ async fn audiokit_standby_cue_duplex_voice_local_speaking_and_peer_mute() {
     cue_rt.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 
-    // 2. Full duplex voice session over encrypted UDP with Push-to-Talk + remote Opus decode.
+    // Full duplex voice session over encrypted UDP with Push-to-Talk and remote Opus decode.
     let duplex_host = Arc::new(VirtualAudioHost::new());
     let initial_audio = LocalAudioSettings {
         input_mode: LocalInputMode::PushToTalk,
@@ -570,7 +570,7 @@ async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_so
     assert!(engine.desktop_capture_supported());
     assert!(!runtime.desktop_audio_supported());
 
-    // 1. Invalid source immediately emits DesktopAudioStopped with a diagnostic reason.
+    // Invalid source immediately emits DesktopAudioStopped with a diagnostic reason.
     runtime.send_audio_command(LocalAudioCommand::StartDesktopAudio {
         source_id: "unsupported:source".into(),
     });
@@ -589,7 +589,7 @@ async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_so
         "invalid desktop source must report a reason"
     );
 
-    // 2. Valid system_loopback opens virtual desktop capture and sends StreamTypeId::DESKTOP_AUDIO.
+    // Valid system_loopback opens virtual desktop capture and sends StreamTypeId::DESKTOP_AUDIO.
     runtime.send_audio_command(LocalAudioCommand::StartDesktopAudio {
         source_id: SYSTEM_LOOPBACK_SOURCE_ID.to_owned(),
     });
@@ -624,7 +624,7 @@ async fn audiokit_desktop_capture_streams_type_2_and_reports_stop_and_invalid_so
         "expected encoded desktop Opus packets on stream type 2, got {received_desktop_pkts}"
     );
 
-    // 3. Explicit StopDesktopAudio emits DesktopAudioStopped { reason: None }.
+    // Explicit StopDesktopAudio emits DesktopAudioStopped { reason: None }.
     runtime.send_audio_command(LocalAudioCommand::StopDesktopAudio);
     let stop_reason = tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(ev) = channels.events.recv().await {
@@ -659,7 +659,7 @@ async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
     let mut mic_in = host.take_mic_ingress().expect("virtual mic opened");
     let mut spk_out = host.take_playback_egress().expect("virtual speaker opened");
 
-    // 1. Pressing PTT while in VAD mode must NOT arm PTT state or leak into PushToTalk later.
+    // Pressing PTT while in VAD mode must NOT arm PTT state or leak into PushToTalk later.
     runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
     let mut ptt_audio = vad_audio.clone();
     ptt_audio.input_mode = LocalInputMode::PushToTalk;
@@ -693,8 +693,8 @@ async fn ptt_state_does_not_leak_from_vad_and_input_level_meter_updates_live() {
         channels.telemetry.borrow_cloned().local_input_dbfs
     );
 
-    // 2. Activating PTT in PushToTalk mode lights up speaking, and switching back to VAD
-    //    (with silent input) clears speaking cleanly.
+    // Activating PTT in PushToTalk mode lights up speaking, and switching back to VAD
+    // (with silent input) clears speaking cleanly.
     runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
     let speak_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while tokio::time::Instant::now() < speak_deadline
@@ -766,7 +766,7 @@ async fn auto_ai_noise_suppression_loads_on_demand_hot_switches_and_releases_on_
     let tone = sine_mono(48_000, 480, 440.0, 0.25);
     runtime.send_audio_command(LocalAudioCommand::SetPushToTalkActive(true));
 
-    // 1. Outside games: Auto dynamically loads DeepFilterNet3-LL and processes audio cleanly.
+    // Outside games: Auto dynamically loads DeepFilterNet3-LL and processes audio cleanly.
     let load_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < load_deadline
         && engine.active_denoise_model_arch() != Some(ModelArch::DeepFilterNet3Ll)
@@ -797,7 +797,7 @@ async fn auto_ai_noise_suppression_loads_on_demand_hot_switches_and_releases_on_
     assert!(telem_idle.capture_stats.packets > initial_pkts + 1);
     assert_eq!(telem_idle.last_error, None);
 
-    // 2. Game becomes active: Auto hot-switches to lightweight Split-Band GTCRN cleanly.
+    // Game becomes active: Auto hot-switches to lightweight Split-Band GTCRN cleanly.
     engine.set_game_active(true);
     let switch_game_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     while tokio::time::Instant::now() < switch_game_deadline
@@ -829,7 +829,7 @@ async fn auto_ai_noise_suppression_loads_on_demand_hot_switches_and_releases_on_
     assert!(telem_game.capture_stats.packets > before_game_pkts + 2);
     assert_eq!(telem_game.last_error, None);
 
-    // 3. Game exits: Auto switches back to DeepFilterNet3-LL cleanly.
+    // Game exits: Auto switches back to DeepFilterNet3-LL cleanly.
     engine.set_game_active(false);
     let switch_idle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while tokio::time::Instant::now() < switch_idle_deadline
@@ -861,7 +861,7 @@ async fn auto_ai_noise_suppression_loads_on_demand_hot_switches_and_releases_on_
     assert!(telem_exit.capture_stats.packets > after_game_pkts + 2);
     assert_eq!(telem_exit.last_error, None);
 
-    // 4. Leaving voice returns to Standby and releases resident model weights immediately.
+    // Leaving voice returns to Standby and releases resident model weights immediately.
     let leave_responder = tokio::spawn(async move {
         let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
             .await
@@ -997,7 +997,7 @@ async fn os_default_device_change_reopens_only_when_following_system_default() {
         .take_playback_egress()
         .expect("initial speaker opened");
 
-    // 1. While following `"default"`, OS default changing A -> B reopens both input & output streams.
+    // While following `"default"`, OS default changing A -> B reopens both input and output streams.
     *host.default_input.lock().unwrap() = "wasapi:mic-b".into();
     *host.default_output.lock().unwrap() = "wasapi:spk-b".into();
     engine.on_os_default_device_changed(true, true);
@@ -1022,13 +1022,13 @@ async fn os_default_device_change_reopens_only_when_following_system_default() {
         "expected default output stream to reopen on OS default change"
     );
 
-    // 2. Duplicate notification while already on B must NOT reopen redundantly.
+    // Duplicate notification while already on B must NOT reopen redundantly.
     engine.on_os_default_device_changed(true, true);
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(host.inner.take_mic_ingress().is_none());
     assert!(host.inner.take_playback_egress().is_none());
 
-    // 3. Pin to explicit hardware device IDs -> OS default changing B -> C must NOT reopen either stream.
+    // Pin to explicit hardware device IDs -> OS default changing B -> C must NOT reopen either stream.
     let mut pinned = default_audio;
     pinned.input_device = "wasapi:pinned-mic".into();
     pinned.output_device = "wasapi:pinned-spk".into();

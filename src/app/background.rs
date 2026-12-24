@@ -24,23 +24,23 @@ use std::time::Duration;
 /// Canonical normalized wallpaper filename written under `<data_dir>/backgrounds/`.
 pub const CANONICAL_WALLPAPER_FILENAME: &str = "wallpaper.png";
 
-/// Maximum accepted raw input image size (`32 MiB`) before decoding.
+// Maximum accepted raw input image size (`32 MiB`) before decoding.
 const MAX_BACKGROUND_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Maximum accepted source pixel dimension on either axis to guard against decompression bombs.
+// Maximum accepted source pixel dimension on either axis to guard against decompression bombs.
 const MAX_BACKGROUND_DECODE_DIMENSION: u32 = 16_384;
 
-/// Maximum long-edge resolution retained after import so 4K/8K photos stay compact in RAM and disk.
+// Maximum long-edge resolution retained after import so 4K/8K photos stay compact in RAM and disk.
 const MAX_BACKGROUND_EDGE_PX: u32 = 2560;
 
-/// Blur threshold above which a 2× downscale precedes the 3-pass separable blur, reducing work and
-/// GPU texture footprint by 4× with visually indistinguishable softness.
+// Blur threshold above which a 2× downscale precedes the 3-pass separable blur, reducing work and
+// GPU texture footprint by 4× with visually indistinguishable softness.
 const BLUR_HALF_RES_THRESHOLD_PX: f32 = 4.0;
 
-/// Debounce window while dragging the blur slider before running a background re-blur pass.
+// Debounce window while dragging the blur slider before running a background re-blur pass.
 const BLUR_DEBOUNCE_DELAY: Duration = Duration::from_millis(45);
 
-/// Errors returned while validating, decoding, or saving a custom background image.
+// Errors returned while validating, decoding, or saving a custom background image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BackgroundImageError {
     FileTooLarge,
@@ -48,7 +48,7 @@ pub(crate) enum BackgroundImageError {
     IoFailed,
 }
 
-/// Owned runtime state for the active workspace wallpaper texture and transient blur cache.
+// Owned runtime state for the active workspace wallpaper texture and transient blur cache.
 pub(super) struct BackgroundState {
     backgrounds_dir: PathBuf,
     render_image: Option<Arc<RenderImage>>,
@@ -79,11 +79,13 @@ impl BackgroundState {
         self.importing
     }
 
+    // Advances and returns the monotonic task generation used to discard stale async results.
     fn next_generation(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation
     }
 
+    // Resolves a relative wallpaper filename under `backgrounds_dir`.
     fn resolved_path(&self, filename: &str) -> Option<PathBuf> {
         if self.backgrounds_dir.as_os_str().is_empty() || filename.is_empty() {
             return None;
@@ -93,32 +95,23 @@ impl BackgroundState {
 
     // Swaps in a freshly built `RenderImage` and explicitly evicts any displaced GPU texture.
     fn replace_render_image<T>(&mut self, next: Option<Arc<RenderImage>>, cx: &mut Context<T>) {
-        if let Some(old) = self.render_image.replace_or_clear(next) {
+        if let Some(old) = std::mem::replace(&mut self.render_image, next) {
             cx.drop_image(old, None);
         }
     }
 
-    /// Drops the transient CPU-side RGBA pixel buffer once Appearance settings are no longer open.
+    // Drops the transient CPU-side RGBA pixel buffer once Appearance settings are no longer open.
     pub(super) fn release_source_cache(&mut self) {
         self.source_rgba = None;
     }
 
+    // Cancels pending work, clears cached buffers, and evicts any mounted wallpaper texture.
     fn reset<T>(&mut self, cx: &mut Context<T>) {
         self.next_generation();
         self.importing = false;
         self.blur_task = None;
         self.source_rgba = None;
         self.replace_render_image(None, cx);
-    }
-}
-
-trait OptionReplaceExt<T> {
-    fn replace_or_clear(&mut self, next: Option<T>) -> Option<T>;
-}
-
-impl<T> OptionReplaceExt<T> for Option<T> {
-    fn replace_or_clear(&mut self, next: Option<T>) -> Option<T> {
-        std::mem::replace(self, next)
     }
 }
 
@@ -384,6 +377,7 @@ impl AppStore {
     }
 }
 
+// Maps background import failures to localized user-facing notification strings.
 fn background_error_message(err: BackgroundImageError) -> String {
     match err {
         BackgroundImageError::FileTooLarge => {
@@ -419,6 +413,7 @@ fn load_stored_wallpaper_render(
     Ok(build_render_image(&source, blur_px))
 }
 
+// Reads a local image file with size checks and normalizes it into an oriented RGBA buffer.
 fn decode_wallpaper_from_path(path: &Path) -> Result<RgbaImage, BackgroundImageError> {
     let meta = std::fs::metadata(path).map_err(|_| BackgroundImageError::IoFailed)?;
     if meta.len() == 0 {
@@ -472,6 +467,7 @@ pub(crate) fn decode_and_normalize_wallpaper(
     Ok(decoded.into_rgba8())
 }
 
+// Encodes a normalized RGBA wallpaper using fast PNG compression for local disk storage.
 fn encode_rgba_png(image: &RgbaImage) -> Result<Vec<u8>, BackgroundImageError> {
     let mut out = Vec::new();
     let encoder = PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilterType::Sub);
@@ -564,6 +560,7 @@ pub(crate) fn fast_gaussian_blur_rgba(source: &RgbaImage, sigma: f32) -> RgbaIma
         .expect("blur buffer length matches RGBA image dimensions")
 }
 
+// Runs one horizontal sliding-window box-blur pass with edge clamping over packed RGBA8 pixels.
 fn box_blur_horizontal(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
     let window = (2 * radius + 1) as u32;
     let half = window / 2;
@@ -613,6 +610,7 @@ fn box_blur_horizontal(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: u
     }
 }
 
+// Runs one vertical sliding-window box-blur pass with edge clamping over packed RGBA8 pixels.
 fn box_blur_vertical(src: &[u8], dst: &mut [u8], w: usize, h: usize, radius: usize) {
     let window = (2 * radius + 1) as u32;
     let half = window / 2;

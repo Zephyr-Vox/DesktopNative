@@ -482,9 +482,9 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
 /// Each no-op capability drops its [`client_core::runtime::EventSender`] immediately upon `start`,
 /// causing the corresponding lightweight forwarding task to exit cleanly with zero idle overhead.
 fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
-    // 1. Audio input/output endpoint enumeration and hot-plug monitor -> GPUI shell.
-    //    (Desktop audio window watching starts on demand only while a voice session is attached
-    //     to avoid permanent OS-wide window-event hooks and process snapshots while idle.)
+    // Audio input/output endpoint enumeration and hot-plug monitor -> GPUI shell.
+    // Desktop audio window watching starts on demand only while a voice session is attached
+    // to avoid permanent OS-wide window-event hooks and process snapshots while idle.
     {
         // Register the OS hot-plug watcher before capturing the initial inventory so plug/unplug
         // transitions during startup are never lost between listing and subscribing.
@@ -575,7 +575,7 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
         }
     }
 
-    // 3. Activity FSM coordinator (OS foreground games + music sessions + sleep/wake coordination).
+    // Activity FSM coordinator (OS foreground games + music sessions + sleep/wake coordination).
     let activity_cmd_tx = {
         let supported = shared.platform.activity.is_supported();
         let (signal_tx, signal_rx) = event_channel();
@@ -607,7 +607,7 @@ fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
         tx
     };
 
-    // 4. Sleep/wake & network changes -> proactive WS reconnect, UDP migration, and FSM sleep guard.
+    // Sleep/wake and network changes -> proactive WS reconnect, UDP migration, and FSM sleep guard.
     {
         let (tx, mut rx) = event_channel();
         match shared.platform.power.start(tx) {

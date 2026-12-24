@@ -14,14 +14,15 @@ This document defines the visual language, three-column workbench skeleton, core
 
 ### Themes, Typography, and Surface Elevation
 
-- **Themes**: Defaults to `gpui-kit`'s Dark theme with instant switching to its Light theme.
+- **Themes**: Defaults to `gpui-kit`'s Dark theme with instant switching to ZephyrVox's layered cool-slate Light palette (`ZephyrVox Light` in `src/ui/theme.rs`, pairing cool graphite inks with crisp elevated white cards and spring-green speaking rings).
 - **Typography**: Uses externally distributed 2-weight `MiSans` (`MiSans-Medium.otf` and `MiSans-Bold.otf` under `<resources>/fonts/`, covering Latin, punctuation, Kana, and GB2312 Chinese) with automatic native OS font fallback (`Microsoft YaHei UI` / `Segoe UI` on Windows, `PingFang SC` on macOS, `Noto Sans CJK SC` / `Noto Sans` / `DejaVu Sans` on Linux).
-- **Five semantic surface layers** (strictly via `gpui-kit` theme tokens; no hardcoded colors or decorative drop shadows):
+- **Five semantic surface layers** (strictly via `gpui-kit` theme tokens; no hardcoded colors or static decorative drop shadows on cards/modals):
   - **L0 Window chrome & server rail**: `title_bar` + `title_bar_border`
   - **L1 Navigation sidebars (channel tree, member directory, settings sidebar)**: `sidebar` + `border` (`sidebar_accent` for hover/selected rows)
-  - **L2 Primary stage canvas**: `background`
-  - **L3 List rows & embedded cards**: `secondary` + `1px border`
-  - **L4 Modals, popovers, floating voice capsule, debug panel**: `popover` + `1px border`
+  - **L2 Primary stage canvas**: `background` (transparent when a custom full-workspace background image is active)
+  - **L3 List rows & embedded cards**: `elevated_card_bg` (`secondary` in Dark, `popover` in Light) + `1px border` (voice participant cards omit resting border strokes to stay visually clean)
+  - **L4 Modals, popovers, floating voice capsule, debug panel**: `popover` + `1px border` (popovers retain `gpui-kit`'s native `.popover_style(cx)` hairline ring and compact elevation shadow)
+- **Custom workspace wallpaper translucency**: When a device-local background image is active (`src/app/background.rs`), all workspace chrome, sidebars, headers, cards, and the floating voice capsule scale their translucent glass veil inversely with the user's wallpaper opacity slider (`wallpaper_surface_alpha` in `src/ui/tokens.rs`).
 
 ### Typography Scale (`src/ui/tokens.rs`)
 
@@ -55,7 +56,7 @@ All text sizes derive from GPUI's `rem` scale (`1rem = Theme::font_size`, `16px`
 ### Component and Interaction Conventions
 
 - **Icon + text primitives**: All left-icon + right-text pairs render through `src/ui/components/` (`IconLabel`, `hover_labeled_button`, `hover_expand_button`, `hover_context_menu_button`, `signal_status_button`) with unified gap steps (`xs = 4px`, `sm/md = 6px`, `lg = 8px`) and even line-height tracks (`xs = 16px`, `sm/md = 20px`, `lg = 24px`) to prevent descender clipping and subpixel vertical drift.
-- **Menus and hover flyouts**: Interactive context menu options and clickable flyout rows use `32px` height (`h_8()`), `text_xs` (`12px`, `16px` line height), and `1px` dividers between regular and destructive sections; read-only diagnostic rows sit directly on the `16px` line-height grid with `8px` (`gap_2`) row spacing.
+- **Menus, hover flyouts, and motion**: Interactive context menu options and clickable flyout rows use `32px` height (`h_8()`), `text_xs` (`12px`, `16px` line height), and `1px` dividers between regular and destructive sections; read-only diagnostic rows sit directly on the `16px` line-height grid with `8px` (`gap_2`) row spacing. Fixed-anchor popovers and flyouts enter via `animate_popover_enter` (`150ms` directional fade/slide with cubic shadow ramp), cursor-anchored right-click context menus open with `animate_context_menu_unfold` (`175ms` geometric curtain unfold), and discrete mouse wheels are smoothed globally by the root-level `smooth_scroll` plugin (`src/ui/smooth_scroll.rs`) while leaving precision trackpads untouched.
 - **Settings form parity**: All full-screen settings overlays use `gpui-kit`'s native two-column `Settings` layout (`SettingGroup` / `GroupBox::outline`, right-aligned `w_64()` controls, `setting_item_row(...)` locking secondary descriptions to `12px` `text_xs`, and `status_banner` for warnings/errors).
 - **Semantic tags**: Status badges use `warning_tag` (Amber), `success_tag` (Green), `danger_tag` (Red), `accent_tag` (Blue), and `secondary_tag` built on high-contrast `Tag::color(...)`; inline role pills use `compact_role_tag` (`Tag::small()`).
 - **Buttons, tabular numerals, and truncation**:
@@ -100,7 +101,7 @@ The desktop shell pairs a persistent custom title bar with fixed navigation side
 
 - **Standalone centered modal cards** (`MODAL_WIDTH_SM` / `MODAL_WIDTH_LG`) handle adding servers (ServerCard URL or manual configuration), security blocks (SPKI fingerprint mismatch or protocol version mismatch), first-owner activation, and sign-in/registration.
 - **Three full-screen settings overlays** share the `gpui-kit` `Settings` scaffold (resizable sidebar, instant search filter, `ESC` / close button return) while strictly separating device-local, server-account, and server-admin scopes:
-  - **App Settings** (client-local + ZephyrPass sync): `Appearance` (theme, UI scale, language, close behavior, startup console, global hotkeys), `Audio` (input/output devices, desktop audio source & quick sources, VAD/PTT, Opus ptime & overload downgrade, DSP toggles), `Recording` (Opus bitrate, pre-record buffer, max duration, storage quota, directory & cleanup), `ZephyrPass` (signed-in sessions, cloud sync preferences & status), `Developer` (log level, export zip, clear logs), `About` (version, update source mirror, auto-update check/apply).
+  - **App Settings** (client-local + ZephyrPass sync): `Appearance` (theme, UI scale, language, custom workspace background image with opacity/blur preview, close behavior, startup console, global hotkeys), `Audio` (input/output devices, desktop audio source & quick sources, VAD/PTT, Opus ptime & overload downgrade, DSP toggles), `Recording` (Opus bitrate, pre-record buffer, max duration, storage quota, directory & cleanup), `ZephyrPass` (signed-in sessions, cloud sync preferences & status), `Developer` (log level, export zip, clear logs), `About` (version, update source mirror, auto-update check/apply).
   - **Account Settings** (per-server): `Profile` (server nickname, avatar cropper/upload/removal) and `Security` (password change with all-device revocation confirmation, sign out).
   - **Server Settings** (visible only to owners/admins with matching permissions): `Overview`, `Channels & Groups` (split tree + Basic Settings & ACL with private parent `grant_parent` linkage), `Members` (paginated table), `Invites` (list, revoke, one-time plaintext reveal), `Roles & Permissions` (role hierarchy, bindings, inherited/local permission matrix, owner-only ownership transfer), `Mutes` (server/group/channel scope × voice/desktop/text kind), and `Metrics`.
 

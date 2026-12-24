@@ -21,9 +21,7 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-// ---------------------------------------------------------------------------
-// UI Scale Primitives
-// ---------------------------------------------------------------------------
+// UI scale primitives.
 
 /// Converts a 100%-scale pixel measurement into GPUI [`Rems`] (`px_at_100 / 16.0`) so layout
 /// scales proportionally with `Theme::font_size` (`16px` @ 100%, `20px` @ 125%, `24px` @ 150%,
@@ -76,9 +74,7 @@ fn settings_select_menu_max_h_for_rem(rem: Pixels) -> Pixels {
     ui_rem(240.).to_pixels(rem).min(px(300.))
 }
 
-// ---------------------------------------------------------------------------
-// Standard Layout Dimensions
-// ---------------------------------------------------------------------------
+// Standard layout dimensions.
 
 /// Default initial desktop window width (`1440px`) on startup.
 pub const WINDOW_DEFAULT_WIDTH: Pixels = px(DEFAULT_WINDOW_WIDTH);
@@ -163,9 +159,7 @@ pub fn tabular_numerals() -> FontFeatures {
     TNUM.clone()
 }
 
-// ---------------------------------------------------------------------------
-// Semantic Typography Builders (GPUI `rem` Scale + 2-Weight MiSans Hierarchy)
-// ---------------------------------------------------------------------------
+// Semantic typography builders on GPUI's `rem` scale with 2-weight MiSans hierarchy.
 
 /// Renders muted `text_xs` (`12px`, `400`) metadata, captions, and secondary status text.
 pub fn meta_text(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -252,9 +246,7 @@ pub fn hero_heading(text: impl Into<SharedString>) -> Div {
     div().text_xl().font_semibold().child(text.into())
 }
 
-// ---------------------------------------------------------------------------
-// Semantic Surface & Density Containers
-// ---------------------------------------------------------------------------
+// Semantic surface and density containers.
 
 /// Builds a standardized `48px` primary header bar with bottom border.
 pub fn header_bar(cx: &App) -> Div {
@@ -426,7 +418,7 @@ pub fn modal_card(width: Rems, cx: &App) -> Div {
 /// Directional slide axis for floating popover and context-menu entrance animations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopoverEnterDirection {
-    /// Slides smoothly downward into place (cursor-anchored right-click context menus).
+    /// Slides smoothly downward into place (top-anchored header popovers).
     Down,
     /// Slides smoothly upward into place (bottom-anchored voice control flyouts).
     Up,
@@ -434,20 +426,16 @@ pub enum PopoverEnterDirection {
     Right,
 }
 
-/// Duration for floating popover and context-menu entrance animations (`150ms`), matching
-/// `gpui-kit`'s native dropdown entrance cadence.
+// Duration for floating popover entrance animations (`150ms`), matching `gpui-kit`'s native cadence.
 const POPOVER_ENTER_DURATION: Duration = Duration::from_millis(150);
 
-/// Duration for cursor-anchored context-menu vertical unfold animations (`175ms`).
+// Duration for cursor-anchored context-menu vertical unfold animations (`175ms`).
 const CONTEXT_MENU_UNFOLD_DURATION: Duration = Duration::from_millis(175);
 
-/// Initial unfolded height ratio at `delta = 0.0` before expanding to `100%`.
+// Initial unfolded height ratio at `delta = 0.0` before expanding to `100%`.
 const CONTEXT_MENU_UNFOLD_MIN_RATIO: f32 = 0.14;
 
-/// Base slide distance (`6px` at 100% UI scale) for popover entrance animations.
-///
-/// Stays inside the `8px` `snap_to_window_with_margin` gutter so edge-clamped menus never clip
-/// against window edges on their opening frames.
+// Base slide distance (`6px` at 100% UI scale) kept inside the `8px` window-snap gutter.
 const POPOVER_ENTER_TRAVEL_PX: f32 = 6.0;
 
 // Mirrors `gpui-component`'s `popover_style` hairline ring (`foreground` @ 10% alpha) and compact
@@ -549,6 +537,7 @@ fn context_menu_unfold_bounds(
     }
 }
 
+// Custom element painting a growing rounded popover frame and content mask during curtain unfold.
 struct ContextMenuUnfold<E: IntoElement + Styled + 'static> {
     anchor_y: Pixels,
     background: Hsla,
