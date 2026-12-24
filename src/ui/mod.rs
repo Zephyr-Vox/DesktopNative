@@ -13,6 +13,7 @@ pub mod personal_settings;
 pub mod select_items;
 pub mod server_rail;
 pub mod server_settings;
+pub mod smooth_scroll;
 pub mod stage;
 pub mod theme;
 pub mod title_bar;

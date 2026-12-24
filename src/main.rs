@@ -91,8 +91,10 @@ fn main() {
             use gpui_kit::component as gpui_component;
             rust_i18n::extend!(gpui_component);
 
-            // Initialize GPUI Kit, custom themes, default dark mode, typography, locale, and keybindings.
+            // Initialize GPUI Kit, smooth wheel plugin, custom themes, default dark mode,
+            // typography, locale, and keybindings.
             gpui_kit::init(cx);
+            crate::ui::smooth_scroll::register_smooth_scroll(cx);
             crate::ui::theme::register_app_themes(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             apply_global_typography(UiScalePreference::default(), cx);
