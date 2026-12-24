@@ -4,8 +4,8 @@
 use crate::ui::components::badges::presence_color;
 use crate::ui::components::hover::{hover_surface, lerp_oklab};
 use crate::ui::tokens::{
-    card_elevation_shadows, elevated_card_bg, elevated_card_border, elevated_card_hover_bg,
-    elevated_card_hover_border, ui_px, ui_rem, ui_scale_factor,
+    elevated_card_bg, elevated_card_border, elevated_card_hover_bg, elevated_card_hover_border,
+    ui_px, ui_rem, ui_scale_factor,
 };
 use client_core::model::PresenceStatus;
 use gpui_kit::base::{Transition, transition};
@@ -294,14 +294,18 @@ impl SpeakingRing {
     }
 }
 
-/// Computes the theme-aware, level-reactive emerald glow color for an active speaker (`0.0..=1.0`).
+/// Computes the theme-aware, level-reactive green glow color for an active speaker (`0.0..=1.0`).
 ///
-/// Shifts perceptual lightness and chroma smoothly across OkLCH/Oklab: calm emerald on soft speech,
-/// vibrant `theme.success` on normal conversation, and luminous mint-emerald on loud peaks.
+/// Shifts perceptual lightness and chroma smoothly across OkLCH/Oklab:
+/// - Dark mode: calm emerald on soft speech, `theme.success` on normal conversation, and luminous
+///   mint-emerald on loud peaks.
+/// - Light mode: airy spring green on soft speech, crisp Apple-style vibrant green on normal
+///   conversation, and energetic saturated green on loud peaks so card rings and ambient glow stay
+///   fresh and luminous on white surfaces without darkening into muddy teal.
 fn speaking_ring_color(energy: f32, cx: &App) -> Hsla {
     let e = energy.clamp(0.0, 1.0);
-    let success = cx.theme().success;
     if cx.theme().is_dark() {
+        let success = cx.theme().success;
         let quiet = oklch(0.55, 0.12, 152.0).opacity(0.62);
         let peak = oklch(0.79, 0.185, 148.0);
         if e <= 0.5 {
@@ -310,12 +314,13 @@ fn speaking_ring_color(energy: f32, cx: &App) -> Hsla {
             lerp_oklab(success, peak, (e - 0.5) * 2.0)
         }
     } else {
-        let quiet = oklch(0.64, 0.11, 152.0).opacity(0.55);
-        let peak = oklch(0.58, 0.195, 148.0);
+        let quiet = oklch(0.80, 0.155, 147.0).opacity(0.62);
+        let normal = oklch(0.73, 0.194, 147.4);
+        let peak = oklch(0.69, 0.190, 146.5);
         if e <= 0.5 {
-            lerp_oklab(quiet, success, e * 2.0)
+            lerp_oklab(quiet, normal, e * 2.0)
         } else {
-            lerp_oklab(success, peak, (e - 0.5) * 2.0)
+            lerp_oklab(normal, peak, (e - 0.5) * 2.0)
         }
     }
 }
@@ -346,12 +351,11 @@ fn speaking_card_visual_smoothed(
     let active = smoothed.active_mix;
     let muted = smoothed.muted_mix;
     let sum = active + muted;
-    let mut shadows = card_elevation_shadows(cx);
     if sum <= 0.001 {
         return SpeakingCardVisual {
             border: base_border,
             background: base_bg,
-            shadows,
+            shadows: Vec::new(),
             backlight_bottom: None,
         };
     }
@@ -369,7 +373,7 @@ fn speaking_card_visual_smoothed(
     let active_surface_tint = if dark {
         oklch(0.64, 0.14, 148.0)
     } else {
-        oklch(0.76, 0.12, 148.0)
+        oklch(0.84, 0.135, 147.0)
     };
     let surface_tint = lerp_oklab(active_surface_tint, danger, muted_share);
     let surface_mix = lerp_f32(
@@ -384,6 +388,7 @@ fn speaking_card_visual_smoothed(
     let background = lerp_oklab(base_bg, surface_tint, total * surface_mix);
 
     let scale = ui_scale_factor(cx);
+    let mut shadows = Vec::with_capacity(2);
     if active > 0.001 {
         // Delicate inner rim highlight that illuminates the inside edge of the card.
         shadows.push(BoxShadow {
@@ -406,7 +411,7 @@ fn speaking_card_visual_smoothed(
             if dark {
                 0.08 + 0.18 * e
             } else {
-                0.06 + 0.14 * e
+                0.07 + 0.16 * e
             },
             if dark { 0.12 } else { 0.09 },
             muted_share,

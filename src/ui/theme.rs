@@ -101,7 +101,7 @@ const ZEPHYRVOX_LIGHT_THEME_JSON: &str = r##"{
     "scrollbar.thumb.background": "#9aa3b2b8",
     "scrollbar.thumb.hover.background": "#7c8698e0",
 
-    "success.background": "#059669",
+    "success.background": "#16a34a",
     "success.foreground": "#ffffff",
     "danger.background": "#dc2626",
     "danger.foreground": "#ffffff",
