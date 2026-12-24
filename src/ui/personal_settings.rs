@@ -348,26 +348,11 @@ impl AppSettingsView {
                             let val = normalize_vad_threshold_dbfs(
                                 store.read(cx).local_audio().vad_threshold,
                             );
-                            h_flex()
-                                .w_64()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(ui_rem(204.))
-                                        .flex_shrink_0()
-                                        .child(Slider::new(&vad_slider).horizontal()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .w(ui_rem(44.))
-                                        .text_right()
-                                        .text_xs()
-                                        .font_features(tabular_numerals())
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!("{} dB", val.round() as i32)),
-                                )
+                            render_setting_slider_control(
+                                &vad_slider,
+                                format!("{} dB", val.round() as i32),
+                                cx,
+                            )
                         }
                     })
                     .on_reset(
@@ -614,22 +599,11 @@ impl AppSettingsView {
                                 let slider = input_vol_slider.clone();
                                 move |_, _, cx| {
                                     let val = store.read(cx).local_audio().input_volume;
-                                    h_flex()
-                                        .w_64()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div().flex_1().child(Slider::new(&slider).horizontal()),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(ui_rem(38.))
-                                                .text_right()
-                                                .text_xs()
-                                                .font_features(tabular_numerals())
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("{}%", val.round() as i32)),
-                                        )
+                                    render_setting_slider_control(
+                                        &slider,
+                                        format!("{}%", val.round() as i32),
+                                        cx,
+                                    )
                                 }
                             })
                             .on_reset(
@@ -697,22 +671,11 @@ impl AppSettingsView {
                                 let slider = output_vol_slider.clone();
                                 move |_, _, cx| {
                                     let val = store.read(cx).local_audio().output_volume;
-                                    h_flex()
-                                        .w_64()
-                                        .items_center()
-                                        .gap_3()
-                                        .child(
-                                            div().flex_1().child(Slider::new(&slider).horizontal()),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(ui_rem(38.))
-                                                .text_right()
-                                                .text_xs()
-                                                .font_features(tabular_numerals())
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(format!("{}%", val.round() as i32)),
-                                        )
+                                    render_setting_slider_control(
+                                        &slider,
+                                        format!("{}%", val.round() as i32),
+                                        cx,
+                                    )
                                 }
                             })
                             .on_reset(
@@ -1241,7 +1204,8 @@ impl AppSettingsView {
                     let store = store.clone();
                     let title = bg_image_title.clone();
                     let desc = bg_image_desc.clone();
-                    move |_, _, cx| {
+                    move |options, _, cx| {
+                        let size = options.size();
                         let state = store.read(cx);
                         let bg = state.background_settings().clone();
                         let wallpaper = state.workspace_background_image();
@@ -1261,7 +1225,7 @@ impl AppSettingsView {
                                 } else {
                                     t!("app.personal_settings.background_choose")
                                 },
-                                Size::Small,
+                                size,
                                 importing,
                                 {
                                     let store = store.clone();
@@ -1277,10 +1241,10 @@ impl AppSettingsView {
                             .when(has_image, |row| {
                                 row.child(hover_labeled_button(
                                     "appearance-bg-clear-btn",
-                                    HoverButtonKind::Ghost,
+                                    HoverButtonKind::DangerOutline,
                                     IconName::Trash,
                                     t!("app.personal_settings.background_clear"),
-                                    Size::Small,
+                                    size,
                                     false,
                                     {
                                         let store = store.clone();
@@ -1331,26 +1295,7 @@ impl AppSettingsView {
                             move |_, _, cx| {
                                 let pct = (store.read(cx).background_settings().opacity * 100.0)
                                     .round() as i32;
-                                h_flex()
-                                    .w_64()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .w(ui_rem(204.))
-                                            .flex_shrink_0()
-                                            .child(Slider::new(&slider).horizontal()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .w(ui_rem(44.))
-                                            .text_right()
-                                            .text_xs()
-                                            .font_features(tabular_numerals())
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("{pct}%")),
-                                    )
+                                render_setting_slider_control(&slider, format!("{pct}%"), cx)
                             }
                         })
                         .on_reset(
@@ -1389,26 +1334,7 @@ impl AppSettingsView {
                             move |_, _, cx| {
                                 let px_val =
                                     store.read(cx).background_settings().blur_px.round() as i32;
-                                h_flex()
-                                    .w_64()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .w(ui_rem(204.))
-                                            .flex_shrink_0()
-                                            .child(Slider::new(&slider).horizontal()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .w(ui_rem(44.))
-                                            .text_right()
-                                            .text_xs()
-                                            .font_features(tabular_numerals())
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!("{px_val} px")),
-                                    )
+                                render_setting_slider_control(&slider, format!("{px_val} px"), cx)
                             }
                         })
                         .on_reset(
@@ -3269,8 +3195,64 @@ fn hotkey_setting_item(
         .id(item_id)
 }
 
-// Renders a live miniature 3-column workspace preview mirroring the real translucent chrome,
-// sidebars, voice cards, and floating capsule over the active wallpaper (or an empty state).
+// Renders a standardized `w_64` horizontal setting slider paired with a fixed-width tabular readout
+// so every slider across Appearance and Audio settings shares identical track and label alignment.
+fn render_setting_slider_control(
+    slider: &Entity<SliderState>,
+    readout: impl Into<SharedString>,
+    cx: &App,
+) -> gpui_kit::Div {
+    h_flex()
+        .w_64()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Slider::new(slider).horizontal()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(ui_rem(44.))
+                .text_right()
+                .text_xs()
+                .font_features(tabular_numerals())
+                .text_color(cx.theme().muted_foreground)
+                .child(readout.into()),
+        )
+}
+
+// Renders a miniature voice participant tile inside the Appearance background preview window.
+fn preview_voice_card_tile(
+    wallpaper_opacity: Option<f32>,
+    name_width: f32,
+    strong_tint: gpui_kit::Hsla,
+    bar_tint: gpui_kit::Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    v_flex()
+        .w_full()
+        .h(ui_rem(58.))
+        .rounded_md()
+        .bg(workspace_card_bg(wallpaper_opacity, cx))
+        .items_center()
+        .justify_center()
+        .gap_1p5()
+        .child(div().size(ui_rem(18.)).rounded_full().bg(strong_tint))
+        .child(
+            div()
+                .w(ui_rem(name_width))
+                .h(ui_rem(4.))
+                .rounded_full()
+                .bg(bar_tint),
+        )
+}
+
+// Renders a live 1.80:1 (`1440×800`-proportioned) miniature desktop workspace preview centered
+// inside a neutral showcase tray, mirroring the real translucent chrome, sidebars, 2×2 voice
+// cards, and floating capsule over the active wallpaper (or an empty state).
 fn render_background_workspace_preview(
     wallpaper: Option<Arc<RenderImage>>,
     opacity: f32,
@@ -3282,14 +3264,15 @@ fn render_background_workspace_preview(
     let strong_tint = cx.theme().muted_foreground.opacity(0.42);
     let border = workspace_divider_border(wallpaper_opacity, cx);
 
-    v_flex()
+    let mini_window = v_flex()
         .relative()
-        .w_full()
-        .h(ui_rem(148.))
+        .w(ui_rem(432.))
+        .max_w_full()
+        .h(ui_rem(240.))
         .rounded_lg()
         .overflow_hidden()
         .border_1()
-        .border_color(border)
+        .border_color(cx.theme().border)
         .bg(cx.theme().background)
         .when_some(wallpaper, |box_el, image| {
             box_el.child(
@@ -3305,7 +3288,7 @@ fn render_background_workspace_preview(
         .child(
             h_flex()
                 .w_full()
-                .h(ui_rem(14.))
+                .h(ui_rem(16.))
                 .px_2()
                 .items_center()
                 .justify_between()
@@ -3314,7 +3297,7 @@ fn render_background_workspace_preview(
                 .border_color(border)
                 .child(
                     div()
-                        .w(ui_rem(32.))
+                        .w(ui_rem(38.))
                         .h(ui_rem(4.))
                         .rounded_full()
                         .bg(strong_tint),
@@ -3336,22 +3319,22 @@ fn render_background_workspace_preview(
                 // Miniature L0 server rail
                 .child(
                     v_flex()
-                        .w(ui_rem(22.))
+                        .w(ui_rem(24.))
                         .h_full()
-                        .py_1p5()
+                        .py_2()
                         .gap_1p5()
                         .items_center()
                         .bg(chrome_surface_bg(wallpaper_opacity, cx))
                         .border_r_1()
                         .border_color(border)
-                        .child(div().size(ui_rem(11.)).rounded_sm().bg(strong_tint))
-                        .child(div().size(ui_rem(11.)).rounded_sm().bg(bar_tint))
-                        .child(div().size(ui_rem(11.)).rounded_sm().bg(bar_tint)),
+                        .child(div().size(ui_rem(12.)).rounded_sm().bg(strong_tint))
+                        .child(div().size(ui_rem(12.)).rounded_sm().bg(bar_tint))
+                        .child(div().size(ui_rem(12.)).rounded_sm().bg(bar_tint)),
                 )
                 // Miniature L1 channel sidebar
                 .child(
                     v_flex()
-                        .w(ui_rem(66.))
+                        .w(ui_rem(76.))
                         .h_full()
                         .p_2()
                         .gap_1p5()
@@ -3360,21 +3343,14 @@ fn render_background_workspace_preview(
                         .border_color(border)
                         .child(
                             div()
-                                .w(ui_rem(38.))
+                                .w(ui_rem(44.))
                                 .h(ui_rem(5.))
                                 .rounded_full()
                                 .bg(strong_tint),
                         )
                         .child(
                             div()
-                                .w(ui_rem(48.))
-                                .h(ui_rem(4.))
-                                .rounded_full()
-                                .bg(bar_tint),
-                        )
-                        .child(
-                            div()
-                                .w(ui_rem(42.))
+                                .w(ui_rem(54.))
                                 .h(ui_rem(4.))
                                 .rounded_full()
                                 .bg(bar_tint),
@@ -3382,6 +3358,20 @@ fn render_background_workspace_preview(
                         .child(
                             div()
                                 .w(ui_rem(46.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        )
+                        .child(
+                            div()
+                                .w(ui_rem(52.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        )
+                        .child(
+                            div()
+                                .w(ui_rem(38.))
                                 .h(ui_rem(4.))
                                 .rounded_full()
                                 .bg(bar_tint),
@@ -3396,7 +3386,7 @@ fn render_background_workspace_preview(
                         .child(
                             h_flex()
                                 .w_full()
-                                .h(ui_rem(16.))
+                                .h(ui_rem(18.))
                                 .px_2()
                                 .items_center()
                                 .bg(stage_header_bg(wallpaper_opacity, cx))
@@ -3404,7 +3394,7 @@ fn render_background_workspace_preview(
                                 .border_color(border)
                                 .child(
                                     div()
-                                        .w(ui_rem(44.))
+                                        .w(ui_rem(48.))
                                         .h(ui_rem(4.))
                                         .rounded_full()
                                         .bg(strong_tint),
@@ -3414,68 +3404,51 @@ fn render_background_workspace_preview(
                             v_flex()
                                 .flex_1()
                                 .w_full()
-                                .p_2()
-                                .gap_1p5()
+                                .p_2p5()
+                                .gap_2()
                                 .justify_between()
                                 .child(
-                                    h_flex()
-                                        .flex_1()
-                                        .w_full()
-                                        .gap_1p5()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .h(ui_rem(52.))
-                                                .rounded_md()
-                                                .bg(workspace_card_bg(wallpaper_opacity, cx))
-                                                .items_center()
-                                                .justify_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .size(ui_rem(14.))
-                                                        .rounded_full()
-                                                        .bg(strong_tint),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(ui_rem(28.))
-                                                        .h(ui_rem(4.))
-                                                        .rounded_full()
-                                                        .bg(bar_tint),
-                                                ),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .h(ui_rem(52.))
-                                                .rounded_md()
-                                                .bg(workspace_card_bg(wallpaper_opacity, cx))
-                                                .items_center()
-                                                .justify_center()
-                                                .gap_1()
-                                                .child(
-                                                    div()
-                                                        .size(ui_rem(14.))
-                                                        .rounded_full()
-                                                        .bg(strong_tint),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(ui_rem(24.))
-                                                        .h(ui_rem(4.))
-                                                        .rounded_full()
-                                                        .bg(bar_tint),
-                                                ),
-                                        ),
+                                    div().flex_1().w_full().flex().items_center().child(
+                                        div()
+                                            .grid()
+                                            .grid_cols(2)
+                                            .w_full()
+                                            .gap_2()
+                                            .child(preview_voice_card_tile(
+                                                wallpaper_opacity,
+                                                34.0,
+                                                strong_tint,
+                                                bar_tint,
+                                                cx,
+                                            ))
+                                            .child(preview_voice_card_tile(
+                                                wallpaper_opacity,
+                                                28.0,
+                                                strong_tint,
+                                                bar_tint,
+                                                cx,
+                                            ))
+                                            .child(preview_voice_card_tile(
+                                                wallpaper_opacity,
+                                                30.0,
+                                                strong_tint,
+                                                bar_tint,
+                                                cx,
+                                            ))
+                                            .child(preview_voice_card_tile(
+                                                wallpaper_opacity,
+                                                26.0,
+                                                strong_tint,
+                                                bar_tint,
+                                                cx,
+                                            )),
+                                    ),
                                 )
                                 .child(
                                     h_flex().w_full().justify_center().child(
                                         h_flex()
-                                            .h(ui_rem(16.))
-                                            .px_2()
+                                            .h(ui_rem(20.))
+                                            .px_2p5()
                                             .gap_1p5()
                                             .items_center()
                                             .rounded_md()
@@ -3484,14 +3457,15 @@ fn render_background_workspace_preview(
                                             .border_color(border)
                                             .child(
                                                 div()
-                                                    .w(ui_rem(18.))
+                                                    .w(ui_rem(22.))
                                                     .h(ui_rem(4.))
                                                     .rounded_full()
                                                     .bg(strong_tint),
                                             )
-                                            .child(div().size(ui_rem(7.)).rounded_sm().bg(bar_tint))
+                                            .child(div().size(ui_rem(8.)).rounded_sm().bg(bar_tint))
+                                            .child(div().size(ui_rem(8.)).rounded_sm().bg(bar_tint))
                                             .child(
-                                                div().size(ui_rem(7.)).rounded_sm().bg(bar_tint),
+                                                div().size(ui_rem(8.)).rounded_sm().bg(bar_tint),
                                             ),
                                     ),
                                 )
@@ -3502,10 +3476,10 @@ fn render_background_workspace_preview(
                                 .w_full()
                                 .items_center()
                                 .justify_center()
-                                .gap_1()
+                                .gap_1p5()
                                 .child(
                                     Icon::new(IconName::Image)
-                                        .size(ui_rem(18.))
+                                        .size(ui_rem(20.))
                                         .text_color(cx.theme().muted_foreground),
                                 )
                                 .child(
@@ -3522,7 +3496,7 @@ fn render_background_workspace_preview(
                 // Miniature L1 right member sidebar
                 .child(
                     v_flex()
-                        .w(ui_rem(54.))
+                        .w(ui_rem(72.))
                         .h_full()
                         .p_2()
                         .gap_1p5()
@@ -3531,25 +3505,30 @@ fn render_background_workspace_preview(
                         .border_color(border)
                         .child(
                             div()
-                                .w(ui_rem(24.))
+                                .w(ui_rem(28.))
                                 .h(ui_rem(4.))
                                 .rounded_full()
                                 .bg(bar_tint),
                         )
-                        .child(
+                        .children([34.0_f32, 28.0, 38.0, 26.0].into_iter().map(|w| {
                             h_flex()
                                 .items_center()
-                                .gap_1()
-                                .child(div().size(ui_rem(7.)).rounded_full().bg(strong_tint))
-                                .child(div().flex_1().h(ui_rem(4.)).rounded_full().bg(bar_tint)),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(div().size(ui_rem(7.)).rounded_full().bg(strong_tint))
-                                .child(div().flex_1().h(ui_rem(4.)).rounded_full().bg(bar_tint)),
-                        ),
+                                .gap_1p5()
+                                .child(div().size(ui_rem(8.)).rounded_full().bg(strong_tint))
+                                .child(div().w(ui_rem(w)).h(ui_rem(4.)).rounded_full().bg(bar_tint))
+                        })),
                 ),
-        )
+        );
+
+    h_flex()
+        .w_full()
+        .py_4()
+        .px_4()
+        .justify_center()
+        .items_center()
+        .rounded_lg()
+        .bg(cx.theme().background.opacity(0.65))
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(mini_window)
 }
