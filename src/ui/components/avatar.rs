@@ -4,8 +4,7 @@
 use crate::ui::components::badges::presence_color;
 use crate::ui::components::hover::{hover_surface, lerp_oklab};
 use crate::ui::tokens::{
-    elevated_card_border, elevated_card_hover_border, ui_px, ui_rem, ui_scale_factor,
-    workspace_card_bg, workspace_card_hover_bg,
+    ui_px, ui_rem, ui_scale_factor, workspace_card_bg, workspace_card_hover_bg,
 };
 use client_core::model::PresenceStatus;
 use gpui_kit::base::{Transition, transition};
@@ -479,9 +478,10 @@ where
                 workspace_card_hover_bg(translucent, cx),
                 t,
             );
-            let base_border =
-                lerp_oklab(elevated_card_border(cx), elevated_card_hover_border(cx), t);
-            let visual = speaking_card_visual_smoothed(smoothed, base_bg, base_border, cx);
+            // Keep resting/hover voice cards borderless (`.border_2()` stays reserved on the
+            // card element so speaking highlights fade in cleanly with zero layout shift).
+            let visual =
+                speaking_card_visual_smoothed(smoothed, base_bg, cx.theme().transparent, cx);
             build(visual, cx)
         })
     }

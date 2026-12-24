@@ -298,15 +298,6 @@ pub fn elevated_card_border(cx: &App) -> Hsla {
     }
 }
 
-/// Returns the hovered border color for interactive elevated workspace cards.
-pub fn elevated_card_hover_border(cx: &App) -> Hsla {
-    if cx.theme().is_dark() {
-        cx.theme().border
-    } else {
-        cx.theme().border.mix_oklab(cx.theme().foreground, 0.88)
-    }
-}
-
 /// Returns the L0 chrome surface background (`TitleBar` and server rail), stepping gently
 /// translucent when a full-workspace custom background image is active.
 pub fn chrome_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
