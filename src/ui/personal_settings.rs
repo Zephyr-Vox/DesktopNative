@@ -3251,8 +3251,8 @@ fn preview_voice_card_tile(
 }
 
 // Renders a live 1.80:1 (`1440×800`-proportioned) miniature desktop workspace preview centered
-// inside a neutral showcase tray, mirroring the real translucent chrome, sidebars, 2×2 voice
-// cards, and floating capsule over the active wallpaper (or an empty state).
+// inside the setting card, mirroring the real translucent chrome, sidebars, 2×2 voice cards,
+// and floating capsule over the active wallpaper (or an empty state).
 fn render_background_workspace_preview(
     wallpaper: Option<Arc<RenderImage>>,
     opacity: f32,
@@ -3522,13 +3522,8 @@ fn render_background_workspace_preview(
 
     h_flex()
         .w_full()
-        .py_4()
-        .px_4()
+        .py_2()
         .justify_center()
         .items_center()
-        .rounded_lg()
-        .bg(cx.theme().background.opacity(0.65))
-        .border_1()
-        .border_color(cx.theme().border)
         .child(mini_window)
 }
