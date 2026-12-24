@@ -158,7 +158,7 @@ impl<'de> Deserialize<'de> for LogLevelPreference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UpdateSourcePreference {
-    /// Direct GitHub Releases (`github.com/Zephyr-Vox/DesktopNative`, default).
+    /// Direct GitHub Releases (`github.com/Zephyr-Vox/native-desktop`, default).
     #[default]
     GithubDirect,
     /// China-friendly GitHub release proxy (`gh-proxy.com`).

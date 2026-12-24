@@ -13,8 +13,19 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
-/// Canonical GitHub repository URL hosting ZephyrVox DesktopNative releases.
-pub const GITHUB_REPO_URL: &str = "https://github.com/Zephyr-Vox/DesktopNative";
+/// Canonical GitHub repository URL hosting ZephyrVox desktop releases.
+pub const GITHUB_REPO_URL: &str = "https://github.com/Zephyr-Vox/native-desktop";
+
+// TODO: Remove `LEGACY_GITHUB_REPO_URL`, `REPO_URL_CANDIDATES`, and `resolve_repo_candidate`
+// in a future release after the repository rename from `DesktopNative` to `native-desktop`
+// completes and active clients have upgraded past this transition build.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const LEGACY_GITHUB_REPO_URL: &str = "https://github.com/Zephyr-Vox/DesktopNative";
+
+// Ordered repository URLs tried during update checks (`native-desktop` first, falling back to
+// `DesktopNative` while the repository rename transition is in progress).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const REPO_URL_CANDIDATES: [&str; 2] = [GITHUB_REPO_URL, LEGACY_GITHUB_REPO_URL];
 
 /// Optional proxy prefix for users in mainland China when `GhProxyMirror` is selected.
 pub const GH_PROXY_PREFIX: &str = "https://gh-proxy.com/";
@@ -34,8 +45,17 @@ const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// never consume unauthenticated `api.github.com` rate limits and work seamlessly through
 /// `gh-proxy.com`.
 pub fn build_release_feed_url(source: UpdateSourcePreference, channel: &str) -> String {
+    build_release_feed_url_for_repo(GITHUB_REPO_URL, source, channel)
+}
+
+// Builds the release feed URL (`releases.<channel>.json`) against an explicit repository base URL.
+fn build_release_feed_url_for_repo(
+    repo_url: &str,
+    source: UpdateSourcePreference,
+    channel: &str,
+) -> String {
     let channel = channel.trim();
-    let raw = format!("{GITHUB_REPO_URL}/releases/latest/download/releases.{channel}.json");
+    let raw = format!("{repo_url}/releases/latest/download/releases.{channel}.json");
     apply_source_prefix(source, &raw)
 }
 
@@ -49,14 +69,40 @@ pub fn build_release_asset_url(
     version: &str,
     file_name: &str,
 ) -> String {
+    build_release_asset_url_for_repo(GITHUB_REPO_URL, source, version, file_name)
+}
+
+// Builds a tagged release asset download URL against an explicit repository base URL.
+fn build_release_asset_url_for_repo(
+    repo_url: &str,
+    source: UpdateSourcePreference,
+    version: &str,
+    file_name: &str,
+) -> String {
     let trimmed = version.trim();
     let tag = if trimmed.starts_with('v') {
         trimmed.to_owned()
     } else {
         format!("v{trimmed}")
     };
-    let raw = format!("{GITHUB_REPO_URL}/releases/download/{tag}/{file_name}");
+    let raw = format!("{repo_url}/releases/download/{tag}/{file_name}");
     apply_source_prefix(source, &raw)
+}
+
+// Tries `REPO_URL_CANDIDATES` in priority order and returns the first succeeding `(repo_url, value)`
+// pair, falling back to `LEGACY_GITHUB_REPO_URL` until the repository rename completes.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn resolve_repo_candidate<T, E>(
+    mut attempt: impl FnMut(&'static str) -> Result<T, E>,
+) -> Result<(&'static str, T), E> {
+    let mut last_err = None;
+    for repo_url in REPO_URL_CANDIDATES {
+        match attempt(repo_url) {
+            Ok(value) => return Ok((repo_url, value)),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.expect("REPO_URL_CANDIDATES is non-empty"))
 }
 
 fn apply_source_prefix(source: UpdateSourcePreference, raw_url: &str) -> String {
@@ -213,13 +259,14 @@ fn probe_initial_state(preference: UpdateSourcePreference) -> AppUpdateState {
 #[cfg(target_os = "windows")]
 mod windows_impl {
     use super::{
-        UPDATE_URL_ENV, UpdaterController, build_release_asset_url, build_release_feed_url,
+        GITHUB_REPO_URL, UPDATE_URL_ENV, UpdaterController, build_release_asset_url_for_repo,
+        build_release_feed_url_for_repo, resolve_repo_candidate,
     };
     use crate::server_actor::RuntimeShared;
     use client_core::model::{AppError, AppUpdateState, UpdateSourcePreference};
     use std::path::Path;
     use std::sync::atomic::Ordering;
-    use std::sync::{Arc, mpsc};
+    use std::sync::{Arc, Mutex as StdMutex, mpsc};
     use velopack::bundle::Manifest;
     use velopack::sources::{AutoSource, UpdateSource};
     use velopack::{
@@ -233,11 +280,17 @@ mod windows_impl {
     /// Custom Velopack `UpdateSource` fetching GitHub Releases directly or via `gh-proxy.com`.
     struct GithubMirrorSource {
         preference: UpdateSourcePreference,
+        // Records whichever repository URL served the release feed so subsequent package
+        // downloads hit the same repository without redundant fallback attempts.
+        resolved_repo_url: StdMutex<&'static str>,
     }
 
     impl GithubMirrorSource {
         fn new(preference: UpdateSourcePreference) -> Self {
-            Self { preference }
+            Self {
+                preference,
+                resolved_repo_url: StdMutex::new(GITHUB_REPO_URL),
+            }
         }
 
         fn http_options(timeout_ms: u64) -> HttpOptions {
@@ -258,10 +311,24 @@ mod windows_impl {
             _app: &Manifest,
             _staged_user_id: &str,
         ) -> Result<VelopackAssetFeed, VelopackError> {
-            let url = build_release_feed_url(self.preference, channel);
             let options = Self::http_options(FEED_TIMEOUT_MS);
-            let json = download::download_url_as_string(&url, Some(&options))?;
-            let feed = serde_json::from_str::<VelopackAssetFeed>(&json)?;
+            let (repo_url, feed) = resolve_repo_candidate(|candidate| {
+                let url = build_release_feed_url_for_repo(candidate, self.preference, channel);
+                let json = download::download_url_as_string(&url, Some(&options))?;
+                let feed = serde_json::from_str::<VelopackAssetFeed>(&json)?;
+                Ok::<_, VelopackError>(feed)
+            })?;
+            if repo_url != GITHUB_REPO_URL {
+                tracing::debug!(
+                    target: "client_runtime::updater",
+                    repo_url,
+                    "primary release feed unavailable; fell back to legacy repository URL"
+                );
+            }
+            *self
+                .resolved_repo_url
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = repo_url;
             Ok(feed)
         }
 
@@ -271,7 +338,16 @@ mod windows_impl {
             local_file: &Path,
             progress_sender: Option<mpsc::Sender<i16>>,
         ) -> Result<(), VelopackError> {
-            let url = build_release_asset_url(self.preference, &asset.Version, &asset.FileName);
+            let repo_url = *self
+                .resolved_repo_url
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let url = build_release_asset_url_for_repo(
+                repo_url,
+                self.preference,
+                &asset.Version,
+                &asset.FileName,
+            );
             let options = Self::http_options(DOWNLOAD_TIMEOUT_MS);
             download::download_url_to_file(&url, local_file, Some(&options), move |progress| {
                 if let Some(tx) = &progress_sender {
@@ -530,11 +606,11 @@ mod tests {
     fn release_feed_urls_support_github_direct_and_gh_proxy() {
         assert_eq!(
             build_release_feed_url(UpdateSourcePreference::GithubDirect, "win-x64"),
-            "https://github.com/Zephyr-Vox/DesktopNative/releases/latest/download/releases.win-x64.json"
+            "https://github.com/Zephyr-Vox/native-desktop/releases/latest/download/releases.win-x64.json"
         );
         assert_eq!(
             build_release_feed_url(UpdateSourcePreference::GhProxyMirror, "win-x64"),
-            "https://gh-proxy.com/https://github.com/Zephyr-Vox/DesktopNative/releases/latest/download/releases.win-x64.json"
+            "https://gh-proxy.com/https://github.com/Zephyr-Vox/native-desktop/releases/latest/download/releases.win-x64.json"
         );
     }
 
@@ -546,7 +622,7 @@ mod tests {
                 "0.2.0",
                 "ZephyrVoxApp-0.2.0-delta.nupkg"
             ),
-            "https://github.com/Zephyr-Vox/DesktopNative/releases/download/v0.2.0/ZephyrVoxApp-0.2.0-delta.nupkg"
+            "https://github.com/Zephyr-Vox/native-desktop/releases/download/v0.2.0/ZephyrVoxApp-0.2.0-delta.nupkg"
         );
         assert_eq!(
             build_release_asset_url(
@@ -554,7 +630,38 @@ mod tests {
                 "v0.2.0",
                 "ZephyrVoxApp-0.2.0-full.nupkg"
             ),
-            "https://gh-proxy.com/https://github.com/Zephyr-Vox/DesktopNative/releases/download/v0.2.0/ZephyrVoxApp-0.2.0-full.nupkg"
+            "https://gh-proxy.com/https://github.com/Zephyr-Vox/native-desktop/releases/download/v0.2.0/ZephyrVoxApp-0.2.0-full.nupkg"
         );
+    }
+
+    #[test]
+    fn repo_candidate_resolution_prefers_native_desktop_and_falls_back_to_legacy() {
+        let mut visited = Vec::new();
+        let (repo, value) = resolve_repo_candidate(|candidate| {
+            visited.push(candidate);
+            if candidate == GITHUB_REPO_URL {
+                Err("404 not found")
+            } else {
+                Ok("legacy-feed")
+            }
+        })
+        .expect("fallback should succeed");
+        assert_eq!(visited, vec![GITHUB_REPO_URL, LEGACY_GITHUB_REPO_URL]);
+        assert_eq!(repo, LEGACY_GITHUB_REPO_URL);
+        assert_eq!(value, "legacy-feed");
+
+        let mut primary_only = Vec::new();
+        let (repo, value) = resolve_repo_candidate(|candidate| {
+            primary_only.push(candidate);
+            Ok::<_, &'static str>("primary-feed")
+        })
+        .expect("primary should succeed");
+        assert_eq!(primary_only, vec![GITHUB_REPO_URL]);
+        assert_eq!(repo, GITHUB_REPO_URL);
+        assert_eq!(value, "primary-feed");
+
+        let err = resolve_repo_candidate(Err::<(), _>)
+            .expect_err("all failures should return last error");
+        assert_eq!(err, LEGACY_GITHUB_REPO_URL);
     }
 }
