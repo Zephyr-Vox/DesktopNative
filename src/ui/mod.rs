@@ -244,7 +244,7 @@ impl RootView {
 
     // Renders the blocking terminal dialog when the server terminates the session (`4002`).
     fn render_revoked_view(&self, reason: AuthRevokedReason, cx: &App) -> impl IntoElement {
-        let has_wallpaper = self.store.read(cx).has_workspace_background();
+        let wallpaper_opacity = self.store.read(cx).workspace_background_opacity();
         div()
             .flex_1()
             .h_full()
@@ -252,7 +252,7 @@ impl RootView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(stage_surface_bg(has_wallpaper, cx))
+            .bg(stage_surface_bg(wallpaper_opacity, cx))
             .child(
                 modal_card(MODAL_WIDTH_SM, cx)
                     .border_color(cx.theme().danger)
@@ -314,8 +314,9 @@ impl Render for RootView {
         let wallpaper_image = show_workspace_wallpaper
             .then(|| self.store.read(cx).workspace_background_image())
             .flatten();
-        let has_wallpaper = wallpaper_image.is_some();
-        let wallpaper_opacity = self.store.read(cx).background_settings().opacity;
+        let wallpaper_opacity = wallpaper_image
+            .as_ref()
+            .map(|_| self.store.read(cx).background_settings().opacity);
 
         v_flex()
             .relative()
@@ -329,12 +330,13 @@ impl Render for RootView {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .when_some(wallpaper_image, |root, image| {
+                let op = wallpaper_opacity.unwrap_or(1.0);
                 root.child(
                     div().absolute().inset_0().child(
                         img(image)
                             .size_full()
                             .object_fit(ObjectFit::Cover)
-                            .opacity(wallpaper_opacity),
+                            .opacity(op),
                     ),
                 )
             })
@@ -437,7 +439,7 @@ impl Render for RootView {
                                     self.render_revoked_view(reason, cx).into_any_element()
                                 }
                                 _ if show_workspace_skeleton => {
-                                    render_workspace_skeleton(right_open, has_wallpaper, cx)
+                                    render_workspace_skeleton(right_open, wallpaper_opacity, cx)
                                         .into_any_element()
                                 }
                                 (Some(profile), Some(snap))
@@ -473,7 +475,7 @@ impl Render for RootView {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .bg(stage_surface_bg(has_wallpaper, cx))
+                                    .bg(stage_surface_bg(wallpaper_opacity, cx))
                                     .into_any_element(),
                                 _ => self.onboarding.clone().into_any_element(),
                             };

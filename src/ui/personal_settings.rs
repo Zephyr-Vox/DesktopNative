@@ -12,7 +12,7 @@ use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::tokens::{
     chrome_surface_bg, floating_capsule_bg, header_bar, scaled_settings_sidebar, section_heading,
     setting_item_row, sidebar_surface_bg, stage_header_bg, tabular_numerals, ui_px, ui_rem,
-    workspace_card_bg,
+    workspace_card_bg, workspace_divider_border,
 };
 use client_core::model::{
     AppUpdateState, CloseWindowBehavior, CloudSyncPhase, DEFAULT_BACKGROUND_BLUR_PX,
@@ -3277,9 +3277,10 @@ fn render_background_workspace_preview(
     cx: &App,
 ) -> impl IntoElement {
     let has_wallpaper = wallpaper.is_some();
+    let wallpaper_opacity = has_wallpaper.then_some(opacity);
     let bar_tint = cx.theme().muted_foreground.opacity(0.28);
     let strong_tint = cx.theme().muted_foreground.opacity(0.42);
-    let border = cx.theme().border;
+    let border = workspace_divider_border(wallpaper_opacity, cx);
 
     v_flex()
         .relative()
@@ -3308,7 +3309,7 @@ fn render_background_workspace_preview(
                 .px_2()
                 .items_center()
                 .justify_between()
-                .bg(chrome_surface_bg(has_wallpaper, cx))
+                .bg(chrome_surface_bg(wallpaper_opacity, cx))
                 .border_b_1()
                 .border_color(border)
                 .child(
@@ -3340,7 +3341,7 @@ fn render_background_workspace_preview(
                         .py_1p5()
                         .gap_1p5()
                         .items_center()
-                        .bg(chrome_surface_bg(has_wallpaper, cx))
+                        .bg(chrome_surface_bg(wallpaper_opacity, cx))
                         .border_r_1()
                         .border_color(border)
                         .child(div().size(ui_rem(11.)).rounded_sm().bg(strong_tint))
@@ -3354,7 +3355,7 @@ fn render_background_workspace_preview(
                         .h_full()
                         .p_2()
                         .gap_1p5()
-                        .bg(sidebar_surface_bg(has_wallpaper, cx))
+                        .bg(sidebar_surface_bg(wallpaper_opacity, cx))
                         .border_r_1()
                         .border_color(border)
                         .child(
@@ -3398,7 +3399,7 @@ fn render_background_workspace_preview(
                                 .h(ui_rem(16.))
                                 .px_2()
                                 .items_center()
-                                .bg(stage_header_bg(has_wallpaper, cx))
+                                .bg(stage_header_bg(wallpaper_opacity, cx))
                                 .border_b_1()
                                 .border_color(border)
                                 .child(
@@ -3428,7 +3429,7 @@ fn render_background_workspace_preview(
                                                 .flex_1()
                                                 .h(ui_rem(52.))
                                                 .rounded_md()
-                                                .bg(workspace_card_bg(true, cx))
+                                                .bg(workspace_card_bg(wallpaper_opacity, cx))
                                                 .items_center()
                                                 .justify_center()
                                                 .gap_1()
@@ -3451,7 +3452,7 @@ fn render_background_workspace_preview(
                                                 .flex_1()
                                                 .h(ui_rem(52.))
                                                 .rounded_md()
-                                                .bg(workspace_card_bg(true, cx))
+                                                .bg(workspace_card_bg(wallpaper_opacity, cx))
                                                 .items_center()
                                                 .justify_center()
                                                 .gap_1()
@@ -3478,7 +3479,7 @@ fn render_background_workspace_preview(
                                             .gap_1p5()
                                             .items_center()
                                             .rounded_md()
-                                            .bg(floating_capsule_bg(true, cx))
+                                            .bg(floating_capsule_bg(wallpaper_opacity, cx))
                                             .border_1()
                                             .border_color(border)
                                             .child(
@@ -3525,7 +3526,7 @@ fn render_background_workspace_preview(
                         .h_full()
                         .p_2()
                         .gap_1p5()
-                        .bg(sidebar_surface_bg(has_wallpaper, cx))
+                        .bg(sidebar_surface_bg(wallpaper_opacity, cx))
                         .border_l_1()
                         .border_color(border)
                         .child(

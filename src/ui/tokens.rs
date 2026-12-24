@@ -298,74 +298,93 @@ pub fn elevated_card_border(cx: &App) -> Hsla {
     }
 }
 
-/// Returns the L0 chrome surface background (`TitleBar` and server rail), stepping gently
-/// translucent when a full-workspace custom background image is active.
-pub fn chrome_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
-    if !has_wallpaper {
+// Interpolates a translucent panel veil alpha inversely against the user's wallpaper opacity
+// (`0.10..=1.0`): higher wallpaper opacity yields clearer glass across every pane so the full
+// window stays visually cohesive instead of leaving opaque sidebars beside a clear center stage.
+fn wallpaper_surface_alpha(wallpaper_opacity: f32, dark: bool, low_op: f32, high_op: f32) -> f32 {
+    let t = wallpaper_opacity.clamp(0.0, 1.0);
+    let base = low_op + (high_op - low_op) * t;
+    let dark_lift = if dark { 0.04 } else { 0.0 };
+    (base + dark_lift).clamp(0.0, 1.0)
+}
+
+/// Returns the L0 chrome surface background (`TitleBar` and server rail), smoothly adjusting its
+/// translucent glass veil with `wallpaper_opacity` (`None` = standard opaque chrome).
+pub fn chrome_surface_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    let Some(op) = wallpaper_opacity else {
         return cx.theme().title_bar;
-    }
-    let alpha = if cx.theme().is_dark() { 0.78 } else { 0.80 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.56, 0.32);
     cx.theme().title_bar.opacity(alpha)
 }
 
 /// Returns the L1 sidebar surface background (channel sidebar and right member directory),
-/// stepping gently translucent when a full-workspace custom background image is active.
-pub fn sidebar_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
-    if !has_wallpaper {
+/// smoothly adjusting its translucent glass veil with `wallpaper_opacity`.
+pub fn sidebar_surface_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    let Some(op) = wallpaper_opacity else {
         return cx.theme().sidebar;
-    }
-    let alpha = if cx.theme().is_dark() { 0.72 } else { 0.76 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.50, 0.26);
     cx.theme().sidebar.opacity(alpha)
 }
 
 /// Returns the L2 center-stage canvas background (`transparent` while a full-workspace wallpaper
 /// is active so the root wallpaper layer shines cleanly through).
-pub fn stage_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
-    if has_wallpaper {
+pub fn stage_surface_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    if wallpaper_opacity.is_some() {
         cx.theme().transparent
     } else {
         cx.theme().background
     }
 }
 
-/// Returns a subtle theme-tinted header wash for the 48px stage header bar over active wallpapers
-/// so channel names and tags remain crisp regardless of top-edge image brightness.
-pub fn stage_header_bg(has_wallpaper: bool, cx: &App) -> Hsla {
-    if !has_wallpaper {
+/// Returns a light translucent header wash for the 48px stage header bar over active wallpapers,
+/// keeping channel names readable while staying close in lightness to the adjacent sidebars.
+pub fn stage_header_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    let Some(op) = wallpaper_opacity else {
         return cx.theme().transparent;
-    }
-    let alpha = if cx.theme().is_dark() { 0.52 } else { 0.62 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.38, 0.16);
     cx.theme().background.opacity(alpha)
 }
 
-/// Returns the resting background fill for elevated workspace cards, adapting opacity over active
-/// custom wallpapers while preserving high text/avatar contrast.
-pub fn workspace_card_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+/// Returns the resting background fill for elevated workspace cards, scaling translucency smoothly
+/// alongside `wallpaper_opacity` while preserving crisp text/avatar contrast.
+pub fn workspace_card_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
     let base = elevated_card_bg(cx);
-    if !has_wallpaper {
+    let Some(op) = wallpaper_opacity else {
         return base;
-    }
-    let alpha = if cx.theme().is_dark() { 0.78 } else { 0.84 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.70, 0.48);
     base.opacity(alpha)
 }
 
 /// Returns the hovered background fill for interactive elevated workspace cards over wallpapers.
-pub fn workspace_card_hover_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+pub fn workspace_card_hover_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
     let base = elevated_card_hover_bg(cx);
-    if !has_wallpaper {
+    let Some(op) = wallpaper_opacity else {
         return base;
-    }
-    let alpha = if cx.theme().is_dark() { 0.86 } else { 0.90 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.80, 0.62);
     base.opacity(alpha)
 }
 
-/// Returns the floating voice control capsule background (gently translucent over wallpapers).
-pub fn floating_capsule_bg(has_wallpaper: bool, cx: &App) -> Hsla {
-    if !has_wallpaper {
+/// Returns the floating voice control capsule background (cohesive translucent pill over wallpapers).
+pub fn floating_capsule_bg(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    let Some(op) = wallpaper_opacity else {
         return cx.theme().popover;
-    }
-    let alpha = if cx.theme().is_dark() { 0.84 } else { 0.88 };
+    };
+    let alpha = wallpaper_surface_alpha(op, cx.theme().is_dark(), 0.78, 0.60);
     cx.theme().popover.opacity(alpha)
+}
+
+/// Returns a softened divider border color between translucent workspace panes over wallpapers.
+pub fn workspace_divider_border(wallpaper_opacity: Option<f32>, cx: &App) -> Hsla {
+    if wallpaper_opacity.is_none() {
+        return cx.theme().border;
+    }
+    let alpha = if cx.theme().is_dark() { 0.70 } else { 0.65 };
+    cx.theme().border.opacity(alpha)
 }
 
 /// Builds a vertical panel card (`p_4`, `gap_3`, `rounded_lg`, theme-adaptive elevated surface).
@@ -626,5 +645,27 @@ mod tests {
         assert!((rest[0].color.a - 0.1).abs() < 1e-6);
         assert!((rest[1].color.a - 0.1).abs() < 1e-6);
         assert_eq!(clamped[0].color.a, rest[0].color.a);
+    }
+
+    #[test]
+    fn wallpaper_surface_alpha_tracks_opacity_inversely_with_tight_pane_hierarchy() {
+        for dark in [false, true] {
+            let hdr_hi = wallpaper_surface_alpha(1.0, dark, 0.38, 0.16);
+            let side_hi = wallpaper_surface_alpha(1.0, dark, 0.50, 0.26);
+            let chrome_hi = wallpaper_surface_alpha(1.0, dark, 0.56, 0.32);
+            let card_hi = wallpaper_surface_alpha(1.0, dark, 0.70, 0.48);
+            let cap_hi = wallpaper_surface_alpha(1.0, dark, 0.78, 0.60);
+
+            // Cohesive increasing density from header -> sidebar -> chrome -> cards -> capsule.
+            assert!(
+                hdr_hi < side_hi && side_hi < chrome_hi && chrome_hi < card_hi && card_hi < cap_hi
+            );
+            // At 100% wallpaper opacity, sidebars and chrome stay clearly translucent (< 40% veil).
+            assert!(side_hi <= 0.32);
+            assert!(chrome_hi <= 0.38);
+            // Lowering wallpaper opacity smoothly increases panel veil density.
+            let side_lo = wallpaper_surface_alpha(0.2, dark, 0.50, 0.26);
+            assert!(side_lo > side_hi);
+        }
     }
 }

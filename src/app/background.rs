@@ -139,6 +139,13 @@ impl AppStore {
         self.background_state.render_image.is_some()
     }
 
+    /// Returns the active wallpaper opacity (`0.10..=1.0`) when a ready wallpaper texture is
+    /// mounted, or `None` when the workspace should paint standard opaque theme surfaces.
+    pub fn workspace_background_opacity(&self) -> Option<f32> {
+        self.has_workspace_background()
+            .then_some(self.background.opacity)
+    }
+
     /// Returns whether a background image import task is currently running.
     pub fn is_background_importing(&self) -> bool {
         self.background_state.is_importing()

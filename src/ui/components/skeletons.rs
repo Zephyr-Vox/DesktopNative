@@ -128,7 +128,7 @@ pub fn render_list_skeleton(rows: usize, with_avatar: bool, cx: &App) -> impl In
 /// and optional right member directory during initial server sync or server switches.
 pub fn render_workspace_skeleton(
     right_open: bool,
-    has_wallpaper: bool,
+    wallpaper_opacity: Option<f32>,
     cx: &App,
 ) -> impl IntoElement {
     const CHANNEL_WIDTHS: [f32; 4] = [116.0, 140.0, 98.0, 128.0];
@@ -138,7 +138,7 @@ pub fn render_workspace_skeleton(
         .w(CHANNEL_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(sidebar_surface_bg(has_wallpaper, cx))
+        .bg(sidebar_surface_bg(wallpaper_opacity, cx))
         .border_r_1()
         .border_color(cx.theme().border)
         .child(
@@ -251,14 +251,14 @@ pub fn render_workspace_skeleton(
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(stage_surface_bg(has_wallpaper, cx))
+            .bg(stage_surface_bg(wallpaper_opacity, cx))
             .child(
                 h_flex()
                     .h(HEADER_HEIGHT)
                     .px_4()
                     .items_center()
                     .justify_between()
-                    .bg(stage_header_bg(has_wallpaper, cx))
+                    .bg(stage_header_bg(wallpaper_opacity, cx))
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -290,7 +290,7 @@ pub fn render_workspace_skeleton(
                             .gap_3()
                             .children((0..3).map(|_| {
                                 panel_card(cx)
-                                    .bg(workspace_card_bg(has_wallpaper, cx))
+                                    .bg(workspace_card_bg(wallpaper_opacity, cx))
                                     .w_full()
                                     .gap_2()
                                     .child(
@@ -313,7 +313,7 @@ pub fn render_workspace_skeleton(
                             .child(div().grid().grid_cols(2).w_full().gap_3().children(
                                 (0..4).map(|_| {
                                     panel_card(cx)
-                                        .bg(workspace_card_bg(has_wallpaper, cx))
+                                        .bg(workspace_card_bg(wallpaper_opacity, cx))
                                         .w_full()
                                         .gap_4()
                                         .child(
@@ -361,7 +361,7 @@ pub fn render_workspace_skeleton(
         .w(MEMBER_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(sidebar_surface_bg(has_wallpaper, cx))
+        .bg(sidebar_surface_bg(wallpaper_opacity, cx))
         .border_l_1()
         .border_color(cx.theme().border)
         .child(

@@ -3,7 +3,7 @@
 use crate::app::{ActiveOverlay, AppStore, with_store};
 use crate::ui::components::{HoverButtonKind, hover_button};
 use crate::ui::dialogs::handle_window_close_request;
-use crate::ui::tokens::{chrome_surface_bg, ui_px, ui_rem};
+use crate::ui::tokens::{chrome_surface_bg, ui_px, ui_rem, workspace_divider_border};
 use client_core::model::ServerConnectionState;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -65,12 +65,14 @@ pub fn render_title_bar(store: &Entity<AppStore>, cx: &App) -> impl IntoElement 
     let title_icon = ui_px(14., cx).min(px(16.));
     let title_dot = ui_px(6., cx).min(px(7.));
 
-    let show_wallpaper_chrome = state.has_workspace_background()
-        && matches!(overlay, ActiveOverlay::None | ActiveOverlay::AddServer);
+    let wallpaper_opacity = matches!(overlay, ActiveOverlay::None | ActiveOverlay::AddServer)
+        .then(|| state.workspace_background_opacity())
+        .flatten();
 
     TitleBar::new()
-        .when(show_wallpaper_chrome, |bar| {
-            bar.bg(chrome_surface_bg(true, cx))
+        .when_some(wallpaper_opacity, |bar, op| {
+            bar.bg(chrome_surface_bg(Some(op), cx))
+                .border_color(workspace_divider_border(Some(op), cx))
         })
         .on_close_window({
             let store = store.clone();

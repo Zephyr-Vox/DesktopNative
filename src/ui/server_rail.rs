@@ -11,6 +11,7 @@ use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_popover_enter,
     chrome_surface_bg, elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
+    workspace_divider_border,
 };
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
@@ -70,7 +71,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
     let has_debug = state.has_debug_controls();
     let theme_mode = state.theme_mode();
     let has_ready_update = state.update_state().ready_version().is_some();
-    let has_wallpaper = state.has_workspace_background();
+    let wallpaper_opacity = state.workspace_background_opacity();
 
     let next_theme = match theme_mode {
         ThemeMode::Dark => ThemeMode::Light,
@@ -85,9 +86,9 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
         .w(SERVER_RAIL_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(chrome_surface_bg(has_wallpaper, cx))
+        .bg(chrome_surface_bg(wallpaper_opacity, cx))
         .border_r_1()
-        .border_color(cx.theme().border)
+        .border_color(workspace_divider_border(wallpaper_opacity, cx))
         .child(
             // Scrollable server list: uses native GPUI `overflow_y_scroll()` without an overlaid
             // scrollbar wrapper so the narrow 64px rail keeps identical horizontal centering to

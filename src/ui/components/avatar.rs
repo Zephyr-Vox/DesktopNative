@@ -448,7 +448,7 @@ fn speaking_card_visual_smoothed(
 pub struct SpeakingCardSurface<F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static> {
     id: ElementId,
     speaking: SpeakingRing,
-    translucent: bool,
+    wallpaper_opacity: Option<f32>,
     build: F,
 }
 
@@ -456,9 +456,9 @@ impl<F> SpeakingCardSurface<F>
 where
     F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static,
 {
-    /// Enables translucent resting/hover card fills when rendered over a workspace wallpaper.
-    pub fn translucent(mut self, translucent: bool) -> Self {
-        self.translucent = translucent;
+    /// Enables translucent resting/hover card fills coupled to `wallpaper_opacity` over wallpapers.
+    pub fn wallpaper_opacity(mut self, wallpaper_opacity: Option<f32>) -> Self {
+        self.wallpaper_opacity = wallpaper_opacity;
         self
     }
 }
@@ -470,12 +470,12 @@ where
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let smoothed = sample_speaking_motion(&self.id, self.speaking, window, cx);
         let id = self.id;
-        let translucent = self.translucent;
+        let wallpaper_opacity = self.wallpaper_opacity;
         let build = self.build;
         hover_surface(id, move |t, cx| {
             let base_bg = lerp_oklab(
-                workspace_card_bg(translucent, cx),
-                workspace_card_hover_bg(translucent, cx),
+                workspace_card_bg(wallpaper_opacity, cx),
+                workspace_card_hover_bg(wallpaper_opacity, cx),
                 t,
             );
             // Keep resting/hover voice cards borderless (`.border_2()` stays reserved on the
@@ -499,7 +499,7 @@ where
     SpeakingCardSurface {
         id: id.into(),
         speaking,
-        translucent: false,
+        wallpaper_opacity: None,
         build,
     }
 }

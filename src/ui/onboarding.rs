@@ -1351,7 +1351,7 @@ impl Render for OnboardingView {
         self.sync_localized_placeholders(window, cx);
         let overlay = self.store.read(cx).active_overlay();
         let active_profile = self.store.read(cx).active_server().cloned();
-        let stage_bg = stage_surface_bg(self.store.read(cx).has_workspace_background(), cx);
+        let stage_bg = stage_surface_bg(self.store.read(cx).workspace_background_opacity(), cx);
 
         let card = if overlay == ActiveOverlay::AddServer {
             self.render_add_server(cx).into_any_element()

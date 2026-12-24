@@ -13,7 +13,7 @@ use crate::ui::components::{
 };
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, SELF_BAR_HEIGHT, sidebar_surface_bg, tabular_numerals,
-    ui_px, ui_rem,
+    ui_px, ui_rem, workspace_divider_border,
 };
 use client_core::model::{
     ActivityPrivacy, Channel, ChannelMode, PresenceStatus, ServerConnectionState, ServerProfile,
@@ -39,7 +39,7 @@ pub fn render_channel_sidebar(
     cx: &App,
 ) -> impl IntoElement {
     let selected_channel_id = store.read(cx).selected_channel_id();
-    let has_wallpaper = store.read(cx).has_workspace_background();
+    let wallpaper_opacity = store.read(cx).workspace_background_opacity();
     let local_voice_ch = snap.local_voice_channel_id();
     let ungrouped_channels = snap.sorted_ungrouped_channels();
     let has_ungrouped = !ungrouped_channels.is_empty();
@@ -50,9 +50,9 @@ pub fn render_channel_sidebar(
         .w(CHANNEL_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(sidebar_surface_bg(has_wallpaper, cx))
+        .bg(sidebar_surface_bg(wallpaper_opacity, cx))
         .border_r_1()
-        .border_color(cx.theme().border)
+        .border_color(workspace_divider_border(wallpaper_opacity, cx))
         .child(render_server_header(store, profile, snap, cx))
         .child(
             v_flex()
