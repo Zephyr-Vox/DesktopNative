@@ -12,8 +12,9 @@ use crate::ui::components::{
     voice_member_mute_icons,
 };
 use crate::ui::tokens::{
-    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, SELF_BAR_HEIGHT, sidebar_surface_bg, tabular_numerals,
-    ui_px, ui_rem, workspace_divider_border,
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, PopoverEnterDirection, SELF_BAR_HEIGHT,
+    animate_popover_enter, sidebar_surface_bg, tabular_numerals, ui_px, ui_rem,
+    workspace_divider_border,
 };
 use client_core::model::{
     ActivityPrivacy, Channel, ChannelMode, PresenceStatus, ServerConnectionState, ServerProfile,
@@ -21,8 +22,8 @@ use client_core::model::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex, popover::Popover,
-    scroll::ScrollableElement as _, spinner::Spinner, v_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _, h_flex,
+    popover::Popover, scroll::ScrollableElement as _, spinner::Spinner, v_flex,
 };
 use gpui_kit::{
     Anchor, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -220,6 +221,7 @@ fn render_server_header(
         .child(
             Popover::new("server-header-menu")
                 .anchor(Anchor::TopRight)
+                .appearance(false)
                 .trigger(hover_button(
                     "server-header-menu-btn",
                     HoverButtonKind::Ghost,
@@ -231,40 +233,16 @@ fn render_server_header(
                         let popover = cx.entity().clone();
                         let _ = state;
                         let logout_loading = store.read(cx).is_pending(&PendingOp::Logout);
-                        v_flex()
-                            .w(ui_rem(208.))
-                            .py_0p5()
-                            .gap_1()
-                            .child(hover_context_menu_button(
-                                "menu-account-settings",
-                                HoverButtonKind::Ghost,
-                                IconName::User,
-                                t!("app.server_menu.account_settings"),
-                                false,
-                                {
-                                    let store = store.clone();
-                                    let popover = popover.clone();
-                                    move |btn| {
-                                        btn.on_click(move |_, window, cx| {
-                                            popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                            with_store(&store, cx, |s, cx| {
-                                                s.set_overlay(
-                                                    ActiveOverlay::AccountSettings(
-                                                        AccountSettingsTab::Profile,
-                                                    ),
-                                                    cx,
-                                                );
-                                            });
-                                        })
-                                    }
-                                },
-                            ))
-                            .when(has_mgmt, |menu| {
-                                menu.child(hover_context_menu_button(
-                                    "menu-server-settings",
+                        let surface = v_flex().popover_style(cx).p_3().child(
+                            v_flex()
+                                .w(ui_rem(208.))
+                                .py_0p5()
+                                .gap_1()
+                                .child(hover_context_menu_button(
+                                    "menu-account-settings",
                                     HoverButtonKind::Ghost,
-                                    IconName::Settings2,
-                                    t!("app.server_menu.server_settings"),
+                                    IconName::User,
+                                    t!("app.server_menu.account_settings"),
                                     false,
                                     {
                                         let store = store.clone();
@@ -274,8 +252,8 @@ fn render_server_header(
                                                 popover.update(cx, |p, cx| p.dismiss(window, cx));
                                                 with_store(&store, cx, |s, cx| {
                                                     s.set_overlay(
-                                                        ActiveOverlay::ServerSettings(
-                                                            ServerSettingsTab::Overview,
+                                                        ActiveOverlay::AccountSettings(
+                                                            AccountSettingsTab::Profile,
                                                         ),
                                                         cx,
                                                     );
@@ -284,42 +262,77 @@ fn render_server_header(
                                         }
                                     },
                                 ))
-                            })
-                            .child(hover_context_menu_button(
-                                "menu-copy-server-card",
-                                HoverButtonKind::Ghost,
-                                IconName::Copy,
-                                t!("app.server_menu.copy_card"),
-                                false,
-                                {
-                                    let card_url = card_url.clone();
-                                    let popover = popover.clone();
-                                    move |btn| {
-                                        btn.on_click(move |_, window, cx| {
-                                            popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                            AppStore::copy_text(card_url.clone(), window, cx);
-                                        })
-                                    }
-                                },
-                            ))
-                            .child(div().my_1().w_full().h(px(1.)).bg(cx.theme().border))
-                            .child(hover_context_menu_button(
-                                "menu-logout",
-                                HoverButtonKind::Danger,
-                                IconName::LogOut,
-                                t!("app.server_menu.logout"),
-                                logout_loading,
-                                {
-                                    let store = store.clone();
-                                    let popover = popover.clone();
-                                    move |btn| {
-                                        btn.on_click(move |_, window, cx| {
-                                            popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                            with_store(&store, cx, |s, cx| s.logout(window, cx));
-                                        })
-                                    }
-                                },
-                            ))
+                                .when(has_mgmt, |menu| {
+                                    menu.child(hover_context_menu_button(
+                                        "menu-server-settings",
+                                        HoverButtonKind::Ghost,
+                                        IconName::Settings2,
+                                        t!("app.server_menu.server_settings"),
+                                        false,
+                                        {
+                                            let store = store.clone();
+                                            let popover = popover.clone();
+                                            move |btn| {
+                                                btn.on_click(move |_, window, cx| {
+                                                    popover
+                                                        .update(cx, |p, cx| p.dismiss(window, cx));
+                                                    with_store(&store, cx, |s, cx| {
+                                                        s.set_overlay(
+                                                            ActiveOverlay::ServerSettings(
+                                                                ServerSettingsTab::Overview,
+                                                            ),
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
+                                            }
+                                        },
+                                    ))
+                                })
+                                .child(hover_context_menu_button(
+                                    "menu-copy-server-card",
+                                    HoverButtonKind::Ghost,
+                                    IconName::Copy,
+                                    t!("app.server_menu.copy_card"),
+                                    false,
+                                    {
+                                        let card_url = card_url.clone();
+                                        let popover = popover.clone();
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                                AppStore::copy_text(card_url.clone(), window, cx);
+                                            })
+                                        }
+                                    },
+                                ))
+                                .child(div().my_1().w_full().h(px(1.)).bg(cx.theme().border))
+                                .child(hover_context_menu_button(
+                                    "menu-logout",
+                                    HoverButtonKind::Danger,
+                                    IconName::LogOut,
+                                    t!("app.server_menu.logout"),
+                                    logout_loading,
+                                    {
+                                        let store = store.clone();
+                                        let popover = popover.clone();
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.logout(window, cx)
+                                                });
+                                            })
+                                        }
+                                    },
+                                )),
+                        );
+                        animate_popover_enter(
+                            "server-header-menu-enter",
+                            PopoverEnterDirection::Down,
+                            surface,
+                            cx,
+                        )
                     }
                 }),
         )
@@ -661,6 +674,7 @@ fn render_self_user_bar(
         .child(
             Popover::new("self-presence-popover")
                 .anchor(Anchor::BottomLeft)
+                .appearance(false)
                 .trigger_style(trigger_style)
                 .trigger({
                     let trigger_body = h_flex()
@@ -745,137 +759,156 @@ fn render_self_user_bar(
                         });
                         let current_privacy = store.read(cx).activity_privacy();
                         let popover = cx.entity().clone();
-                        v_flex()
-                            .w(ui_rem(212.))
-                            .py_0p5()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .px_2p5()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("app.presence.title")),
-                            )
-                            .child(
-                                v_flex().gap_0p5().children(
-                                    [
-                                        PresenceStatus::Online,
-                                        PresenceStatus::Dnd,
-                                        PresenceStatus::Afk,
-                                        PresenceStatus::Invisible,
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(idx, st)| {
-                                        let active = current_status == st;
-                                        let row = h_flex()
-                                            .w_full()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(status_dot(presence_color(st, cx), ui_rem(8.)))
-                                            .child(
-                                                div()
-                                                    .line_height(ui_rem(16.))
-                                                    .text_xs()
-                                                    .child(presence_label(st)),
-                                            );
-                                        let store = store.clone();
-                                        let popover = popover.clone();
-                                        hover_button(
-                                            ("presence-opt", idx),
-                                            if active {
-                                                HoverButtonKind::Secondary
-                                            } else {
-                                                HoverButtonKind::Ghost
+                        let surface = v_flex().popover_style(cx).p_3().child(
+                            v_flex()
+                                .w(ui_rem(212.))
+                                .py_0p5()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.presence.title")),
+                                )
+                                .child(
+                                    v_flex().gap_0p5().children(
+                                        [
+                                            PresenceStatus::Online,
+                                            PresenceStatus::Dnd,
+                                            PresenceStatus::Afk,
+                                            PresenceStatus::Invisible,
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(
+                                            |(idx, st)| {
+                                                let active = current_status == st;
+                                                let row = h_flex()
+                                                    .w_full()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(status_dot(
+                                                        presence_color(st, cx),
+                                                        ui_rem(8.),
+                                                    ))
+                                                    .child(
+                                                        div()
+                                                            .line_height(ui_rem(16.))
+                                                            .text_xs()
+                                                            .child(presence_label(st)),
+                                                    );
+                                                let store = store.clone();
+                                                let popover = popover.clone();
+                                                hover_button(
+                                                    ("presence-opt", idx),
+                                                    if active {
+                                                        HoverButtonKind::Secondary
+                                                    } else {
+                                                        HoverButtonKind::Ghost
+                                                    },
+                                                    move |btn| {
+                                                        btn.w_full()
+                                                            .h_8()
+                                                            .px_2p5()
+                                                            .child(row)
+                                                            .on_click(move |_, window, cx| {
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.set_presence_status(
+                                                                        st, window, cx,
+                                                                    );
+                                                                });
+                                                                popover.update(cx, |p, cx| {
+                                                                    p.dismiss(window, cx);
+                                                                });
+                                                            })
+                                                    },
+                                                )
+                                                .disabled(ws_syncing)
                                             },
-                                            move |btn| {
-                                                btn.w_full().h_8().px_2p5().child(row).on_click(
-                                                    move |_, window, cx| {
-                                                        with_store(&store, cx, |s, cx| {
-                                                            s.set_presence_status(st, window, cx);
-                                                        });
-                                                        popover.update(cx, |p, cx| {
-                                                            p.dismiss(window, cx);
-                                                        });
+                                        ),
+                                    ),
+                                )
+                                .child(div().w_full().h(px(1.)).bg(cx.theme().border))
+                                .child(
+                                    div()
+                                        .px_2p5()
+                                        .text_xs()
+                                        .font_medium()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!("app.presence.activity_privacy")),
+                                )
+                                .child(
+                                    v_flex().gap_0p5().children(
+                                        [
+                                            (
+                                                ActivityPrivacy::Public,
+                                                IconName::Globe,
+                                                t!("app.presence.privacy_public"),
+                                            ),
+                                            (
+                                                ActivityPrivacy::Private,
+                                                IconName::EyeOff,
+                                                t!("app.presence.privacy_private"),
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(
+                                            |(idx, (priv_opt, icon, label))| {
+                                                let active = current_privacy == priv_opt;
+                                                let store = store.clone();
+                                                let popover = popover.clone();
+                                                hover_button(
+                                                    ("presence-privacy-opt", idx),
+                                                    if active {
+                                                        HoverButtonKind::Secondary
+                                                    } else {
+                                                        HoverButtonKind::Ghost
+                                                    },
+                                                    move |btn| {
+                                                        btn.w_full()
+                                                            .h_8()
+                                                            .px_2p5()
+                                                            .child(
+                                                                h_flex()
+                                                                    .w_full()
+                                                                    .items_center()
+                                                                    .gap_2()
+                                                                    .child(Icon::new(icon).xsmall())
+                                                                    .child(
+                                                                        div()
+                                                                            .line_height(ui_rem(
+                                                                                16.,
+                                                                            ))
+                                                                            .text_xs()
+                                                                            .child(label),
+                                                                    ),
+                                                            )
+                                                            .on_click(move |_, window, cx| {
+                                                                with_store(&store, cx, |s, cx| {
+                                                                    s.set_activity_privacy(
+                                                                        priv_opt, cx,
+                                                                    );
+                                                                });
+                                                                popover.update(cx, |p, cx| {
+                                                                    p.dismiss(window, cx);
+                                                                });
+                                                            })
                                                     },
                                                 )
                                             },
-                                        )
-                                        .disabled(ws_syncing)
-                                    }),
-                                ),
-                            )
-                            .child(div().w_full().h(px(1.)).bg(cx.theme().border))
-                            .child(
-                                div()
-                                    .px_2p5()
-                                    .text_xs()
-                                    .font_medium()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(t!("app.presence.activity_privacy")),
-                            )
-                            .child(
-                                v_flex().gap_0p5().children(
-                                    [
-                                        (
-                                            ActivityPrivacy::Public,
-                                            IconName::Globe,
-                                            t!("app.presence.privacy_public"),
                                         ),
-                                        (
-                                            ActivityPrivacy::Private,
-                                            IconName::EyeOff,
-                                            t!("app.presence.privacy_private"),
-                                        ),
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(
-                                        |(idx, (priv_opt, icon, label))| {
-                                            let active = current_privacy == priv_opt;
-                                            let store = store.clone();
-                                            let popover = popover.clone();
-                                            hover_button(
-                                                ("presence-privacy-opt", idx),
-                                                if active {
-                                                    HoverButtonKind::Secondary
-                                                } else {
-                                                    HoverButtonKind::Ghost
-                                                },
-                                                move |btn| {
-                                                    btn.w_full()
-                                                        .h_8()
-                                                        .px_2p5()
-                                                        .child(
-                                                            h_flex()
-                                                                .w_full()
-                                                                .items_center()
-                                                                .gap_2()
-                                                                .child(Icon::new(icon).xsmall())
-                                                                .child(
-                                                                    div()
-                                                                        .line_height(ui_rem(16.))
-                                                                        .text_xs()
-                                                                        .child(label),
-                                                                ),
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            with_store(&store, cx, |s, cx| {
-                                                                s.set_activity_privacy(
-                                                                    priv_opt, cx,
-                                                                );
-                                                            });
-                                                            popover.update(cx, |p, cx| {
-                                                                p.dismiss(window, cx);
-                                                            });
-                                                        })
-                                                },
-                                            )
-                                        },
                                     ),
                                 ),
-                            )
+                        );
+                        animate_popover_enter(
+                            "self-presence-popover-enter",
+                            PopoverEnterDirection::Up,
+                            surface,
+                            cx,
+                        )
                     }
                 }),
         )
