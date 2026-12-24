@@ -6,7 +6,7 @@ use crate::ui::components::{
     hover_surface, lerp_oklab,
 };
 use crate::ui::tokens::{
-    HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label, ui_rem,
+    HEADER_HEIGHT, MEMBER_ROW_HEIGHT, MEMBER_SIDEBAR_WIDTH, group_label, sidebar_surface_bg, ui_rem,
 };
 use client_core::model::{ActivityPrivacy, ServerSnapshot, UserSummary};
 use gpui_kit::assets::IconName;
@@ -30,13 +30,14 @@ pub fn render_member_directory(
     cx: &App,
 ) -> impl IntoElement {
     let query = store.read(cx).member_search_query();
+    let has_wallpaper = store.read(cx).has_workspace_background();
     let (online, offline) = snap.partition_members(query);
 
     v_flex()
         .w(MEMBER_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(cx.theme().sidebar)
+        .bg(sidebar_surface_bg(has_wallpaper, cx))
         .border_l_1()
         .border_color(cx.theme().border)
         .child(

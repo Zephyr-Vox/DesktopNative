@@ -257,6 +257,82 @@ impl WindowGeometry {
     }
 }
 
+/// Default background wallpaper opacity (`0.55` = 55% wallpaper blended over theme background).
+pub const DEFAULT_BACKGROUND_OPACITY: f32 = 0.55;
+/// Minimum selectable background wallpaper opacity (`0.10` = 10%).
+pub const MIN_BACKGROUND_OPACITY: f32 = 0.10;
+/// Maximum selectable background wallpaper opacity (`1.0` = 100%).
+pub const MAX_BACKGROUND_OPACITY: f32 = 1.0;
+/// Default background wallpaper blur radius in logical pixels (`0.0` = sharp original).
+pub const DEFAULT_BACKGROUND_BLUR_PX: f32 = 0.0;
+/// Maximum selectable background wallpaper blur radius in logical pixels (`24.0` px).
+pub const MAX_BACKGROUND_BLUR_PX: f32 = 24.0;
+
+/// Device-local custom workspace background image settings (never cloud-synced).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackgroundSettings {
+    /// Local filename stored under the client's `backgrounds/` directory (e.g. `"wallpaper.png"`),
+    /// or `None` when no custom background is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_file: Option<String>,
+    /// Wallpaper visibility blended over the active theme background (`0.10..=1.0`).
+    pub opacity: f32,
+    /// Pre-baked blur radius in logical pixels (`0.0..=24.0`).
+    pub blur_px: f32,
+}
+
+impl Default for BackgroundSettings {
+    fn default() -> Self {
+        Self {
+            image_file: None,
+            opacity: DEFAULT_BACKGROUND_OPACITY,
+            blur_px: DEFAULT_BACKGROUND_BLUR_PX,
+        }
+    }
+}
+
+impl BackgroundSettings {
+    /// Returns whether a valid local background image filename is configured.
+    pub fn has_image(&self) -> bool {
+        self.image_file
+            .as_deref()
+            .is_some_and(is_safe_background_filename)
+    }
+
+    /// Clamps numeric sliders to valid bounds and clears invalid or path-traversing filenames.
+    pub fn sanitize(&mut self) {
+        self.image_file = self
+            .image_file
+            .take()
+            .map(|name| name.trim().to_owned())
+            .filter(|name| is_safe_background_filename(name));
+        self.opacity = clamp_finite(
+            self.opacity,
+            MIN_BACKGROUND_OPACITY,
+            MAX_BACKGROUND_OPACITY,
+            DEFAULT_BACKGROUND_OPACITY,
+        );
+        self.blur_px = clamp_finite(
+            self.blur_px,
+            0.0,
+            MAX_BACKGROUND_BLUR_PX,
+            DEFAULT_BACKGROUND_BLUR_PX,
+        )
+        .round();
+    }
+}
+
+// Accepts only plain filenames inside `backgrounds/` (no directory separators, drive prefixes,
+// NUL bytes, or `.` / `..` traversal components).
+fn is_safe_background_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', ':', '\0'])
+        && !name.contains("..")
+}
+
 /// Complete client-local preferences persisted across restarts in `settings.json`.
 ///
 /// Server-scoped account data (profiles, avatars, roles) lives on each community server, while
@@ -272,6 +348,8 @@ pub struct ClientSettings {
     /// Device-local persisted main window size and maximized state (not cloud-synced).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_geometry: Option<WindowGeometry>,
+    /// Device-local custom workspace background image, opacity, and blur (not cloud-synced).
+    pub background: BackgroundSettings,
     /// Explicit BCP 47 locale tag (`"en"` or `"zh-CN"`), or `None` to follow OS detection.
     pub locale: Option<String>,
     /// Main window close behavior (`Ask`, `HideToTray`, or `Quit`).
@@ -306,6 +384,7 @@ impl Default for ClientSettings {
             theme: ThemePreference::Dark,
             ui_scale: UiScalePreference::default(),
             window_geometry: None,
+            background: BackgroundSettings::default(),
             locale: None,
             close_window_behavior: CloseWindowBehavior::default(),
             last_close_action: CloseWindowAction::default(),
@@ -405,6 +484,7 @@ impl ClientSettings {
         crate::model::sanitize_desktop_quick_sources(&mut self.audio.desktop_quick_sources);
         self.recording.sanitize();
         self.window_geometry = self.window_geometry.and_then(WindowGeometry::normalized);
+        self.background.sanitize();
         for server_map in self.user_audio.values_mut() {
             server_map.retain(|_, mix| {
                 mix.mic_volume = clamp_finite(mix.mic_volume, 0.0, MAX_AUDIO_VOLUME_PERCENT, 100.0);
@@ -776,6 +856,43 @@ mod tests {
             };
             s.sanitize();
             assert_eq!(s.window_geometry, None);
+        }
+    }
+
+    #[test]
+    fn background_settings_sanitize_clamps_ranges_and_rejects_path_traversal() {
+        let mut bg = BackgroundSettings {
+            image_file: Some("  wallpaper.png  ".into()),
+            opacity: 1.5,
+            blur_px: 11.6,
+        };
+        bg.sanitize();
+        assert_eq!(bg.image_file.as_deref(), Some("wallpaper.png"));
+        assert_eq!(bg.opacity, MAX_BACKGROUND_OPACITY);
+        assert_eq!(bg.blur_px, 12.0);
+        assert!(bg.has_image());
+
+        let mut bad = BackgroundSettings {
+            image_file: Some("../secret.png".into()),
+            opacity: f32::NAN,
+            blur_px: -4.0,
+        };
+        bad.sanitize();
+        assert_eq!(bad.image_file, None);
+        assert!(!bad.has_image());
+        assert_eq!(bad.opacity, DEFAULT_BACKGROUND_OPACITY);
+        assert_eq!(bad.blur_px, 0.0);
+
+        for invalid in ["", ".", "..", "a/b.png", "a\\b.png", "C:img.png"] {
+            let mut entry = BackgroundSettings {
+                image_file: Some(invalid.into()),
+                opacity: 0.01,
+                blur_px: 99.0,
+            };
+            entry.sanitize();
+            assert_eq!(entry.image_file, None, "must reject {invalid:?}");
+            assert_eq!(entry.opacity, MIN_BACKGROUND_OPACITY);
+            assert_eq!(entry.blur_px, MAX_BACKGROUND_BLUR_PX);
         }
     }
 }

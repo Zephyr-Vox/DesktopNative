@@ -3,7 +3,8 @@
 use crate::app::error_message;
 use crate::ui::components::{BannerTone, HoverButtonKind, hover_labeled_button, status_banner};
 use crate::ui::tokens::{
-    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card, ui_rem,
+    CHANNEL_SIDEBAR_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH, SELF_BAR_HEIGHT, panel_card,
+    sidebar_surface_bg, stage_header_bg, stage_surface_bg, ui_rem, workspace_card_bg,
 };
 use client_core::model::AppError;
 use gpui_kit::assets::IconName;
@@ -125,7 +126,11 @@ pub fn render_list_skeleton(rows: usize, with_avatar: bool, cx: &App) -> impl In
 
 /// Renders the full 3-column workspace skeleton mirroring the channel tree, center stage,
 /// and optional right member directory during initial server sync or server switches.
-pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement {
+pub fn render_workspace_skeleton(
+    right_open: bool,
+    has_wallpaper: bool,
+    cx: &App,
+) -> impl IntoElement {
     const CHANNEL_WIDTHS: [f32; 4] = [116.0, 140.0, 98.0, 128.0];
     const MEMBER_WIDTHS: [f32; 4] = [104.0, 128.0, 92.0, 118.0];
 
@@ -133,7 +138,7 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
         .w(CHANNEL_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(cx.theme().sidebar)
+        .bg(sidebar_surface_bg(has_wallpaper, cx))
         .border_r_1()
         .border_color(cx.theme().border)
         .child(
@@ -246,13 +251,14 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
             .flex_1()
             .min_w_0()
             .h_full()
-            .bg(cx.theme().background)
+            .bg(stage_surface_bg(has_wallpaper, cx))
             .child(
                 h_flex()
                     .h(HEADER_HEIGHT)
                     .px_4()
                     .items_center()
                     .justify_between()
+                    .bg(stage_header_bg(has_wallpaper, cx))
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -284,6 +290,7 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                             .gap_3()
                             .children((0..3).map(|_| {
                                 panel_card(cx)
+                                    .bg(workspace_card_bg(has_wallpaper, cx))
                                     .w_full()
                                     .gap_2()
                                     .child(
@@ -306,6 +313,7 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
                             .child(div().grid().grid_cols(2).w_full().gap_3().children(
                                 (0..4).map(|_| {
                                     panel_card(cx)
+                                        .bg(workspace_card_bg(has_wallpaper, cx))
                                         .w_full()
                                         .gap_4()
                                         .child(
@@ -353,7 +361,7 @@ pub fn render_workspace_skeleton(right_open: bool, cx: &App) -> impl IntoElement
         .w(MEMBER_SIDEBAR_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(cx.theme().sidebar)
+        .bg(sidebar_surface_bg(has_wallpaper, cx))
         .border_l_1()
         .border_color(cx.theme().border)
         .child(

@@ -134,6 +134,10 @@ impl SdkRuntime {
             .as_ref()
             .map(|dirs| dirs.recordings_dir())
             .unwrap_or_else(|| std::env::temp_dir().join("ZephyrVox").join("recordings"));
+        let backgrounds_dir = app_dirs
+            .as_ref()
+            .map(|dirs| dirs.backgrounds_dir())
+            .unwrap_or_else(|| std::env::temp_dir().join("ZephyrVox").join("backgrounds"));
 
         let persisted = registry_path
             .as_deref()
@@ -183,6 +187,7 @@ impl SdkRuntime {
             device_id: persisted.device_id,
             registry_path,
             default_recordings_dir: default_recordings_dir.clone(),
+            backgrounds_dir,
             settings,
             avatar_cache,
             cloud_sync,

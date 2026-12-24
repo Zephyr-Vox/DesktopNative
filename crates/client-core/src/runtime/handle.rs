@@ -90,6 +90,12 @@ pub trait ClientRuntime: Send + Sync + 'static {
         String::new()
     }
 
+    /// Returns the client-local directory path for imported custom workspace backgrounds
+    /// (`data_dir/backgrounds`).
+    fn backgrounds_dir(&self) -> String {
+        String::new()
+    }
+
     /// Scans the active recordings directory on a background worker and returns managed file stats.
     fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
         Box::pin(async { Ok(RecordingStorageStats::default()) })

@@ -9,7 +9,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     MODAL_WIDTH_LG, MODAL_WIDTH_SM, compact_card, field_label, modal_body_text, modal_card,
-    modal_heading, modal_icon_heading, ui_px, ui_rem,
+    modal_heading, modal_icon_heading, stage_surface_bg, ui_px, ui_rem,
 };
 use client_core::model::{
     DEFAULT_PLAIN_PORT, DEFAULT_TLS_PORT, RegistrationMode, ServerCard, ServerConnectionState,
@@ -1351,6 +1351,7 @@ impl Render for OnboardingView {
         self.sync_localized_placeholders(window, cx);
         let overlay = self.store.read(cx).active_overlay();
         let active_profile = self.store.read(cx).active_server().cloned();
+        let stage_bg = stage_surface_bg(self.store.read(cx).has_workspace_background(), cx);
 
         let card = if overlay == ActiveOverlay::AddServer {
             self.render_add_server(cx).into_any_element()
@@ -1375,11 +1376,7 @@ impl Render for OnboardingView {
                 _ => self.render_auth_card(&profile, cx).into_any_element(),
             }
         } else {
-            return div()
-                .flex_1()
-                .h_full()
-                .bg(cx.theme().background)
-                .into_any_element();
+            return div().flex_1().h_full().bg(stage_bg).into_any_element();
         };
 
         div()
@@ -1387,7 +1384,7 @@ impl Render for OnboardingView {
             .flex_1()
             .h_full()
             .overflow_y_scrollbar()
-            .bg(cx.theme().background)
+            .bg(stage_bg)
             .child(
                 v_flex()
                     .w_full()

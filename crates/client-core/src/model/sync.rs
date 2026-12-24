@@ -410,7 +410,8 @@ fn fnv1a_128_hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::model::{
-        LocalUserAudio, LogLevelPreference, SnowflakeId, UiScalePreference, WindowGeometry,
+        BackgroundSettings, LocalUserAudio, LogLevelPreference, SnowflakeId, UiScalePreference,
+        WindowGeometry,
     };
 
     fn entry(url: &str, name: Option<&str>, privacy: ActivityPrivacy) -> SyncedServerEntry {
@@ -428,6 +429,11 @@ mod tests {
                 height: 1080.0,
                 maximized: true,
             }),
+            background: BackgroundSettings {
+                image_file: Some("source-bg.png".into()),
+                opacity: 0.85,
+                blur_px: 12.0,
+            },
             locale: Some("zh-CN".into()),
             close_window_behavior: CloseWindowBehavior::HideToTray,
             last_close_action: CloseWindowAction::HideToTray,
@@ -459,6 +465,11 @@ mod tests {
                 height: 860.0,
                 maximized: false,
             }),
+            background: BackgroundSettings {
+                image_file: Some("target-bg.png".into()),
+                opacity: 0.40,
+                blur_px: 6.0,
+            },
             active_server_id: Some("srv-target".into()),
             log_level: LogLevelPreference::Info,
             hide_startup_console: true,
@@ -503,6 +514,14 @@ mod tests {
                 height: 860.0,
                 maximized: false,
             })
+        );
+        assert_eq!(
+            target.background,
+            BackgroundSettings {
+                image_file: Some("target-bg.png".into()),
+                opacity: 0.40,
+                blur_px: 6.0,
+            }
         );
         assert_eq!(target.audio.input_device, "pulse-target-mic");
         assert_eq!(target.audio.output_device, "pulse-target-spk");

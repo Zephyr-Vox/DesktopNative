@@ -701,6 +701,14 @@ impl ClientRuntime for MockRuntime {
             .into_owned()
     }
 
+    fn backgrounds_dir(&self) -> String {
+        std::env::temp_dir()
+            .join("ZephyrVox")
+            .join("backgrounds")
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
         let stats = *self
             .inner

@@ -9,6 +9,7 @@
 pub mod admin;
 pub mod auth;
 mod avatar;
+pub mod background;
 pub mod overlay;
 pub mod pending;
 pub mod telemetry;
@@ -18,6 +19,7 @@ pub use pending::{AdminResourceCache, PendingOp};
 pub use telemetry::VoiceTelemetryStore;
 
 use crate::app::avatar::AvatarStore;
+use crate::app::background::BackgroundState;
 use crate::app::overlay::CapsuleFlyoutState;
 use crate::fonts::apply_global_typography;
 use crate::i18n::{AppLocale, set_app_locale};
@@ -208,6 +210,8 @@ pub struct AppStore {
     pub(super) theme_mode: ThemeMode,
     pub(super) ui_scale: UiScalePreference,
     pub(super) window_geometry: Option<WindowGeometry>,
+    pub(super) background: BackgroundSettings,
+    pub(in crate::app) background_state: BackgroundState,
     pub(super) locale: AppLocale,
     pub(super) persisted_locale: Option<String>,
     pub(super) close_window_behavior: CloseWindowBehavior,
@@ -303,6 +307,7 @@ impl AppStore {
         let cloud_sync_status = runtime.initial_cloud_sync_status();
         let recording_status = runtime.initial_recording_status();
         let default_recordings_dir = runtime.default_recordings_dir();
+        let backgrounds_dir = std::path::PathBuf::from(runtime.backgrounds_dir());
 
         // Single foreground loop draining reliable ordered `RuntimeEvent` updates.
         let mut events_rx = channels.events;
@@ -369,6 +374,8 @@ impl AppStore {
             theme_mode: theme_preference_to_mode(settings.theme),
             ui_scale: settings.ui_scale,
             window_geometry: settings.window_geometry,
+            background: settings.background,
+            background_state: BackgroundState::new(backgrounds_dir),
             locale: initial_locale,
             persisted_locale: settings.locale,
             close_window_behavior: settings.close_window_behavior,
@@ -413,6 +420,7 @@ impl AppStore {
         };
         store.sync_tray_voice_state();
         store.sync_hotkey_bindings();
+        store.ensure_startup_background_loaded(cx);
         store.runtime.send_audio_command(
             client_core::runtime::LocalAudioCommand::UpdateAudioSettings(store.local_audio.clone()),
         );
@@ -851,6 +859,7 @@ impl AppStore {
             theme: theme_mode_to_preference(self.theme_mode),
             ui_scale: self.ui_scale,
             window_geometry: self.window_geometry,
+            background: self.background.clone(),
             locale: self.persisted_locale.clone(),
             close_window_behavior: self.close_window_behavior,
             last_close_action: self.last_close_action,

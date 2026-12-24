@@ -287,6 +287,10 @@ impl ClientRuntime for SdkRuntime {
             .into_owned()
     }
 
+    fn backgrounds_dir(&self) -> String {
+        self.shared.backgrounds_dir.to_string_lossy().into_owned()
+    }
+
     fn recording_storage_stats(&self) -> BoxFuture<'_, Result<RecordingStorageStats, AppError>> {
         let dir = self.shared.effective_recordings_dir();
         on_tokio(&self.shared, async move {

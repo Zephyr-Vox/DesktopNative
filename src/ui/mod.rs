@@ -37,7 +37,9 @@ use crate::ui::server_rail::{render_server_context_menu, render_server_rail};
 use crate::ui::server_settings::ServerSettingsView;
 use crate::ui::stage::render_main_stage;
 use crate::ui::title_bar::render_title_bar;
-use crate::ui::tokens::{MODAL_WIDTH_SM, modal_body_text, modal_card, modal_icon_heading};
+use crate::ui::tokens::{
+    MODAL_WIDTH_SM, modal_body_text, modal_card, modal_icon_heading, stage_surface_bg,
+};
 use client_core::model::{AuthRevokedReason, ServerConnectionState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -48,8 +50,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Render, Styled as _, Subscription, Window,
-    actions, div, prelude::FluentBuilder as _,
+    IntoElement, KeyBinding, ObjectFit, ParentElement as _, Render, Styled as _, StyledImage as _,
+    Subscription, Window, actions, div, img, prelude::FluentBuilder as _,
 };
 use rust_i18n::t;
 
@@ -242,6 +244,7 @@ impl RootView {
 
     // Renders the blocking terminal dialog when the server terminates the session (`4002`).
     fn render_revoked_view(&self, reason: AuthRevokedReason, cx: &App) -> impl IntoElement {
+        let has_wallpaper = self.store.read(cx).has_workspace_background();
         div()
             .flex_1()
             .h_full()
@@ -249,7 +252,7 @@ impl RootView {
             .flex()
             .items_center()
             .justify_center()
-            .bg(cx.theme().background)
+            .bg(stage_surface_bg(has_wallpaper, cx))
             .child(
                 modal_card(MODAL_WIDTH_SM, cx)
                     .border_color(cx.theme().danger)
@@ -306,7 +309,16 @@ impl Render for RootView {
                 )
         });
 
+        let show_workspace_wallpaper =
+            matches!(overlay, ActiveOverlay::None | ActiveOverlay::AddServer);
+        let wallpaper_image = show_workspace_wallpaper
+            .then(|| self.store.read(cx).workspace_background_image())
+            .flatten();
+        let has_wallpaper = wallpaper_image.is_some();
+        let wallpaper_opacity = self.store.read(cx).background_settings().opacity;
+
         v_flex()
+            .relative()
             .size_full()
             .overflow_hidden()
             .rounded_tl(radii.top_left)
@@ -316,6 +328,16 @@ impl Render for RootView {
             .font(app_root_font())
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when_some(wallpaper_image, |root, image| {
+                root.child(
+                    div().absolute().inset_0().child(
+                        img(image)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(wallpaper_opacity),
+                    ),
+                )
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 let current = this.store.read(cx).active_overlay();
@@ -415,7 +437,8 @@ impl Render for RootView {
                                     self.render_revoked_view(reason, cx).into_any_element()
                                 }
                                 _ if show_workspace_skeleton => {
-                                    render_workspace_skeleton(right_open, cx).into_any_element()
+                                    render_workspace_skeleton(right_open, has_wallpaper, cx)
+                                        .into_any_element()
                                 }
                                 (Some(profile), Some(snap))
                                     if matches!(
@@ -450,7 +473,7 @@ impl Render for RootView {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .bg(cx.theme().background)
+                                    .bg(stage_surface_bg(has_wallpaper, cx))
                                     .into_any_element(),
                                 _ => self.onboarding.clone().into_any_element(),
                             };

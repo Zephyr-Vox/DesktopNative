@@ -14,7 +14,8 @@ use crate::ui::components::{
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
     SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
-    meta_text, modal_heading, panel_card, section_heading, ui_rem,
+    floating_capsule_bg, meta_text, modal_heading, panel_card, section_heading, stage_header_bg,
+    stage_surface_bg, ui_rem, workspace_card_bg,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -63,11 +64,12 @@ pub fn render_main_stage(
         None
     };
 
+    let has_wallpaper = store.read(cx).has_workspace_background();
     v_flex()
         .flex_1()
         .min_w_0()
         .h_full()
-        .bg(cx.theme().background)
+        .bg(stage_surface_bg(has_wallpaper, cx))
         .child(header)
         .child(body)
         .when_some(capsule, |this, bar| this.child(bar))
@@ -110,6 +112,7 @@ fn render_stage_header(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let local_voice_ch = snap.local_voice_channel_id();
+    let has_wallpaper = store.read(cx).has_workspace_background();
 
     h_flex()
         .h(HEADER_HEIGHT)
@@ -117,6 +120,7 @@ fn render_stage_header(
         .gap_2()
         .items_center()
         .justify_between()
+        .bg(stage_header_bg(has_wallpaper, cx))
         .border_b_1()
         .border_color(cx.theme().border)
         .child(match selected {
@@ -402,6 +406,7 @@ fn render_voice_stage(
 
                 let store_left = store.clone();
                 let store_right = store.clone();
+                let has_wallpaper = store.read(cx).has_workspace_background();
                 let card_id = ("voice-card", uid.raw() as u64);
                 speaking_card_surface(card_id, speaking_ring, move |card_visual, cx| {
                     v_flex()
@@ -509,6 +514,7 @@ fn render_voice_stage(
                                 ),
                         )
                 })
+                .translucent(has_wallpaper)
             });
 
             // When fewer cards than one full row exist, center them horizontally as a cohesive
@@ -589,7 +595,10 @@ fn render_floating_voice_capsule(
                     .gap_2p5()
                     .items_center()
                     .rounded_xl()
-                    .bg(cx.theme().popover)
+                    .bg(floating_capsule_bg(
+                        store.read(cx).has_workspace_background(),
+                        cx,
+                    ))
                     .border_1()
                     .border_color(cx.theme().border)
                     .child(
@@ -670,7 +679,10 @@ fn render_floating_voice_capsule(
                 .gap_2()
                 .items_center()
                 .rounded_xl()
-                .bg(cx.theme().popover)
+                .bg(floating_capsule_bg(
+                    store.read(cx).has_workspace_background(),
+                    cx,
+                ))
                 .border_1()
                 .border_color(cx.theme().border)
                 .child({
@@ -1045,6 +1057,7 @@ fn render_community_overview(
         f32::from(ui_rem(12.).to_pixels(rem)),
     );
     let store_ref = store.read(cx);
+    let has_wallpaper = store_ref.has_workspace_background();
     let joining_ch = store_ref.joining_voice_channel_id();
     let voice_busy = store_ref.is_joining_voice() || store_ref.is_pending(&PendingOp::VoiceLeave);
 
@@ -1063,16 +1076,19 @@ fn render_community_overview(
                 .child(overview_stat_card(
                     t!("app.channel.online_members").into(),
                     online_count.to_string(),
+                    has_wallpaper,
                     cx,
                 ))
                 .child(overview_stat_card(
                     t!("app.channel.total_channels").into(),
                     snap.channels.len().to_string(),
+                    has_wallpaper,
                     cx,
                 ))
                 .child(overview_stat_card(
                     t!("app.common.version").into(),
                     snap.server_version.clone(),
+                    has_wallpaper,
                     cx,
                 )),
         )
@@ -1106,6 +1122,7 @@ fn render_community_overview(
                         hover_surface(card_id, move |t, cx| {
                             panel_card(cx)
                                 .id(card_id)
+                                .bg(workspace_card_bg(has_wallpaper, cx))
                                 .w_full()
                                 .min_w_0()
                                 .cursor_pointer()
@@ -1194,8 +1211,14 @@ fn render_community_overview(
 }
 
 // Renders one responsive KPI card on the community overview screen.
-fn overview_stat_card(label: gpui_kit::SharedString, value: String, cx: &App) -> impl IntoElement {
+fn overview_stat_card(
+    label: gpui_kit::SharedString,
+    value: String,
+    has_wallpaper: bool,
+    cx: &App,
+) -> impl IntoElement {
     panel_card(cx)
+        .bg(workspace_card_bg(has_wallpaper, cx))
         .w_full()
         .min_w_0()
         .gap_1()

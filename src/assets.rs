@@ -23,6 +23,7 @@ gpui_kit::assets::icon_assets!(
         Hash,
         Headphones,
         Hourglass,
+        Image,
         KeyRound,
         Keyboard,
         Languages,

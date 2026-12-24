@@ -307,6 +307,76 @@ pub fn elevated_card_hover_border(cx: &App) -> Hsla {
     }
 }
 
+/// Returns the L0 chrome surface background (`TitleBar` and server rail), stepping gently
+/// translucent when a full-workspace custom background image is active.
+pub fn chrome_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    if !has_wallpaper {
+        return cx.theme().title_bar;
+    }
+    let alpha = if cx.theme().is_dark() { 0.78 } else { 0.80 };
+    cx.theme().title_bar.opacity(alpha)
+}
+
+/// Returns the L1 sidebar surface background (channel sidebar and right member directory),
+/// stepping gently translucent when a full-workspace custom background image is active.
+pub fn sidebar_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    if !has_wallpaper {
+        return cx.theme().sidebar;
+    }
+    let alpha = if cx.theme().is_dark() { 0.72 } else { 0.76 };
+    cx.theme().sidebar.opacity(alpha)
+}
+
+/// Returns the L2 center-stage canvas background (`transparent` while a full-workspace wallpaper
+/// is active so the root wallpaper layer shines cleanly through).
+pub fn stage_surface_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    if has_wallpaper {
+        cx.theme().transparent
+    } else {
+        cx.theme().background
+    }
+}
+
+/// Returns a subtle theme-tinted header wash for the 48px stage header bar over active wallpapers
+/// so channel names and tags remain crisp regardless of top-edge image brightness.
+pub fn stage_header_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    if !has_wallpaper {
+        return cx.theme().transparent;
+    }
+    let alpha = if cx.theme().is_dark() { 0.52 } else { 0.62 };
+    cx.theme().background.opacity(alpha)
+}
+
+/// Returns the resting background fill for elevated workspace cards, adapting opacity over active
+/// custom wallpapers while preserving high text/avatar contrast.
+pub fn workspace_card_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    let base = elevated_card_bg(cx);
+    if !has_wallpaper {
+        return base;
+    }
+    let alpha = if cx.theme().is_dark() { 0.78 } else { 0.84 };
+    base.opacity(alpha)
+}
+
+/// Returns the hovered background fill for interactive elevated workspace cards over wallpapers.
+pub fn workspace_card_hover_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    let base = elevated_card_hover_bg(cx);
+    if !has_wallpaper {
+        return base;
+    }
+    let alpha = if cx.theme().is_dark() { 0.86 } else { 0.90 };
+    base.opacity(alpha)
+}
+
+/// Returns the floating voice control capsule background (gently translucent over wallpapers).
+pub fn floating_capsule_bg(has_wallpaper: bool, cx: &App) -> Hsla {
+    if !has_wallpaper {
+        return cx.theme().popover;
+    }
+    let alpha = if cx.theme().is_dark() { 0.84 } else { 0.88 };
+    cx.theme().popover.opacity(alpha)
+}
+
 /// Builds a vertical panel card (`p_4`, `gap_3`, `rounded_lg`, theme-adaptive elevated surface).
 pub fn panel_card(cx: &App) -> Div {
     v_flex()

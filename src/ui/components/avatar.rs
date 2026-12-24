@@ -4,8 +4,8 @@
 use crate::ui::components::badges::presence_color;
 use crate::ui::components::hover::{hover_surface, lerp_oklab};
 use crate::ui::tokens::{
-    elevated_card_bg, elevated_card_border, elevated_card_hover_bg, elevated_card_hover_border,
-    ui_px, ui_rem, ui_scale_factor,
+    elevated_card_border, elevated_card_hover_border, ui_px, ui_rem, ui_scale_factor,
+    workspace_card_bg, workspace_card_hover_bg,
 };
 use client_core::model::PresenceStatus;
 use gpui_kit::base::{Transition, transition};
@@ -449,7 +449,19 @@ fn speaking_card_visual_smoothed(
 pub struct SpeakingCardSurface<F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static> {
     id: ElementId,
     speaking: SpeakingRing,
+    translucent: bool,
     build: F,
+}
+
+impl<F> SpeakingCardSurface<F>
+where
+    F: FnOnce(SpeakingCardVisual, &App) -> Stateful<Div> + 'static,
+{
+    /// Enables translucent resting/hover card fills when rendered over a workspace wallpaper.
+    pub fn translucent(mut self, translucent: bool) -> Self {
+        self.translucent = translucent;
+        self
+    }
 }
 
 impl<F> RenderOnce for SpeakingCardSurface<F>
@@ -459,9 +471,14 @@ where
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let smoothed = sample_speaking_motion(&self.id, self.speaking, window, cx);
         let id = self.id;
+        let translucent = self.translucent;
         let build = self.build;
         hover_surface(id, move |t, cx| {
-            let base_bg = lerp_oklab(elevated_card_bg(cx), elevated_card_hover_bg(cx), t);
+            let base_bg = lerp_oklab(
+                workspace_card_bg(translucent, cx),
+                workspace_card_hover_bg(translucent, cx),
+                t,
+            );
             let base_border =
                 lerp_oklab(elevated_card_border(cx), elevated_card_hover_border(cx), t);
             let visual = speaking_card_visual_smoothed(smoothed, base_bg, base_border, cx);
@@ -482,6 +499,7 @@ where
     SpeakingCardSurface {
         id: id.into(),
         speaking,
+        translucent: false,
         build,
     }
 }

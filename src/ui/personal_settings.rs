@@ -10,13 +10,16 @@ use crate::ui::components::{
 };
 use crate::ui::dialogs::open_confirm_dialog;
 use crate::ui::tokens::{
-    header_bar, scaled_settings_sidebar, section_heading, setting_item_row, tabular_numerals,
-    ui_px, ui_rem,
+    chrome_surface_bg, floating_capsule_bg, header_bar, scaled_settings_sidebar, section_heading,
+    setting_item_row, sidebar_surface_bg, stage_header_bg, tabular_numerals, ui_px, ui_rem,
+    workspace_card_bg,
 };
 use client_core::model::{
-    AppUpdateState, CloseWindowBehavior, CloudSyncPhase, DEFAULT_HIDE_STARTUP_CONSOLE,
-    DEFAULT_ZEPHYRPASS_ISSUER, DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings,
-    LocalInputMode, LocalNoiseSuppressionLevel, LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT,
+    AppUpdateState, CloseWindowBehavior, CloudSyncPhase, DEFAULT_BACKGROUND_BLUR_PX,
+    DEFAULT_BACKGROUND_OPACITY, DEFAULT_HIDE_STARTUP_CONSOLE, DEFAULT_ZEPHYRPASS_ISSUER,
+    DesktopQuickSource, LocalAiNoiseSuppressionMode, LocalAudioSettings, LocalInputMode,
+    LocalNoiseSuppressionLevel, LogLevelPreference, MAX_AUDIO_VOLUME_PERCENT,
+    MAX_BACKGROUND_BLUR_PX, MAX_BACKGROUND_OPACITY, MIN_BACKGROUND_OPACITY,
     PRE_RECORD_SECS_OPTIONS, RECORDING_BITRATE_OPTIONS_KBPS, RECORDING_DURATION_OPTIONS_SECS,
     RECORDING_STORAGE_OPTIONS_MB, RecordingSettings, UiScalePreference, UpdateSourcePreference,
     VAD_METER_MAX_DBFS, VAD_METER_MIN_DBFS, desktop_executable_matches,
@@ -38,11 +41,12 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::{
-    AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Render, RenderImage, SharedString, Styled as _, StyledImage as _,
+    Subscription, Window, div, img, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
+use std::sync::Arc;
 
 /// Full-screen overlay view for client-local audio, appearance, language, and shortcut preferences.
 pub struct AppSettingsView {
@@ -51,6 +55,8 @@ pub struct AppSettingsView {
     input_vol_slider: Entity<SliderState>,
     output_vol_slider: Entity<SliderState>,
     vad_slider: Entity<SliderState>,
+    bg_opacity_slider: Entity<SliderState>,
+    bg_blur_slider: Entity<SliderState>,
     last_synced_tab: Option<AppSettingsTab>,
     last_observed_page_ix: usize,
     _subscriptions: Vec<Subscription>,
@@ -60,6 +66,7 @@ impl AppSettingsView {
     /// Creates a new [`AppSettingsView`] backed by `gpui-kit`'s [`Settings`].
     pub fn new(store: Entity<AppStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let local_audio = store.read(cx).local_audio().clone();
+        let initial_bg = store.read(cx).background_settings().clone();
         let settings_state = cx.new(|cx| SettingsState::new(window, cx));
         let input_vol_slider = cx.new(|_| {
             SliderState::new()
@@ -81,6 +88,20 @@ impl AppSettingsView {
                 .max(VAD_METER_MAX_DBFS)
                 .step(1.0)
                 .default_value(normalize_vad_threshold_dbfs(local_audio.vad_threshold))
+        });
+        let bg_opacity_slider = cx.new(|_| {
+            SliderState::new()
+                .min((MIN_BACKGROUND_OPACITY * 100.0).round())
+                .max((MAX_BACKGROUND_OPACITY * 100.0).round())
+                .step(1.0)
+                .default_value((initial_bg.opacity * 100.0).round())
+        });
+        let bg_blur_slider = cx.new(|_| {
+            SliderState::new()
+                .min(0.0)
+                .max(MAX_BACKGROUND_BLUR_PX)
+                .step(1.0)
+                .default_value(initial_bg.blur_px.round())
         });
         let input_vol_sub = cx.subscribe(&input_vol_slider, {
             let store = store.clone();
@@ -111,6 +132,29 @@ impl AppSettingsView {
                     let threshold = val.end();
                     with_store(&store, cx, |s, cx| {
                         s.update_local_audio(|audio| audio.vad_threshold = threshold, cx);
+                    });
+                }
+            }
+        });
+        let bg_opacity_sub = cx.subscribe(&bg_opacity_slider, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let opacity =
+                        (val.end() / 100.0).clamp(MIN_BACKGROUND_OPACITY, MAX_BACKGROUND_OPACITY);
+                    with_store(&store, cx, |s, cx| {
+                        s.set_background_opacity(opacity, cx);
+                    });
+                }
+            }
+        });
+        let bg_blur_sub = cx.subscribe(&bg_blur_slider, {
+            let store = store.clone();
+            move |_, _, event: &SliderEvent, cx| {
+                if let SliderEvent::Change(val) = event {
+                    let blur_px = val.end();
+                    with_store(&store, cx, |s, cx| {
+                        s.set_background_blur(blur_px, cx);
                     });
                 }
             }
@@ -162,12 +206,16 @@ impl AppSettingsView {
             input_vol_slider,
             output_vol_slider,
             vad_slider,
+            bg_opacity_slider,
+            bg_blur_slider,
             last_synced_tab: None,
             last_observed_page_ix: 0,
             _subscriptions: vec![
                 input_vol_sub,
                 output_vol_sub,
                 vad_sub,
+                bg_opacity_sub,
+                bg_blur_sub,
                 settings_sub,
                 telemetry_sub,
                 store_sub,
@@ -1176,6 +1224,221 @@ impl AppSettingsView {
         let close_behavior_desc: SharedString =
             t!("app.personal_settings.close_behavior_desc").into();
 
+        let bg_opacity_slider = self.bg_opacity_slider.clone();
+        let bg_blur_slider = self.bg_blur_slider.clone();
+        let bg_has_image = store.read(cx).background_settings().has_image();
+        let bg_image_title: SharedString =
+            t!("app.personal_settings.background_image_label").into();
+        let bg_image_desc: SharedString = t!("app.personal_settings.background_image_desc").into();
+        let bg_opacity_title: SharedString =
+            t!("app.personal_settings.background_opacity_label").into();
+        let bg_blur_title: SharedString = t!("app.personal_settings.background_blur_label").into();
+
+        let mut background_group = SettingGroup::new()
+            .title(t!("app.personal_settings.group_background").to_string())
+            .item(
+                SettingItem::render({
+                    let store = store.clone();
+                    let title = bg_image_title.clone();
+                    let desc = bg_image_desc.clone();
+                    move |_, _, cx| {
+                        let state = store.read(cx);
+                        let bg = state.background_settings().clone();
+                        let wallpaper = state.workspace_background_image();
+                        let importing = state.is_background_importing();
+                        let has_image = bg.has_image();
+
+                        let controls = h_flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(hover_labeled_button(
+                                "appearance-bg-choose-btn",
+                                HoverButtonKind::Outline,
+                                IconName::Image,
+                                if has_image {
+                                    t!("app.personal_settings.background_change")
+                                } else {
+                                    t!("app.personal_settings.background_choose")
+                                },
+                                Size::Small,
+                                importing,
+                                {
+                                    let store = store.clone();
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store, cx, |s, cx| {
+                                                s.pick_background_image(window, cx);
+                                            });
+                                        })
+                                    }
+                                },
+                            ))
+                            .when(has_image, |row| {
+                                row.child(hover_labeled_button(
+                                    "appearance-bg-clear-btn",
+                                    HoverButtonKind::Ghost,
+                                    IconName::Trash,
+                                    t!("app.personal_settings.background_clear"),
+                                    Size::Small,
+                                    false,
+                                    {
+                                        let store = store.clone();
+                                        move |btn| {
+                                            btn.on_click(move |_, _, cx| {
+                                                with_store(&store, cx, |s, cx| {
+                                                    s.clear_background_image(cx);
+                                                });
+                                            })
+                                        }
+                                    },
+                                ))
+                            });
+
+                        v_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(setting_item_row(
+                                title.clone(),
+                                Some(desc.clone()),
+                                false,
+                                controls,
+                                cx,
+                            ))
+                            .child(render_background_workspace_preview(
+                                wallpaper, bg.opacity, cx,
+                            ))
+                    }
+                })
+                .id("appearance-background-image")
+                .keywords([
+                    bg_image_title.to_string(),
+                    bg_image_desc.to_string(),
+                    "background".to_string(),
+                    "wallpaper".to_string(),
+                    "image".to_string(),
+                ]),
+            );
+
+        if bg_has_image {
+            background_group = background_group
+                .item(
+                    SettingItem::new(
+                        bg_opacity_title.to_string(),
+                        SettingField::render({
+                            let store = store.clone();
+                            let slider = bg_opacity_slider.clone();
+                            move |_, _, cx| {
+                                let pct = (store.read(cx).background_settings().opacity * 100.0)
+                                    .round() as i32;
+                                h_flex()
+                                    .w_64()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(ui_rem(204.))
+                                            .flex_shrink_0()
+                                            .child(Slider::new(&slider).horizontal()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(ui_rem(44.))
+                                            .text_right()
+                                            .text_xs()
+                                            .font_features(tabular_numerals())
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("{pct}%")),
+                                    )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    (store.read(cx).background_settings().opacity
+                                        - DEFAULT_BACKGROUND_OPACITY)
+                                        .abs()
+                                        > 0.005
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                let slider = bg_opacity_slider.clone();
+                                move |window, cx| {
+                                    let default_pct = (DEFAULT_BACKGROUND_OPACITY * 100.0).round();
+                                    slider.update(cx, |s, cx| {
+                                        s.set_value(default_pct, window, cx);
+                                    });
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_background_opacity(DEFAULT_BACKGROUND_OPACITY, cx);
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .id("appearance-background-opacity"),
+                )
+                .item(
+                    SettingItem::new(
+                        bg_blur_title.to_string(),
+                        SettingField::render({
+                            let store = store.clone();
+                            let slider = bg_blur_slider.clone();
+                            move |_, _, cx| {
+                                let px_val =
+                                    store.read(cx).background_settings().blur_px.round() as i32;
+                                h_flex()
+                                    .w_64()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(ui_rem(204.))
+                                            .flex_shrink_0()
+                                            .child(Slider::new(&slider).horizontal()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(ui_rem(44.))
+                                            .text_right()
+                                            .text_xs()
+                                            .font_features(tabular_numerals())
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!("{px_val} px")),
+                                    )
+                            }
+                        })
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    (store.read(cx).background_settings().blur_px
+                                        - DEFAULT_BACKGROUND_BLUR_PX)
+                                        .abs()
+                                        > 0.5
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                let slider = bg_blur_slider.clone();
+                                move |window, cx| {
+                                    slider.update(cx, |s, cx| {
+                                        s.set_value(DEFAULT_BACKGROUND_BLUR_PX, window, cx);
+                                    });
+                                    with_store(&store, cx, |s, cx| {
+                                        s.set_background_blur(DEFAULT_BACKGROUND_BLUR_PX, cx);
+                                    });
+                                }
+                            },
+                        ),
+                    )
+                    .id("appearance-background-blur"),
+                );
+        }
+
         SettingPage::new(t!("app.personal_settings.tab_appearance").to_string())
             .icon(IconName::Languages)
             .default_open(true)
@@ -1290,6 +1553,7 @@ impl AppSettingsView {
                         ]),
                     ),
             )
+            .group(background_group)
             .group(
                 SettingGroup::new()
                     .title(t!("app.personal_settings.group_window").to_string())
@@ -2902,6 +3166,17 @@ impl Render for AppSettingsView {
             self.vad_slider
                 .update(cx, |s, cx| s.set_value(normalized_vad, window, cx));
         }
+        let bg = self.store.read(cx).background_settings().clone();
+        let bg_opacity_pct = (bg.opacity * 100.0).round();
+        if (self.bg_opacity_slider.read(cx).value().end() - bg_opacity_pct).abs() > 0.5 {
+            self.bg_opacity_slider
+                .update(cx, |s, cx| s.set_value(bg_opacity_pct, window, cx));
+        }
+        let bg_blur = bg.blur_px.round();
+        if (self.bg_blur_slider.read(cx).value().end() - bg_blur).abs() > 0.5 {
+            self.bg_blur_slider
+                .update(cx, |s, cx| s.set_value(bg_blur, window, cx));
+        }
 
         let requested_tab = match self.store.read(cx).active_overlay() {
             ActiveOverlay::AppSettings(tab) => tab,
@@ -2992,4 +3267,292 @@ fn hotkey_setting_item(
     SettingItem::new(title, field)
         .layout(Axis::Horizontal)
         .id(item_id)
+}
+
+// Renders a live miniature 3-column workspace preview mirroring the real translucent chrome,
+// sidebars, voice cards, and floating capsule over the active wallpaper (or an empty state).
+fn render_background_workspace_preview(
+    wallpaper: Option<Arc<RenderImage>>,
+    opacity: f32,
+    cx: &App,
+) -> impl IntoElement {
+    let has_wallpaper = wallpaper.is_some();
+    let bar_tint = cx.theme().muted_foreground.opacity(0.28);
+    let strong_tint = cx.theme().muted_foreground.opacity(0.42);
+    let border = cx.theme().border;
+
+    v_flex()
+        .relative()
+        .w_full()
+        .h(ui_rem(148.))
+        .rounded_lg()
+        .overflow_hidden()
+        .border_1()
+        .border_color(border)
+        .bg(cx.theme().background)
+        .when_some(wallpaper, |box_el, image| {
+            box_el.child(
+                div().absolute().inset_0().child(
+                    img(image)
+                        .size_full()
+                        .object_fit(ObjectFit::Cover)
+                        .opacity(opacity),
+                ),
+            )
+        })
+        // Miniature L0 title bar
+        .child(
+            h_flex()
+                .w_full()
+                .h(ui_rem(14.))
+                .px_2()
+                .items_center()
+                .justify_between()
+                .bg(chrome_surface_bg(has_wallpaper, cx))
+                .border_b_1()
+                .border_color(border)
+                .child(
+                    div()
+                        .w(ui_rem(32.))
+                        .h(ui_rem(4.))
+                        .rounded_full()
+                        .bg(strong_tint),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(div().size(ui_rem(4.)).rounded_full().bg(bar_tint))
+                        .child(div().size(ui_rem(4.)).rounded_full().bg(bar_tint))
+                        .child(div().size(ui_rem(4.)).rounded_full().bg(bar_tint)),
+                ),
+        )
+        // Miniature 3-column workspace row
+        .child(
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                // Miniature L0 server rail
+                .child(
+                    v_flex()
+                        .w(ui_rem(22.))
+                        .h_full()
+                        .py_1p5()
+                        .gap_1p5()
+                        .items_center()
+                        .bg(chrome_surface_bg(has_wallpaper, cx))
+                        .border_r_1()
+                        .border_color(border)
+                        .child(div().size(ui_rem(11.)).rounded_sm().bg(strong_tint))
+                        .child(div().size(ui_rem(11.)).rounded_sm().bg(bar_tint))
+                        .child(div().size(ui_rem(11.)).rounded_sm().bg(bar_tint)),
+                )
+                // Miniature L1 channel sidebar
+                .child(
+                    v_flex()
+                        .w(ui_rem(66.))
+                        .h_full()
+                        .p_2()
+                        .gap_1p5()
+                        .bg(sidebar_surface_bg(has_wallpaper, cx))
+                        .border_r_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .w(ui_rem(38.))
+                                .h(ui_rem(5.))
+                                .rounded_full()
+                                .bg(strong_tint),
+                        )
+                        .child(
+                            div()
+                                .w(ui_rem(48.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        )
+                        .child(
+                            div()
+                                .w(ui_rem(42.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        )
+                        .child(
+                            div()
+                                .w(ui_rem(46.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        ),
+                )
+                // Miniature L2 center stage
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .h(ui_rem(16.))
+                                .px_2()
+                                .items_center()
+                                .bg(stage_header_bg(has_wallpaper, cx))
+                                .border_b_1()
+                                .border_color(border)
+                                .child(
+                                    div()
+                                        .w(ui_rem(44.))
+                                        .h(ui_rem(4.))
+                                        .rounded_full()
+                                        .bg(strong_tint),
+                                ),
+                        )
+                        .child(if has_wallpaper {
+                            v_flex()
+                                .flex_1()
+                                .w_full()
+                                .p_2()
+                                .gap_1p5()
+                                .justify_between()
+                                .child(
+                                    h_flex()
+                                        .flex_1()
+                                        .w_full()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .h(ui_rem(52.))
+                                                .rounded_md()
+                                                .bg(workspace_card_bg(true, cx))
+                                                .border_1()
+                                                .border_color(border)
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .size(ui_rem(14.))
+                                                        .rounded_full()
+                                                        .bg(strong_tint),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(ui_rem(28.))
+                                                        .h(ui_rem(4.))
+                                                        .rounded_full()
+                                                        .bg(bar_tint),
+                                                ),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .h(ui_rem(52.))
+                                                .rounded_md()
+                                                .bg(workspace_card_bg(true, cx))
+                                                .border_1()
+                                                .border_color(border)
+                                                .items_center()
+                                                .justify_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .size(ui_rem(14.))
+                                                        .rounded_full()
+                                                        .bg(strong_tint),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(ui_rem(24.))
+                                                        .h(ui_rem(4.))
+                                                        .rounded_full()
+                                                        .bg(bar_tint),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    h_flex().w_full().justify_center().child(
+                                        h_flex()
+                                            .h(ui_rem(16.))
+                                            .px_2()
+                                            .gap_1p5()
+                                            .items_center()
+                                            .rounded_md()
+                                            .bg(floating_capsule_bg(true, cx))
+                                            .border_1()
+                                            .border_color(border)
+                                            .child(
+                                                div()
+                                                    .w(ui_rem(18.))
+                                                    .h(ui_rem(4.))
+                                                    .rounded_full()
+                                                    .bg(strong_tint),
+                                            )
+                                            .child(div().size(ui_rem(7.)).rounded_sm().bg(bar_tint))
+                                            .child(
+                                                div().size(ui_rem(7.)).rounded_sm().bg(bar_tint),
+                                            ),
+                                    ),
+                                )
+                                .into_any_element()
+                        } else {
+                            v_flex()
+                                .flex_1()
+                                .w_full()
+                                .items_center()
+                                .justify_center()
+                                .gap_1()
+                                .child(
+                                    Icon::new(IconName::Image)
+                                        .size(ui_rem(18.))
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(t!(
+                                            "app.personal_settings.background_empty_preview"
+                                        )),
+                                )
+                                .into_any_element()
+                        }),
+                )
+                // Miniature L1 right member sidebar
+                .child(
+                    v_flex()
+                        .w(ui_rem(54.))
+                        .h_full()
+                        .p_2()
+                        .gap_1p5()
+                        .bg(sidebar_surface_bg(has_wallpaper, cx))
+                        .border_l_1()
+                        .border_color(border)
+                        .child(
+                            div()
+                                .w(ui_rem(24.))
+                                .h(ui_rem(4.))
+                                .rounded_full()
+                                .bg(bar_tint),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size(ui_rem(7.)).rounded_full().bg(strong_tint))
+                                .child(div().flex_1().h(ui_rem(4.)).rounded_full().bg(bar_tint)),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(div().size(ui_rem(7.)).rounded_full().bg(strong_tint))
+                                .child(div().flex_1().h(ui_rem(4.)).rounded_full().bg(bar_tint)),
+                        ),
+                ),
+        )
 }

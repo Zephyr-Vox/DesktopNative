@@ -10,7 +10,7 @@ use crate::ui::components::{
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
     POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_popover_enter,
-    elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
+    chrome_surface_bg, elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
 };
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
@@ -70,6 +70,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
     let has_debug = state.has_debug_controls();
     let theme_mode = state.theme_mode();
     let has_ready_update = state.update_state().ready_version().is_some();
+    let has_wallpaper = state.has_workspace_background();
 
     let next_theme = match theme_mode {
         ThemeMode::Dark => ThemeMode::Light,
@@ -84,7 +85,7 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
         .w(SERVER_RAIL_WIDTH)
         .h_full()
         .flex_shrink_0()
-        .bg(cx.theme().title_bar)
+        .bg(chrome_surface_bg(has_wallpaper, cx))
         .border_r_1()
         .border_color(cx.theme().border)
         .child(

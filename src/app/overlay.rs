@@ -208,6 +208,7 @@ impl AppStore {
     pub(super) fn focus_server(&mut self, server_id: String, cx: &mut Context<Self>) {
         self.active_server_id = server_id.clone();
         self.active_overlay = ActiveOverlay::None;
+        self.background_state.release_source_cache();
         self.member_menu = None;
         self.member_menu_detail = None;
         self.server_menu = None;
@@ -280,10 +281,11 @@ impl AppStore {
 
     /// Opens or closes an application overlay view.
     pub fn set_overlay(&mut self, overlay: ActiveOverlay, cx: &mut Context<Self>) {
-        if !matches!(overlay, ActiveOverlay::AppSettings(_))
-            && self.active_hotkey_recorder.take().is_some()
-        {
-            self.window_host.set_hotkeys_suspended(false);
+        if !matches!(overlay, ActiveOverlay::AppSettings(_)) {
+            self.background_state.release_source_cache();
+            if self.active_hotkey_recorder.take().is_some() {
+                self.window_host.set_hotkeys_suspended(false);
+            }
         }
         if matches!(overlay, ActiveOverlay::AppSettings(_)) {
             self.refresh_log_stats(cx);

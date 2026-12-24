@@ -76,6 +76,11 @@ impl AppDirectories {
     pub fn recordings_dir(&self) -> PathBuf {
         self.data_dir.join("recordings")
     }
+
+    /// Returns the client-local directory for imported custom workspace background images.
+    pub fn backgrounds_dir(&self) -> PathBuf {
+        self.data_dir.join("backgrounds")
+    }
 }
 
 /// Platform capability resolving OS-standard config, data, and cache directories.

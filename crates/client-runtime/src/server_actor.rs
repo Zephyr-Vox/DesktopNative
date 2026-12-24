@@ -49,6 +49,8 @@ pub struct RuntimeShared {
     pub registry_path: Option<PathBuf>,
     /// Default client-local directory for saved Ogg Opus recordings (`data_dir/recordings`).
     pub default_recordings_dir: PathBuf,
+    /// Client-local directory for imported custom workspace background images (`data_dir/backgrounds`).
+    pub backgrounds_dir: PathBuf,
     /// Coalesced persistence store for client-local preferences (`settings.json`).
     pub(crate) settings: Arc<SettingsStore>,
     /// Disk-backed, singleflight-deduplicated cache for downloaded avatars and server icons.
