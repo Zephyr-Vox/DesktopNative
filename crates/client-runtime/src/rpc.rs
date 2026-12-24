@@ -248,6 +248,10 @@ impl ClientRuntime for SdkRuntime {
             .clone()
     }
 
+    fn refresh_running_audio_windows(&self) {
+        self.shared.refresh_running_audio_windows();
+    }
+
     fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy {
         self.shared
             .slot(server_id)

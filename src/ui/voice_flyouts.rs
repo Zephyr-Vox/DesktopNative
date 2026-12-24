@@ -1364,7 +1364,11 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
         .popover_style(cx)
         .p_3()
         .gap_2()
-        .child(render_ai_noise_suppression_picker(cx))
+        .child(render_ai_noise_suppression_picker(
+            audio.ai_noise_suppression,
+            store,
+            cx,
+        ))
         .child(flyout_divider(cx))
         .child(
             v_flex()
@@ -1412,19 +1416,20 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
         .into_any_element()
 }
 
-// Renders the 4-tier AI noise suppression segmented selector inside the audio flyout (disabled).
-fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
-    let selected = LocalAiNoiseSuppressionMode::Off;
-    let hint_text: SharedString = t!("app.personal_settings.ai_ns_hint_off").into();
-    // Disabled: neural noise suppression is inactive.
-    // let hint_text: SharedString = match selected {
-    //     LocalAiNoiseSuppressionMode::Off => t!("app.personal_settings.ai_ns_hint_off").into(),
-    //     LocalAiNoiseSuppressionMode::Auto => t!("app.personal_settings.ai_ns_hint_auto").into(),
-    //     LocalAiNoiseSuppressionMode::Fast => t!("app.personal_settings.ai_ns_hint_fast").into(),
-    //     LocalAiNoiseSuppressionMode::Quality => {
-    //         t!("app.personal_settings.ai_ns_hint_quality").into()
-    //     }
-    // };
+// Renders the 4-tier AI noise suppression segmented selector inside the audio flyout.
+fn render_ai_noise_suppression_picker(
+    selected: LocalAiNoiseSuppressionMode,
+    store: &Entity<AppStore>,
+    cx: &App,
+) -> impl IntoElement {
+    let hint_text: SharedString = match selected {
+        LocalAiNoiseSuppressionMode::Off => t!("app.personal_settings.ai_ns_hint_off").into(),
+        LocalAiNoiseSuppressionMode::Auto => t!("app.personal_settings.ai_ns_hint_auto").into(),
+        LocalAiNoiseSuppressionMode::Fast => t!("app.personal_settings.ai_ns_hint_fast").into(),
+        LocalAiNoiseSuppressionMode::Quality => {
+            t!("app.personal_settings.ai_ns_hint_quality").into()
+        }
+    };
 
     v_flex()
         .w_full()
@@ -1445,7 +1450,6 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                         .truncate()
                         .text_xs()
                         .font_medium()
-                        .text_color(cx.theme().muted_foreground)
                         .child(t!("app.personal_settings.ai_ns_label")),
                 )
                 .child(
@@ -1464,44 +1468,52 @@ fn render_ai_noise_suppression_picker(cx: &App) -> impl IntoElement {
                 .gap(ui_rem(2.))
                 .rounded_md()
                 .bg(cx.theme().secondary)
-                .opacity(0.6)
                 .children(
                     LocalAiNoiseSuppressionMode::ALL
                         .into_iter()
                         .enumerate()
                         .map(|(idx, mode)| {
                             let is_active = mode == selected;
+                            let store = store.clone();
                             let seg_id = ("flyout-ai-ns-mode", idx);
-                            div()
-                                .id(seg_id)
-                                .flex_1()
-                                .h(ui_rem(22.))
-                                .px_1()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_sm()
-                                .cursor_default()
-                                .text_xs()
-                                .line_height(ui_rem(16.))
-                                .when(is_active, |el| {
-                                    el.bg(cx.theme().background)
-                                        .border_1()
-                                        .border_color(cx.theme().border)
-                                        .font_medium()
-                                        .text_color(cx.theme().muted_foreground)
-                                })
-                                .when(!is_active, |el| el.text_color(cx.theme().muted_foreground))
-                                // Disabled: interactive click/hover wiring commented out while AI NS is inactive.
-                                // .on_click(move |_, _, cx| {
-                                //     with_store(&store, cx, |s, cx| {
-                                //         s.update_local_audio(
-                                //             |a| a.set_ai_noise_suppression(mode),
-                                //             cx,
-                                //         );
-                                //     });
-                                // })
-                                .child(ai_noise_suppression_short_label(mode))
+                            hover_surface(seg_id, move |t, cx| {
+                                div()
+                                    .id(seg_id)
+                                    .flex_1()
+                                    .h(ui_rem(22.))
+                                    .px_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .line_height(ui_rem(16.))
+                                    .when(is_active, |el| {
+                                        el.bg(cx.theme().background)
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .font_medium()
+                                            .text_color(cx.theme().foreground)
+                                    })
+                                    .when(!is_active, |el| {
+                                        el.text_color(lerp_oklab(
+                                            cx.theme().muted_foreground,
+                                            cx.theme().foreground,
+                                            t,
+                                        ))
+                                    })
+                                    .on_click(move |_, _, cx| {
+                                        with_store(&store, cx, |s, cx| {
+                                            s.update_local_audio(
+                                                |a| a.set_ai_noise_suppression(mode),
+                                                cx,
+                                            );
+                                        });
+                                    })
+                                    .child(ai_noise_suppression_short_label(mode))
+                            })
+                            .enabled(!is_active)
                         }),
                 ),
         )

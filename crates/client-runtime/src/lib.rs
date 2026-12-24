@@ -200,6 +200,7 @@ impl SdkRuntime {
             published_activity: RwLock::new(None),
             activity_cmd_tx: StdMutex::new(None),
             running_audio_windows: RwLock::new(Vec::new()),
+            desktop_capture_watcher: StdMutex::new(None),
             voice_transition_lock: StdMutex::new(()),
             voice_owner: StdMutex::new(None),
             audio_self_state: StdMutex::new(initial_audio_self_state),
@@ -476,62 +477,9 @@ impl AudioRuntimeCallback for RuntimeAudioCallback {
 /// Each no-op capability drops its [`client_core::runtime::EventSender`] immediately upon `start`,
 /// causing the corresponding lightweight forwarding task to exit cleanly with zero idle overhead.
 fn start_platform_bridges(shared: &Arc<RuntimeShared>) {
-    // 1. Desktop audio window enumeration -> GPUI shell.
-    {
-        // Subscribe before capturing the baseline snapshot so window churn during startup is never dropped.
-        let (tx, mut rx) = event_channel();
-        let watcher_active = match shared.platform.desktop_capture.start_watcher(tx) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::debug!(
-                    target: "client_runtime::platform",
-                    %err,
-                    "desktop capture watcher inactive"
-                );
-                false
-            }
-        };
-
-        let initial_windows = shared
-            .platform
-            .desktop_capture
-            .list_running_windows()
-            .unwrap_or_default();
-        *shared
-            .running_audio_windows
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = initial_windows;
-
-        if watcher_active {
-            let weak_shared = Arc::downgrade(shared);
-            shared.tokio.spawn(async move {
-                while let Some(windows) = rx.recv().await {
-                    let Some(shared) = weak_shared.upgrade() else {
-                        break;
-                    };
-                    let changed = {
-                        let mut guard = shared
-                            .running_audio_windows
-                            .write()
-                            .unwrap_or_else(|e| e.into_inner());
-                        if *guard == windows {
-                            false
-                        } else {
-                            *guard = windows.clone();
-                            true
-                        }
-                    };
-                    if changed {
-                        shared
-                            .event_tx
-                            .send(RuntimeEvent::RunningAudioWindowsChanged(windows));
-                    }
-                }
-            });
-        }
-    }
-
-    // 2. Audio input/output endpoint enumeration and hot-plug monitor -> GPUI shell.
+    // 1. Audio input/output endpoint enumeration and hot-plug monitor -> GPUI shell.
+    //    (Desktop audio window watching starts on demand only while a voice session is attached
+    //     to avoid permanent OS-wide window-event hooks and process snapshots while idle.)
     {
         // Register the OS hot-plug watcher before capturing the initial inventory so plug/unplug
         // transitions during startup are never lost between listing and subscribing.

@@ -1,27 +1,28 @@
 //! Production [`AudioEngine`] adapter backed by `audiokit-engine`.
 
 use crate::audio_engine::cues::LazyCueBank;
+use crate::audio_engine::denoise_models::load_denoise_model;
 use crate::audio_engine::mapping::{
-    DEFAULT_MAX_PAYLOAD_BYTES, map_device_id, map_recorder_config, map_recording_finished,
-    map_recording_status, map_settings, parse_desktop_capture_target, percent_to_gain,
-    ptime_ms_for, source_key_for, stream_kind_for, stream_type_for, user_id_from_voice_source_key,
+    DEFAULT_MAX_PAYLOAD_BYTES, effective_ai_noise_suppression, map_device_id, map_recorder_config,
+    map_recording_finished, map_recording_status, map_settings, parse_desktop_capture_target,
+    percent_to_gain, ptime_ms_for, source_key_for, stream_kind_for, stream_type_for,
+    user_id_from_voice_source_key,
 };
 use crate::audio_engine::{AudioEngine, AudioRuntimeCallback};
 use crate::downlink_stats::{DownlinkDiagnostics, DownlinkStatsSnapshot};
 use audiokit::{PacketDuration, SourceKey, StreamEpoch};
 use audiokit_engine::{
     AudioEngine as KitEngine, AudioHost, EngineCommand, EngineDeviceDirection, EngineError,
-    EngineEvent, EngineEventSink, EngineTelemetry, InboundPacket, NativeAudioHost, OutboundPacket,
+    EngineEvent, EngineEventSink, EngineTelemetry, InboundPacket, ModelArch, NativeAudioHost,
+    OutboundPacket,
 };
 use bytes::Bytes;
 use client_core::model::{
-    LocalAudioSettings, LocalInputMode, LocalUserAudio, RecordingSettings, RecordingStatus,
-    SnowflakeId, SoundCue,
+    LocalAiNoiseSuppressionMode, LocalAudioSettings, LocalInputMode, LocalUserAudio,
+    RecordingSettings, RecordingStatus, SnowflakeId, SoundCue,
 };
-use std::path::PathBuf;
-// Neural noise suppression is temporarily disabled.
-// use client_core::model::LocalAiNoiseSuppressionMode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
@@ -393,11 +394,13 @@ struct AdapterState {
     local_settings: LocalAudioSettings,
     ptt_active: bool,
     overloaded: bool,
-    // Disabled: game activity state is only used by auto AI noise suppression.
-    // game_active: bool,
+    game_active: bool,
     max_payload_bytes: usize,
     session_attached: bool,
     session_gen: u64,
+    desired_denoise_arch: Option<ModelArch>,
+    loaded_denoise_arch: Option<ModelArch>,
+    denoise_load_gen: u64,
     applied_peer_mixes: BTreeMap<SnowflakeId, LocalUserAudio>,
     inbound_task: Option<JoinHandle<()>>,
     tracked_remote_sources: Arc<StdMutex<BTreeSet<SourceKey>>>,
@@ -411,7 +414,7 @@ pub struct AudioKitEngine {
     engine: Arc<StdMutex<Option<KitEngine>>>,
     shared: Arc<BridgeShared>,
     cues: LazyCueBank,
-    state: StdMutex<AdapterState>,
+    state: Arc<StdMutex<AdapterState>>,
 }
 
 impl AudioKitEngine {
@@ -424,13 +427,20 @@ impl AudioKitEngine {
     /// [`audiokit_engine::VirtualAudioHost`] for automated tests).
     pub fn new_with_host(
         host: Arc<dyn AudioHost>,
-        initial_settings: LocalAudioSettings,
+        mut initial_settings: LocalAudioSettings,
     ) -> Result<Self, EngineError> {
+        initial_settings.enforce_noise_suppression_exclusivity();
         let shared = Arc::new(BridgeShared::new());
         let sink: Arc<dyn EngineEventSink> = Arc::new(AudioKitSink {
             shared: Arc::clone(&shared),
         });
-        let kit_settings = map_settings(&initial_settings, false, false, DEFAULT_MAX_PAYLOAD_BYTES);
+        let kit_settings = map_settings(
+            &initial_settings,
+            false,
+            false,
+            false,
+            DEFAULT_MAX_PAYLOAD_BYTES,
+        );
         let engine = KitEngine::start_standby_with_host(host, kit_settings, Some(sink))?;
         let cues = LazyCueBank::new();
 
@@ -438,19 +448,22 @@ impl AudioKitEngine {
             engine: Arc::new(StdMutex::new(Some(engine))),
             shared,
             cues,
-            state: StdMutex::new(AdapterState {
+            state: Arc::new(StdMutex::new(AdapterState {
                 tokio: None,
                 local_settings: initial_settings,
                 ptt_active: false,
                 overloaded: false,
-                // game_active: false,
+                game_active: false,
                 max_payload_bytes: DEFAULT_MAX_PAYLOAD_BYTES,
                 session_attached: false,
                 session_gen: 0,
+                desired_denoise_arch: None,
+                loaded_denoise_arch: None,
+                denoise_load_gen: 0,
                 applied_peer_mixes: BTreeMap::new(),
                 inbound_task: None,
                 tracked_remote_sources: Arc::new(StdMutex::new(BTreeSet::new())),
-            }),
+            })),
         })
     }
 
@@ -463,20 +476,18 @@ impl AudioKitEngine {
             .map(KitEngine::telemetry)
     }
 
-    // Dispatches a single nonblocking control command to the live `audiokit-engine` worker.
-    fn send_cmd(&self, cmd: EngineCommand) {
-        if let Some(engine) = self
-            .engine
+    /// Returns the neural denoiser architecture currently loaded on the audio worker, or `None`
+    /// while idle in Standby, disabled, or loading on a background thread.
+    pub fn active_denoise_model_arch(&self) -> Option<ModelArch> {
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            && !engine.send_command(cmd)
-        {
-            tracing::debug!(
-                target: "client_runtime::audio",
-                "AudioKit command queue full or worker stopped"
-            );
-        }
+            .loaded_denoise_arch
+    }
+
+    // Dispatches a single nonblocking control command to the live `audiokit-engine` worker.
+    fn send_cmd(&self, cmd: EngineCommand) {
+        send_engine_cmd(&self.engine, cmd);
     }
 
     // Recomputes and forwards `EngineAudioSettings` from the current `AdapterState`.
@@ -485,9 +496,117 @@ impl AudioKitEngine {
             &st.local_settings,
             st.ptt_active,
             st.overloaded,
+            st.game_active,
             st.max_payload_bytes,
         );
         self.send_cmd(EngineCommand::UpdateSettings(mapped));
+    }
+
+    // Reconciles the resident neural denoiser weight archive with current session/tier state.
+    // Loads `.zvdenoise` weights asynchronously on a Tokio blocking worker only while a voice
+    // session is attached, and drops weights immediately when leaving voice or disabling AI NS.
+    fn sync_denoise_model(&self, st: &mut AdapterState) {
+        let target_arch = if st.session_attached {
+            effective_ai_noise_suppression(st.local_settings.ai_noise_suppression, st.game_active)
+                .expected_model_arch()
+        } else {
+            None
+        };
+
+        if st.desired_denoise_arch == target_arch {
+            return;
+        }
+
+        st.denoise_load_gen = st.denoise_load_gen.wrapping_add(1).max(1);
+        let load_gen = st.denoise_load_gen;
+
+        match target_arch {
+            None => {
+                st.desired_denoise_arch = None;
+                let had_loaded = st.loaded_denoise_arch.take().is_some();
+                if had_loaded {
+                    tracing::debug!(
+                        target: "client_runtime::audio",
+                        "releasing neural denoiser model weights"
+                    );
+                }
+                self.send_cmd(EngineCommand::SetDenoiseModel(None));
+            }
+            Some(arch) => {
+                let Some(tokio) = st.tokio.clone() else {
+                    // Defer loading until `bind_runtime` attaches the Tokio handle.
+                    st.desired_denoise_arch = None;
+                    st.loaded_denoise_arch = None;
+                    return;
+                };
+                st.desired_denoise_arch = Some(arch);
+                if st.loaded_denoise_arch != Some(arch) {
+                    st.loaded_denoise_arch = None;
+                }
+
+                let state_ref = Arc::clone(&self.state);
+                let engine_ref = Arc::clone(&self.engine);
+                let shared_ref = Arc::clone(&self.shared);
+                tokio.spawn_blocking(move || {
+                    let started = Instant::now();
+                    let result = load_denoise_model(arch);
+
+                    // Hold `state_ref` while dispatching `SetDenoiseModel` so command ordering
+                    // strictly matches `AttachSession`/`DetachSession` and stale loads can never
+                    // leak weights into Standby.
+                    let warning = {
+                        let mut st = state_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.denoise_load_gen != load_gen
+                            || !st.session_attached
+                            || st.desired_denoise_arch != Some(arch)
+                        {
+                            // Stale load: drop `result` on this blocking thread.
+                            return;
+                        }
+                        match result {
+                            Ok(model) => {
+                                let bytes = model.resident_bytes();
+                                let delay_samples = model.delay_samples();
+                                st.loaded_denoise_arch = Some(arch);
+                                send_engine_cmd(
+                                    &engine_ref,
+                                    EngineCommand::SetDenoiseModel(Some(model)),
+                                );
+                                tracing::info!(
+                                    target: "client_runtime::audio",
+                                    arch = arch.as_str(),
+                                    resident_bytes = bytes,
+                                    delay_samples,
+                                    elapsed_ms = started.elapsed().as_millis() as u64,
+                                    "loaded neural denoiser model weights"
+                                );
+                                None
+                            }
+                            Err(msg) => {
+                                st.loaded_denoise_arch = None;
+                                tracing::warn!(
+                                    target: "client_runtime::audio",
+                                    arch = arch.as_str(),
+                                    error = %msg,
+                                    "failed to load neural denoiser model weights"
+                                );
+                                Some(msg)
+                            }
+                        }
+                    };
+
+                    if let Some(msg) = warning
+                        && let Some(cb) = shared_ref
+                            .callback
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                    {
+                        cb.on_audio_warning(msg);
+                    }
+                });
+            }
+        }
     }
 
     // Applies per-stream local playback gain and mute overrides for one participant.
@@ -524,16 +643,16 @@ impl AudioEngine for AudioKitEngine {
             .unwrap_or_else(|e| e.into_inner()) = Some(callback);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.tokio = Some(tokio);
+        self.sync_denoise_model(&mut st);
     }
 
-    fn apply_settings(&self, settings: LocalAudioSettings) {
-        // AI noise suppression is temporarily disabled.
-        // settings.enforce_noise_suppression_exclusivity();
+    fn apply_settings(&self, mut settings: LocalAudioSettings) {
+        settings.enforce_noise_suppression_exclusivity();
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mode_changed = st.local_settings.input_mode != settings.input_mode;
         let device_changed = st.local_settings.input_device != settings.input_device
             || st.local_settings.output_device != settings.output_device;
-        // let ai_ns_changed = st.local_settings.ai_noise_suppression != settings.ai_noise_suppression;
+        let ai_ns_changed = st.local_settings.ai_noise_suppression != settings.ai_noise_suppression;
         if mode_changed
             || settings.input_mode != LocalInputMode::PushToTalk
             || settings.is_mic_muted()
@@ -541,12 +660,13 @@ impl AudioEngine for AudioKitEngine {
             st.ptt_active = false;
         }
         st.local_settings = settings;
-        if mode_changed || device_changed {
+        if mode_changed || device_changed || ai_ns_changed {
             tracing::info!(
                 target: "client_runtime::audio",
                 input_device = %st.local_settings.input_device,
                 output_device = %st.local_settings.output_device,
                 input_mode = ?st.local_settings.input_mode,
+                ai_noise_suppression = ?st.local_settings.ai_noise_suppression,
                 "updated audio configuration"
             );
         }
@@ -559,6 +679,7 @@ impl AudioEngine for AudioKitEngine {
             "applying updated audio settings to AudioKit"
         );
         self.push_settings(&st);
+        self.sync_denoise_model(&mut st);
     }
 
     fn update_peer_mix(&self, user_id: SnowflakeId, audio: LocalUserAudio) {
@@ -695,6 +816,7 @@ impl AudioEngine for AudioKitEngine {
                     st.session_attached = true;
                     self.send_cmd(EngineCommand::AttachSession);
                 }
+                self.sync_denoise_model(&mut st);
                 tracing::info!(
                     target: "client_runtime::audio",
                     session_gen = st.session_gen,
@@ -721,11 +843,14 @@ impl AudioEngine for AudioKitEngine {
                 }
                 if st.session_attached {
                     st.session_attached = false;
+                    self.sync_denoise_model(&mut st);
                     self.send_cmd(EngineCommand::DetachSession);
                     tracing::info!(
                         target: "client_runtime::audio",
                         "detached audio engine voice session"
                     );
+                } else {
+                    self.sync_denoise_model(&mut st);
                 }
             }
         }
@@ -809,23 +934,23 @@ impl AudioEngine for AudioKitEngine {
         }
     }
 
-    // Disabled: auto AI noise suppression game-activity switch is inactive.
-    // fn set_game_active(&self, active: bool) {
-    //     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-    //     if st.game_active == active {
-    //         return;
-    //     }
-    //     st.game_active = active;
-    //     if st.local_settings.ai_noise_suppression == LocalAiNoiseSuppressionMode::Auto {
-    //         tracing::info!(
-    //             target: "client_runtime::audio",
-    //             game_active = active,
-    //             backend = if active { "rnnoise" } else { "deep_filter_net" },
-    //             "auto AI noise suppression switching backend"
-    //         );
-    //         self.push_settings(&st);
-    //     }
-    // }
+    fn set_game_active(&self, active: bool) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.game_active == active {
+            return;
+        }
+        st.game_active = active;
+        if st.local_settings.ai_noise_suppression == LocalAiNoiseSuppressionMode::Auto {
+            tracing::info!(
+                target: "client_runtime::audio",
+                game_active = active,
+                tier = if active { "gtcrn_split_band" } else { "deepfilternet3_ll" },
+                "auto AI noise suppression switching tier"
+            );
+            self.push_settings(&st);
+            self.sync_denoise_model(&mut st);
+        }
+    }
 
     fn on_os_default_device_changed(&self, input_changed: bool, output_changed: bool) {
         let (reopen_input, reopen_output) = {
@@ -906,6 +1031,9 @@ impl AudioEngine for AudioKitEngine {
                 task.abort();
             }
             st.session_attached = false;
+            st.denoise_load_gen = st.denoise_load_gen.wrapping_add(1).max(1);
+            st.desired_denoise_arch = None;
+            st.loaded_denoise_arch = None;
             st.tracked_remote_sources
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -922,6 +1050,20 @@ impl AudioEngine for AudioKitEngine {
         if let Some(mut engine) = existing {
             engine.stop();
         }
+    }
+}
+
+fn send_engine_cmd(engine_slot: &StdMutex<Option<KitEngine>>, cmd: EngineCommand) {
+    if let Some(engine) = engine_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        && !engine.send_command(cmd)
+    {
+        tracing::debug!(
+            target: "client_runtime::audio",
+            "AudioKit command queue full or worker stopped"
+        );
     }
 }
 

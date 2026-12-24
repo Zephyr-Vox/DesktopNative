@@ -65,8 +65,7 @@ const FIRST_PARTY_TARGETS: &[&str] = &[
     "audiokit_platform",
     "audiokit_codec_opus",
     "audiokit_processing_sonora",
-    "audiokit_processing_rnnoise",
-    "audiokit_processing_deepfilter",
+    "audiokit_processing_denoise",
 ];
 
 // High-volume third-party crates kept capped at `warn` even when verbose diagnostics are enabled.
@@ -85,10 +84,6 @@ const NOISY_THIRD_PARTY_TARGETS: &[&str] = &[
     "tungstenite",
     "tokio_tungstenite",
     "zbus",
-    "tract_core",
-    "tract_hir",
-    "tract_onnx",
-    "tract_linalg",
     "cpal",
     "cosmic_text",
     "font_kit",

@@ -63,6 +63,11 @@ pub trait ClientRuntime: Send + Sync + 'static {
     /// Returns the initial enumerated running desktop windows for process loopback.
     fn initial_running_windows(&self) -> Vec<DesktopAudioSourceEntry>;
 
+    /// Triggers a lightweight one-shot refresh of running desktop audio windows without starting
+    /// continuous background window hooks (for example when opening Voice & Audio Settings while
+    /// outside a voice channel).
+    fn refresh_running_audio_windows(&self) {}
+
     /// Returns the persisted or effective activity visibility preference for `server_id`.
     fn initial_activity_privacy(&self, server_id: &str) -> ActivityPrivacy;
 

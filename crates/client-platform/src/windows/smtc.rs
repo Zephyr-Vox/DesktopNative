@@ -12,7 +12,9 @@
 //! window titles.
 
 use crate::activity::{MediaListeningObservation, MediaPlaybackState};
-use crate::windows::win32::{VisibleWindowInfo, enumerate_visible_windows, snapshot_process_names};
+use crate::windows::win32::{
+    VisibleWindowInfo, enumerate_visible_windows, query_process_basename, snapshot_process_names,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -23,6 +25,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Media::MediaPlaybackType;
+use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator,
@@ -35,8 +38,11 @@ use windows::core::Interface;
 /// Coalesces rapid `PlaybackInfoChanged` + `MediaPropertiesChanged` WinRT bursts per track swap.
 const SMTC_DEBOUNCE: Duration = Duration::from_millis(120);
 
-/// Periodic reconcile interval picking up non-SMTC CoreAudio players and track title updates.
-const SMTC_RECONCILE_POLL: Duration = Duration::from_secs(2);
+/// CoreAudio fallback reconcile cadence while a non-SMTC music player is present.
+const COREAUDIO_ACTIVE_POLL: Duration = Duration::from_secs(2);
+
+/// Relaxed CoreAudio fallback cadence when no non-SMTC desktop player is currently running.
+const COREAUDIO_IDLE_POLL: Duration = Duration::from_secs(5);
 
 /// Bridges brief silent track transitions or quiet intros on CoreAudio fallback sessions.
 const COREAUDIO_SILENCE_BRIDGE: Duration = Duration::from_secs(3);
@@ -329,8 +335,38 @@ pub(crate) fn extract_player_track_title(raw_title: &str) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+/// Returns `true` when WinRT SMTC already reports an active playing standalone music session,
+/// which outranks every CoreAudio fallback session (`SmtcStandalone > CoreAudioStandalone`).
+pub(crate) fn has_playing_smtc_standalone(sessions: &[RawSmtcSession]) -> bool {
+    sessions.iter().any(|sess| {
+        if sess.state != Some(MediaPlaybackState::Playing)
+            || matches!(
+                sess.playback_type,
+                Some(MediaPlaybackKind::Video | MediaPlaybackKind::Image)
+            )
+        {
+            return false;
+        }
+        let aumid_lower = sess.aumid.trim().to_ascii_lowercase();
+        if VIDEO_PLAYER_KEYWORDS
+            .iter()
+            .any(|k| aumid_lower.contains(k))
+        {
+            return false;
+        }
+        classify_player_tier(
+            &aumid_lower,
+            sess.playback_type,
+            &sess.artist,
+            sess.is_coreaudio_fallback,
+        ) == Some(PlayerTrustTier::SmtcStandalone)
+            && format_track_display(&sess.title, &sess.artist).is_some()
+    })
+}
+
 struct WakeState {
     dirty: bool,
+    sessions_dirty: bool,
     immediate: bool,
     shutdown: bool,
 }
@@ -349,6 +385,7 @@ impl SmtcMonitor {
         let wake = Arc::new((
             Mutex::new(WakeState {
                 dirty: true,
+                sessions_dirty: true,
                 immediate: false,
                 shutdown: false,
             }),
@@ -384,6 +421,7 @@ impl SmtcMonitor {
         let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
         if !st.shutdown {
             st.dirty = true;
+            st.sessions_dirty = true;
             st.immediate = true;
             cvar.notify_one();
         }
@@ -468,6 +506,7 @@ fn run_smtc_worker(
             let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
             if !st.shutdown {
                 st.dirty = true;
+                st.sessions_dirty = true;
                 cvar.notify_one();
             }
             Ok(())
@@ -475,29 +514,49 @@ fn run_smtc_worker(
         .ok()
     });
 
+    // SAFETY: `RoMtaGuard` initialized the COM/WinRT MTA on this dedicated worker thread; reusing
+    // one `IMMDeviceEnumerator` avoids repeated COM activation during CoreAudio fallback checks.
+    let mut device_enumerator = unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    }
+    .ok();
     let mut watches: Vec<SessionWatch> = Vec::new();
+    let mut cached_winrt_sessions: Vec<RawSmtcSession> = Vec::new();
     let mut prev_published: Option<MediaListeningObservation> = None;
     let mut last_sound_at: HashMap<String, Instant> = HashMap::new();
+    let mut coreaudio_fallback_present = false;
+    let mut sleep_until_winrt_event = false;
 
     loop {
-        {
+        let (recheck_winrt, rebuild_watches) = {
             let (lock, cvar) = &*wake;
             let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
             if st.shutdown {
                 break;
             }
             if !st.dirty {
-                let (next_st, _) = cvar
-                    .wait_timeout(st, SMTC_RECONCILE_POLL)
-                    .unwrap_or_else(|e| e.into_inner());
-                st = next_st;
+                if sleep_until_winrt_event && mgr_token.is_some() {
+                    st = cvar.wait(st).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let poll_interval = if coreaudio_fallback_present {
+                        COREAUDIO_ACTIVE_POLL
+                    } else {
+                        COREAUDIO_IDLE_POLL
+                    };
+                    let (next_st, _) = cvar
+                        .wait_timeout(st, poll_interval)
+                        .unwrap_or_else(|e| e.into_inner());
+                    st = next_st;
+                }
                 if st.shutdown {
                     break;
                 }
             }
             if st.dirty {
                 let immediate = st.immediate;
+                let mut rebuild = st.sessions_dirty;
                 st.dirty = false;
+                st.sessions_dirty = false;
                 st.immediate = false;
                 drop(st);
                 if !immediate {
@@ -507,34 +566,80 @@ fn run_smtc_worker(
                 if st2.shutdown {
                     break;
                 }
+                rebuild |= st2.sessions_dirty;
                 st2.dirty = false;
+                st2.sessions_dirty = false;
                 st2.immediate = false;
+                (true, rebuild)
+            } else {
+                (false, false)
             }
-        }
+        };
 
-        // 1. Query official WinRT SMTC sessions when available.
-        watches.clear();
-        let mut raw_sessions = Vec::new();
-        if let Some(mgr) = manager.as_ref()
-            && let Ok(list) = mgr.GetSessions()
-            && let Ok(count) = list.Size()
-        {
-            for idx in 0..count {
-                let Ok(session) = list.GetAt(idx) else {
-                    continue;
-                };
-                raw_sessions.push(read_winrt_session(&session));
-                if let Some(watch) = subscribe_session(&session, &wake) {
-                    watches.push(watch);
+        // 1. Refresh WinRT SMTC sessions only when WinRT fired an event or requested a refresh.
+        //    Event-handler watches are torn down and recreated only when `SessionsChanged` fired.
+        if rebuild_watches {
+            watches.clear();
+            cached_winrt_sessions.clear();
+            if let Some(mgr) = manager.as_ref()
+                && let Ok(list) = mgr.GetSessions()
+                && let Ok(count) = list.Size()
+            {
+                for idx in 0..count {
+                    let Ok(session) = list.GetAt(idx) else {
+                        continue;
+                    };
+                    cached_winrt_sessions.push(read_winrt_session(&session));
+                    if let Some(watch) = subscribe_session(&session, &wake) {
+                        watches.push(watch);
+                    }
                 }
             }
+        } else if recheck_winrt {
+            cached_winrt_sessions.clear();
+            for watch in &watches {
+                cached_winrt_sessions.push(read_winrt_session(&watch.session));
+            }
         }
 
-        // 2. Append CoreAudio + window-title sessions for classic players without SMTC.
-        let now = Instant::now();
-        raw_sessions.extend(read_coreaudio_fallback_sessions(&mut last_sound_at, now));
+        // 2. Skip CoreAudio fallback completely whenever an active standalone SMTC player is
+        //    already playing (top trust tier); otherwise poll classic non-SMTC players.
+        let smtc_standalone_playing = has_playing_smtc_standalone(&cached_winrt_sessions);
+        sleep_until_winrt_event = smtc_standalone_playing;
+        let best = if smtc_standalone_playing {
+            last_sound_at.clear();
+            coreaudio_fallback_present = false;
+            select_best_media_session(&cached_winrt_sessions)
+        } else {
+            if device_enumerator.is_none() {
+                // SAFETY: Worker thread remains in the MTA initialized by `RoMtaGuard`.
+                device_enumerator = unsafe {
+                    CoCreateInstance::<_, IMMDeviceEnumerator>(
+                        &MMDeviceEnumerator,
+                        None,
+                        CLSCTX_ALL,
+                    )
+                }
+                .ok();
+            }
+            let now = Instant::now();
+            let (fallback_sessions, any_player) = read_coreaudio_fallback_sessions(
+                device_enumerator.as_ref(),
+                &mut last_sound_at,
+                now,
+            );
+            coreaudio_fallback_present = any_player;
+            if fallback_sessions.is_empty() {
+                select_best_media_session(&cached_winrt_sessions)
+            } else {
+                let mut combined =
+                    Vec::with_capacity(cached_winrt_sessions.len() + fallback_sessions.len());
+                combined.extend(cached_winrt_sessions.iter().cloned());
+                combined.extend(fallback_sessions);
+                select_best_media_session(&combined)
+            }
+        };
 
-        let best = select_best_media_session(&raw_sessions);
         if best != prev_published {
             prev_published = best.clone();
             {
@@ -553,38 +658,52 @@ fn run_smtc_worker(
 
 /// Probes active CoreAudio render sessions belonging to standalone music players (e.g. NetEase
 /// CloudMusic without SMTC enabled) and resolves their song title across multi-process windows.
+///
+/// Returns `(sessions, has_any_fallback_player)` while avoiding full OS process snapshots and
+/// window enumerations whenever no eligible desktop music player holds an audio session.
 fn read_coreaudio_fallback_sessions(
+    enumerator: Option<&IMMDeviceEnumerator>,
     last_sound_at: &mut HashMap<String, Instant>,
     now: Instant,
-) -> Vec<RawSmtcSession> {
-    // SAFETY: `CoCreateInstance` with `MMDeviceEnumerator` runs on our MTA COM worker thread.
-    let enumerator: IMMDeviceEnumerator =
-        match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
-            Ok(e) => e,
-            Err(_) => return Vec::new(),
-        };
+) -> (Vec<RawSmtcSession>, bool) {
+    let Some(enumerator) = enumerator else {
+        last_sound_at.clear();
+        return (Vec::new(), false);
+    };
     // SAFETY: Valid COM interface querying default multimedia audio output device.
     let device = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
         Ok(d) => d,
-        Err(_) => return Vec::new(),
+        Err(_) => {
+            last_sound_at.clear();
+            return (Vec::new(), false);
+        }
     };
     // SAFETY: Activates `IAudioSessionManager2` on the default render endpoint.
     let manager: IAudioSessionManager2 = match unsafe { device.Activate(CLSCTX_ALL, None) } {
         Ok(m) => m,
-        Err(_) => return Vec::new(),
+        Err(_) => {
+            last_sound_at.clear();
+            return (Vec::new(), false);
+        }
     };
     // SAFETY: Enumerates active and inactive audio sessions on this endpoint.
     let session_enum = match unsafe { manager.GetSessionEnumerator() } {
         Ok(e) => e,
-        Err(_) => return Vec::new(),
+        Err(_) => {
+            last_sound_at.clear();
+            return (Vec::new(), false);
+        }
     };
     // SAFETY: Queries enumerated session count.
     let count = unsafe { session_enum.GetCount() }.unwrap_or(0);
     if count <= 0 {
-        return Vec::new();
+        last_sound_at.clear();
+        return (Vec::new(), false);
     }
 
-    let pid_names = snapshot_process_names();
+    // Lazily populate `snapshot_process_names` only if `OpenProcess` is blocked or a fallback
+    // player actually needs multi-process window-title correlation.
+    let mut pid_names: Option<HashMap<u32, String>> = None;
     let mut player_audio: HashMap<String, (bool, bool)> = HashMap::new();
 
     for idx in 0..count {
@@ -595,13 +714,25 @@ fn read_coreaudio_fallback_sessions(
         let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
             continue;
         };
+        // SAFETY: Exclude Windows system sounds session before querying PIDs.
+        if unsafe { ctrl2.IsSystemSoundsSession() } == S_OK {
+            continue;
+        }
         // SAFETY: Reads owning PID of audio session.
         let pid = unsafe { ctrl2.GetProcessId() }.unwrap_or(0);
         if pid == 0 {
             continue;
         }
-        let Some(exe_lower) = pid_names.get(&pid) else {
-            continue;
+        let exe_lower = match query_process_basename(pid) {
+            Some(name) => name,
+            None => match pid_names
+                .get_or_insert_with(snapshot_process_names)
+                .get(&pid)
+                .cloned()
+            {
+                Some(name) => name,
+                None => continue,
+            },
         };
         if !COREAUDIO_FALLBACK_PLAYERS.contains(&exe_lower.as_str()) {
             continue;
@@ -616,9 +747,7 @@ fn read_coreaudio_fallback_sessions(
             .unwrap_or(0.0);
 
         let audible = active_state && peak > COREAUDIO_PEAK_THRESHOLD;
-        let entry = player_audio
-            .entry(exe_lower.clone())
-            .or_insert((false, false));
+        let entry = player_audio.entry(exe_lower).or_insert((false, false));
         entry.0 |= audible;
         entry.1 |= active_state;
     }
@@ -626,9 +755,10 @@ fn read_coreaudio_fallback_sessions(
     // Prune exited players from sound history.
     last_sound_at.retain(|exe, _| player_audio.contains_key(exe));
     if player_audio.is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
 
+    let pid_names = pid_names.get_or_insert_with(snapshot_process_names);
     let visible_windows: Vec<VisibleWindowInfo> = enumerate_visible_windows();
     let mut out = Vec::new();
 
@@ -667,7 +797,7 @@ fn read_coreaudio_fallback_sessions(
         });
     }
 
-    out
+    (out, true)
 }
 
 fn subscribe_session(
@@ -915,5 +1045,38 @@ mod tests {
         assert_eq!(picked.player_id, "cloudmusic.exe");
         assert_eq!(picked.display_name, "hyperReality - nuphory/crayvxn");
         assert_eq!(picked.state, MediaPlaybackState::Playing);
+    }
+
+    #[test]
+    fn playing_smtc_standalone_detection_gates_coreaudio_fallback() {
+        let playing_spotify = vec![RawSmtcSession {
+            aumid: "Spotify.exe".to_owned(),
+            state: Some(MediaPlaybackState::Playing),
+            playback_type: Some(MediaPlaybackKind::Music),
+            title: "Resonance".to_owned(),
+            artist: "HOME".to_owned(),
+            is_coreaudio_fallback: false,
+        }];
+        assert!(has_playing_smtc_standalone(&playing_spotify));
+
+        let paused_spotify = vec![RawSmtcSession {
+            aumid: "Spotify.exe".to_owned(),
+            state: Some(MediaPlaybackState::Paused),
+            playback_type: Some(MediaPlaybackKind::Music),
+            title: "Resonance".to_owned(),
+            artist: "HOME".to_owned(),
+            is_coreaudio_fallback: false,
+        }];
+        assert!(!has_playing_smtc_standalone(&paused_spotify));
+
+        let browser_music = vec![RawSmtcSession {
+            aumid: "chrome.exe".to_owned(),
+            state: Some(MediaPlaybackState::Playing),
+            playback_type: Some(MediaPlaybackKind::Music),
+            title: "Resonance".to_owned(),
+            artist: "HOME".to_owned(),
+            is_coreaudio_fallback: false,
+        }];
+        assert!(!has_playing_smtc_standalone(&browser_music));
     }
 }

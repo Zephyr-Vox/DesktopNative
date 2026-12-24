@@ -2,9 +2,9 @@
 title: "Runtime and Audio Pipeline Architecture"
 document_id: "zephyr-client-arch-runtime-and-audio-pipeline"
 status: "active"
-version: "0.2"
+version: "0.3"
 language: "en"
-last_updated: "2026-12-23"
+last_updated: "2026-12-24"
 ---
 
 # Runtime and Audio Pipeline Architecture
@@ -33,9 +33,9 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 
 ### 2.1 Standby-First Lifecycle and Unified Output Stream
 
-- At startup, the engine enters `EngineLifecycleState::Standby`: neither microphone nor speaker devices are opened, and the audio worker thread blocks on a condition variable (zero idle CPU).
-- **UI Sound Cues (`SoundCue`)**: Bundled WAV cues are decoded once at `client-runtime` startup into `SoundCuePcm` and submitted through `LocalAudioCommand::PlaySoundCue` into `AudioKit`'s `StreamKind::Other` mixing bus. While in `Standby`, the engine lazily opens the selected output device and releases it after 500 ms of idle time; during an active call, cues mix directly into the active output stream through the master limiter alongside remote audio.
-- **Voice Channel Attachment (`AttachSession` / `DetachSession`)**: Joining a voice channel opens the selected output and input devices (degrading to `Active { listen_only: true }` with an `AppError::Audio` notice if no microphone is available or permission is denied). Switching channels within the same server keeps hardware streams open and clears only stale remote tracks. Leaving a channel or invalidating the session returns the engine to `Standby`.
+- At startup, the engine enters `EngineLifecycleState::Standby`: neither microphone nor speaker devices are opened, neural denoiser weights are unloaded (0 bytes resident), and the audio worker thread blocks on a condition variable (zero idle CPU).
+- **UI Sound Cues (`SoundCue`)**: External sidecar Ogg Opus cues (`resources/audio/*.opus`) are decoded lazily on first playback by `LazyCueBank` into `SoundCuePcm` and submitted through `LocalAudioCommand::PlaySoundCue` into `AudioKit`'s `StreamKind::Other` mixing bus. While in `Standby`, the engine lazily opens the selected output device and releases it after 500 ms of idle time; during an active call, cues mix directly into the active output stream through the master limiter alongside remote audio.
+- **Voice Channel Attachment (`AttachSession` / `DetachSession`)**: Joining a voice channel opens the selected output and input devices (degrading to `Active { listen_only: true }` with an `AppError::Audio` notice if no microphone is available or permission is denied), starts the OS desktop audio window watcher on demand, and loads the selected `.zvdenoise` model asynchronously on a blocking worker when AI noise suppression is enabled. Switching channels within the same server keeps hardware streams and loaded weights active and clears only stale remote tracks. Leaving a channel or invalidating the session stops the desktop window watcher, releases loaded neural denoiser weights off-thread, and returns the engine to `Standby`.
 
 ### 2.2 Duplex UDP Media Bridge, Downlink Diagnostics, and Overload Handling
 
@@ -47,7 +47,7 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 ### 2.3 Settings Mapping, Recording, and Multi-Server Isolation
 
 - **Device and Desktop Source Mapping**: `"default"` maps to `None` (follows the OS default endpoint), while `"wasapi:..."` / `"pulseaudio:..."` pass directly to `cpal`. Desktop audio source `"system_loopback"` maps to `DesktopCaptureTarget::SystemLoopback`, and Windows process targets `"winproc:<pid>"` map to `DesktopCaptureTarget::ProcessTree { process_id, include_tree: true }`.
-- **Hybrid RNN-VAD and DSP**: Voice activation thresholds map in `client-core` onto `AudioKit`'s pure-Rust WebRTC RNN-VAD (`SonoraSpeechVad`) and Sonora APM controls (`ns_enabled`, `aec_enabled`, `agc_enabled`).
+- **Hybrid RNN-VAD, DSP, and On-Demand SIMD Neural Denoising**: Voice activation thresholds map in `client-core` onto `AudioKit`'s pure-Rust WebRTC RNN-VAD (`SonoraSpeechVad`) and Sonora APM controls (`aec_enabled`, `noise_suppression`, `agc_enabled`). AI noise suppression (`Off`, `Auto`, `Fast`, `Quality`) runs pure-Rust SIMD neural kernels in `audiokit-processing-denoise` (`Split-Band GTCRN` for `Fast` / gaming in `Auto`, `DeepFilterNet3-LL` for `Quality` / non-gaming in `Auto`) backed by external `.zvdenoise` weight archives (`resources/models/`). Capture DSP runs `HPF + Linear AEC3 -> Neural Denoiser -> Post-AGC2 + Limiter -> VAD/Gate -> Opus` (automatically bypassing classical Sonora NS whenever neural denoising is active), keeping audio/DSP crates compiled at `opt-level = 3` in release builds.
 - **Voice Channel Recording**: Captures post-mix voice audio locally using Opus encoding with configurable pre-record ring buffering, duration limits, bitrate, and storage quotas, keeping all recording settings strictly device-local.
 - **Multi-Server Isolation and Persistence**: `SettingsStore` performs debounced atomic writes to `settings.json` with synchronous `flush_settings()` on exit. `SyncedSettingsPayload` projects only portable preferences for ZephyrPass cloud sync; device-local fields (`ui_scale`, `window_geometry`, `audio` device IDs, `recording`, `user_audio`, `log_level`, `hide_startup_console`) never trigger or get overwritten by cloud sync.
 
@@ -67,7 +67,7 @@ desktop-native (GPUI UI Shell: src/app, src/ui, src/platform)
 ## 4. Automated Testing Layers
 
 - **Pure Domain & Catalog Unit Tests** (`client-core`, `game-catalog`, `client-platform`): Verify settings sanitization, portable vs device-local cloud-sync isolation, catalog disambiguation and bidirectional localization, single-instance lock & IPC forwarding, and window geometry clamping/capture.
-- **Runtime & Audio Unit Tests** (`client-runtime`): Verify bundled cue WAV decoding, settings and VAD mappings, desktop source parsing, ZVX2 `PacketDuration` ↔ `ptime_ms` mapping, activity FSM transitions, and `DownlinkDiagnostics` rolling-window bitrate/loss/jitter math.
+- **Runtime & Audio Unit Tests** (`client-runtime`): Verify lazy sidecar Opus cue decoding, `.zvdenoise` model resolution/loading, settings and VAD/AI-NS mappings, desktop source parsing, ZVX2 `PacketDuration` ↔ `ptime_ms` mapping, activity FSM transitions, and `DownlinkDiagnostics` rolling-window bitrate/loss/jitter math.
 - **Architecture Boundary & UI Token Tests** (`src/main.rs`, `src/ui/`): Enforce unidirectional crate dependency boundaries across `src/app`, `src/ui`, and all headless crates; verify i18n `en` / `zh-CN` key parity, icon asset presence, embedded font headers, and window minimum-size layout budgets.
-- **Hardware-Free Control Plane Integration Tests** (`crates/client-runtime/tests/sdk_runtime_integration.rs`): Inject `StubAudioEngine` and `zephyrvox-testkit` to verify Protocol v2 login, state sync, keyset pagination, permissions, voice ownership isolation, device hotplug, media caching, and persistence.
-- **Virtual-Hardware End-to-End Audio Integration Tests** (`crates/client-runtime/tests/audiokit_runtime_integration.rs`): Combine real `SdkRuntime`, `AudioKitEngine` (`VirtualAudioHost`), and encrypted loopback ZVX2 UDP (`MockUdpVoicePeer`) to validate Standby cue playback, full-duplex Opus transport, speaking telemetry, dynamic frame-duration switching, per-user muting, and desktop audio capture end to end.
+- **Hardware-Free Control Plane Integration Tests** (`crates/client-runtime/tests/sdk_runtime_integration.rs`): Inject `StubAudioEngine` and `zephyrvox-testkit` to verify Protocol v2 login, state sync, keyset pagination, permissions, voice ownership isolation, device hotplug, on-demand desktop window watcher lifecycle, media caching, and persistence.
+- **Virtual-Hardware End-to-End Audio Integration Tests** (`crates/client-runtime/tests/audiokit_runtime_integration.rs`): Combine real `SdkRuntime`, `AudioKitEngine` (`VirtualAudioHost`), and encrypted loopback ZVX2 UDP (`MockUdpVoicePeer`) to validate Standby cue playback, on-demand neural denoiser loading/hot-switching/teardown, full-duplex Opus transport, speaking telemetry, dynamic frame-duration switching, per-user muting, and desktop audio capture end to end.

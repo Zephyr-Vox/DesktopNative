@@ -3,10 +3,10 @@
 use crate::app::{AppStore, PendingOp};
 use crate::logging;
 use client_core::model::{
-    AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAiNoiseSuppressionMode,
-    LocalAudioSettings, LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, RecordingSettings,
-    RecordingStatus, RecordingStorageStats, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId,
-    SoundCue, VoiceConnectionStage, desktop_executable_matches, normalize_quick_source_executable,
+    AudioDeviceEntry, DesktopAudioSourceEntry, DesktopQuickSource, LocalAudioSettings,
+    LocalUserAudio, MAX_AUDIO_VOLUME_PERCENT, RecordingSettings, RecordingStatus,
+    RecordingStorageStats, SYSTEM_DEFAULT_DEVICE_ID, ServerSnapshot, SnowflakeId, SoundCue,
+    VoiceConnectionStage, desktop_executable_matches, normalize_quick_source_executable,
 };
 use client_core::runtime::LocalAudioCommand;
 use client_platform::{HotkeyBindings, TrayLabels, TrayState};
@@ -256,9 +256,7 @@ impl AppStore {
             self.local_audio.deafen_hotkey.clone(),
         );
         f(&mut self.local_audio);
-        // AI noise suppression is temporarily disabled; force Off without overriding standard NS.
-        // self.local_audio.enforce_noise_suppression_exclusivity();
-        self.local_audio.ai_noise_suppression = LocalAiNoiseSuppressionMode::Off;
+        self.local_audio.enforce_noise_suppression_exclusivity();
         let ptt_binding_changed = self.local_audio.ptt_hotkey != prev_hotkeys.0;
         let input_mode_changed = self.local_audio.input_mode != prev_input_mode;
         if input_mode_changed || ptt_binding_changed || self.local_audio.is_mic_muted() {

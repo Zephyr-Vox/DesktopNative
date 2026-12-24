@@ -67,8 +67,10 @@ try {
     }
     $fontsStaging = Join-Path $StagingDir "resources\fonts"
     $audioStaging = Join-Path $StagingDir "resources\audio"
+    $modelsStaging = Join-Path $StagingDir "resources\models"
     New-Item -ItemType Directory -Path $fontsStaging -Force | Out-Null
     New-Item -ItemType Directory -Path $audioStaging -Force | Out-Null
+    New-Item -ItemType Directory -Path $modelsStaging -Force | Out-Null
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
     Copy-Item -Path $BinaryPath -Destination (Join-Path $StagingDir "ZephyrVox.exe") -Force
@@ -91,6 +93,17 @@ try {
     }
     foreach ($audioFile in $audioFiles) {
         Copy-Item -Path $audioFile.FullName -Destination $audioStaging -Force
+    }
+
+    $requiredModels = @(
+        "assets\models\gtcrn_v1.zvdenoise",
+        "assets\models\dfnet3_ll_v1.zvdenoise"
+    )
+    foreach ($modelFile in $requiredModels) {
+        if (-not (Test-Path -Path $modelFile -PathType Leaf)) {
+            throw "Required neural denoiser model missing: '$modelFile'."
+        }
+        Copy-Item -Path $modelFile -Destination $modelsStaging -Force
     }
 
     $vpkArgs = @(

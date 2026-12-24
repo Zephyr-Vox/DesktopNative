@@ -41,10 +41,10 @@ use windows::core::Interface;
 const MIN_PROCESS_LOOPBACK_BUILD: u32 = 20_348;
 
 /// Coalesces rapid window create/destroy/title-change bursts into one enumeration pass.
-const WINDOW_EVENT_DEBOUNCE: Duration = Duration::from_millis(200);
+const WINDOW_EVENT_DEBOUNCE: Duration = Duration::from_millis(350);
 
 /// Periodic reconcile interval picking up tray-only CoreAudio session start/stop transitions.
-const COREAUDIO_RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
+const COREAUDIO_RECONCILE_INTERVAL: Duration = Duration::from_secs(4);
 
 /// Maximum parent-chain hops when attributing headless audio child processes to visible windows.
 const MAX_PARENT_CHAIN_HOPS: usize = 6;
@@ -116,7 +116,12 @@ impl DesktopCaptureEnumerator for WindowsDesktopCaptureEnumerator {
             return Ok(Vec::new());
         }
         let _com = ComMtaGuard::try_enter();
-        Ok(collect_running_audio_windows())
+        // SAFETY: `ComMtaGuard` initialized COM on this thread before creating `MMDeviceEnumerator`.
+        let enumerator = unsafe {
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+        }
+        .ok();
+        Ok(collect_running_audio_windows(enumerator.as_ref()))
     }
 
     fn start_watcher(
@@ -205,7 +210,9 @@ pub(crate) struct RawVisibleWindow {
     pub exe_name: String,
 }
 
-fn collect_running_audio_windows() -> Vec<DesktopAudioSourceEntry> {
+fn collect_running_audio_windows(
+    enumerator: Option<&IMMDeviceEnumerator>,
+) -> Vec<DesktopAudioSourceEntry> {
     let self_pid = std::process::id();
     let process_map = snapshot_process_map();
     let raw_windows = enumerate_app_windows();
@@ -242,19 +249,19 @@ fn collect_running_audio_windows() -> Vec<DesktopAudioSourceEntry> {
         });
     }
 
-    let active_audio_pids = read_active_render_audio_pids(self_pid);
+    let active_audio_pids = read_active_render_audio_pids(self_pid, enumerator);
     build_running_audio_windows(self_pid, visible_windows, &active_audio_pids, &process_map)
 }
 
-fn read_active_render_audio_pids(self_pid: u32) -> HashSet<u32> {
+fn read_active_render_audio_pids(
+    self_pid: u32,
+    enumerator: Option<&IMMDeviceEnumerator>,
+) -> HashSet<u32> {
     let mut pids = HashSet::new();
-    // SAFETY: Caller entered COM on this thread (`ComMtaGuard`).
-    let Ok(enumerator) = (unsafe {
-        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
-    }) else {
+    let Some(enumerator) = enumerator else {
         return pids;
     };
-    // SAFETY: Queries default multimedia render device.
+    // SAFETY: Queries default multimedia render device on the caller's COM apartment.
     let Ok(device) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) }) else {
         return pids;
     };
@@ -671,7 +678,13 @@ fn run_capture_reconcile_worker(
     changes_tx: EventSender<Vec<DesktopAudioSourceEntry>>,
 ) {
     let _com = ComMtaGuard::try_enter();
-    let mut prev_windows = collect_running_audio_windows();
+    // SAFETY: `ComMtaGuard` initialized COM MTA on this dedicated worker thread; reusing one
+    // `IMMDeviceEnumerator` avoids repeated COM activation on every window scan.
+    let mut enumerator = unsafe {
+        CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+    }
+    .ok();
+    let mut prev_windows = collect_running_audio_windows(enumerator.as_ref());
 
     loop {
         let should_scan = {
@@ -717,7 +730,14 @@ fn run_capture_reconcile_worker(
             break;
         }
 
-        let next_windows = collect_running_audio_windows();
+        if enumerator.is_none() {
+            // SAFETY: Worker thread remains inside `ComMtaGuard`.
+            enumerator = unsafe {
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            }
+            .ok();
+        }
+        let next_windows = collect_running_audio_windows(enumerator.as_ref());
         if next_windows != prev_windows {
             prev_windows = next_windows.clone();
             changes_tx.send(next_windows);

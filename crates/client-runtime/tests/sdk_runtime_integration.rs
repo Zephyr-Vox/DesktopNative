@@ -771,6 +771,10 @@ impl FakeDesktopCaptureEnumerator {
             tx.send(next);
         }
     }
+
+    fn is_watching(&self) -> bool {
+        self.tx.lock().expect("fake capture tx").is_some()
+    }
 }
 
 impl DesktopCaptureEnumerator for FakeDesktopCaptureEnumerator {
@@ -1202,32 +1206,150 @@ async fn desktop_capture_watcher_and_audio_settings_persist_across_restarts() {
         DesktopAudioSourceEntry::application_window("winproc:200", "OBS 30.2", "obs64.exe", false);
 
     let fake_capture = Arc::new(FakeDesktopCaptureEnumerator::new(vec![win1.clone()]));
+    let http = Arc::new(MockHttpTransport::new());
+    let ws = Arc::new(MockWsConnector::new());
     let mut platform = PlatformBundle::for_testing(&dir);
     platform.desktop_capture = Arc::clone(&fake_capture) as _;
 
-    let cfg = SdkRuntimeConfig::new(platform).with_worker_threads(1);
+    let cfg = SdkRuntimeConfig::new(platform)
+        .with_audio_engine(Arc::new(StubAudioEngine))
+        .with_worker_threads(1)
+        .with_http_transport(Arc::clone(&http) as _)
+        .with_ws_connector(Arc::clone(&ws) as _);
     let (runtime, mut channels) = SdkRuntime::spawn_with_config(cfg);
 
-    assert_eq!(runtime.initial_running_windows(), vec![win1.clone()]);
+    // Standby outside voice does NOT start OS window hooks or scan windows on cold boot.
+    assert!(!fake_capture.is_watching());
+    assert!(runtime.initial_running_windows().is_empty());
     assert_eq!(
         runtime.initial_settings().audio.desktop_quick_sources,
         DesktopQuickSource::default_presets()
     );
 
+    // One-shot refresh (e.g. opening Voice Settings) populates running windows without starting
+    // the persistent watcher.
+    runtime.refresh_running_audio_windows();
+    let ev = tokio::time::timeout(Duration::from_secs(2), channels.events.recv())
+        .await
+        .expect("one-shot refresh timeout")
+        .expect("event channel open");
+    match ev {
+        RuntimeEvent::RunningAudioWindowsChanged(list) => assert_eq!(list, vec![win1.clone()]),
+        other => panic!("expected RunningAudioWindowsChanged, got {other:?}"),
+    }
+    assert_eq!(runtime.initial_running_windows(), vec![win1.clone()]);
+    assert!(!fake_capture.is_watching());
+
+    // Joining a voice channel starts the live desktop capture watcher, forwards changes
+    // (deduplicating identical lists), and leaving voice shuts the watcher down cleanly.
+    let uid = sdk::Snowflake::new(1001).expect("uid");
+    let cid = sdk::Snowflake::new(2001).expect("cid");
+    let control_id = sdk::ControlConnectionId::parse_hex("fedcba9876543210fedcba9876543210")
+        .expect("control id");
+    let voice_sid =
+        sdk::VoiceSessionId::parse_hex("0123456789abcdef0123456789abcdef").expect("voice sid");
+    let session_key = sdk::transport::voice::SessionKey::from_bytes([0x42_u8; 32]);
+    let key_b64 = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=";
+    let mut udp_peer = MockUdpVoicePeer::bind(voice_sid, Some(&session_key))
+        .await
+        .expect("bind loopback udp peer");
+    let udp_port = udp_peer.local_addr().port();
+
+    http.enqueue_ok(200, &fixtures::sample_metadata());
+    let card = ServerCard::parse("zephyrvox://127.0.0.1:8745?v=2").expect("parse card");
+    let profile = runtime.add_server(card).await.expect("add server");
+    let snapshot = fixtures::sample_snapshot(uid, cid);
+    let server_id_sdk = snapshot.server_id.clone();
+    http.enqueue_ok(200, &login_response_json(1001, "alice", "Alice"));
+    http.enqueue_ok(200, &snapshot);
+    let mut ws_handle = ws.enqueue_session();
+    let snap_for_ws = snapshot.clone();
+    let ws_task = tokio::spawn(async move {
+        complete_ws_handshake(&mut ws_handle, control_id, &snap_for_ws).await;
+        ws_handle
+    });
+    runtime
+        .login(profile.id.clone(), "alice".into(), "secret".into())
+        .await
+        .expect("login");
+    let mut ws_handle = ws_task.await.expect("ws ready");
+
+    let ws_join_task = tokio::spawn(async move {
+        let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+            .await
+            .expect("voice.join timeout")
+            .expect("ws closed")
+            .expect("valid json");
+        assert_eq!(cmd["name"], "voice.join");
+        let cmd_id = cmd["id"].as_str().expect("id").to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.join",
+            Some(&server_id_sdk),
+            &json!({
+                "action": "created",
+                "channel_id": cid.to_string(),
+                "voice_session_id": voice_sid.to_hex(),
+                "endpoint": { "host": "127.0.0.1", "port": udp_port },
+                "encrypted": true,
+                "key": key_b64,
+                "max_payload": 1138,
+                "self_muted": false,
+                "self_deafened": false
+            }),
+        );
+        ws_handle
+    });
+    let udp_task = tokio::spawn(async move {
+        udp_peer.complete_handshake().await.expect("udp handshake");
+        udp_peer
+    });
+    runtime
+        .join_voice_channel(profile.id.clone(), SnowflakeId::new(2001))
+        .await
+        .expect("join voice");
+    let mut ws_handle = ws_join_task.await.expect("ws join");
+    let _udp_peer = udp_task.await.expect("udp ready");
+    assert!(fake_capture.is_watching());
+
     // Duplicate emission is ignored; real change arrives on RuntimeEvent::RunningAudioWindowsChanged.
     fake_capture.emit(vec![win1.clone()]);
     fake_capture.emit(vec![win1.clone(), win2.clone()]);
-    let ev = tokio::time::timeout(Duration::from_secs(2), channels.events.recv())
-        .await
-        .expect("capture event timeout")
-        .expect("event channel open");
-    match ev {
-        RuntimeEvent::RunningAudioWindowsChanged(list) => {
-            assert_eq!(list, vec![win1.clone(), win2.clone()]);
+    let updated_list = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(ev) = channels.events.recv().await {
+            if let RuntimeEvent::RunningAudioWindowsChanged(list) = ev {
+                return list;
+            }
         }
-        other => panic!("expected RunningAudioWindowsChanged, got {other:?}"),
-    }
+        panic!("event channel closed");
+    })
+    .await
+    .expect("capture event timeout");
+    assert_eq!(updated_list, vec![win1.clone(), win2.clone()]);
     assert_eq!(runtime.initial_running_windows(), vec![win1, win2]);
+
+    // Leaving voice stops the desktop capture watcher cleanly.
+    let ws_leave_task = tokio::spawn(async move {
+        let cmd = tokio::time::timeout(Duration::from_secs(5), ws_handle.recv_json())
+            .await
+            .expect("voice.leave timeout")
+            .expect("ws closed")
+            .expect("valid json");
+        assert_eq!(cmd["name"], "voice.leave");
+        let cmd_id = cmd["id"].as_str().expect("id").to_owned();
+        ws_handle.send_command_ok(
+            &cmd_id,
+            "voice.leave",
+            Some(&fixtures::sample_server_id()),
+            &json!({}),
+        );
+    });
+    runtime
+        .leave_voice_channel(profile.id.clone())
+        .await
+        .expect("leave voice");
+    ws_leave_task.await.expect("ws leave");
+    assert!(!fake_capture.is_watching());
 
     // Customize quick sources and set transient sharing flag, then drop runtime to flush disk.
     let mut updated_settings = runtime.initial_settings();

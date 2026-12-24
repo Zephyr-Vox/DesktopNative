@@ -6,6 +6,7 @@
 
 mod audiokit_adapter;
 pub mod cues;
+pub mod denoise_models;
 pub mod mapping;
 
 pub use audiokit_adapter::AudioKitEngine;
@@ -129,10 +130,11 @@ pub trait AudioEngine: Send + Sync + 'static {
         let _ = overloaded;
     }
 
-    // Disabled: game activity sync is only used by auto AI noise suppression.
-    // fn set_game_active(&self, active: bool) {
-    //     let _ = active;
-    // }
+    /// Updates whether a detected game is currently active so `Auto` AI noise suppression can
+    /// switch dynamically between lightweight GTCRN while gaming and DeepFilterNet3-LL otherwise.
+    fn set_game_active(&self, active: bool) {
+        let _ = active;
+    }
 
     /// Notifies the audio engine that the operating system's default input and/or output endpoint
     /// changed so streams configured to follow `"default"` can seamlessly hot-reopen onto the new
@@ -262,14 +264,13 @@ impl AudioEngine for StubAudioEngine {
         );
     }
 
-    // Disabled: game activity sync is only used by auto AI noise suppression.
-    // fn set_game_active(&self, active: bool) {
-    //     tracing::trace!(
-    //         target: "client_runtime::audio",
-    //         active,
-    //         "detected game activity state updated (stub engine)"
-    //     );
-    // }
+    fn set_game_active(&self, active: bool) {
+        tracing::trace!(
+            target: "client_runtime::audio",
+            active,
+            "detected game activity state updated (stub engine)"
+        );
+    }
 
     fn play_cue(&self, cue: SoundCue) {
         tracing::trace!(

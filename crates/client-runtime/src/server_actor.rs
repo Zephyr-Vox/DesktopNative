@@ -85,6 +85,8 @@ pub struct RuntimeShared {
     >,
     /// Latest enumerated running desktop windows eligible for process loopback capture.
     pub running_audio_windows: RwLock<Vec<DesktopAudioSourceEntry>>,
+    /// Active desktop capture window-watcher forwarding task (present only while in voice).
+    pub desktop_capture_watcher: StdMutex<Option<JoinHandle<()>>>,
     /// Serializes voice attach/detach/channel-switch transitions across Tokio tasks without
     /// blocking re-entrant reads of [`Self::voice_owner`] from synchronous audio callbacks.
     pub voice_transition_lock: StdMutex<()>,
@@ -553,10 +555,100 @@ impl RuntimeShared {
             .start_recording(server_name, channel_name, Some(ts));
     }
 
+    // Updates `running_audio_windows` and emits `RunningAudioWindowsChanged` only on actual delta.
+    pub fn apply_running_audio_windows(&self, windows: Vec<DesktopAudioSourceEntry>) {
+        let changed = {
+            let mut guard = self
+                .running_audio_windows
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard == windows {
+                false
+            } else {
+                *guard = windows.clone();
+                true
+            }
+        };
+        if changed {
+            self.event_tx
+                .send(RuntimeEvent::RunningAudioWindowsChanged(windows));
+        }
+    }
+
+    /// Runs a one-shot background enumeration of running desktop audio windows without keeping
+    /// OS window-event hooks active while idle.
+    pub fn refresh_running_audio_windows(self: &Arc<Self>) {
+        if self.is_shutdown() {
+            return;
+        }
+        let weak_shared = Arc::downgrade(self);
+        self.tokio.spawn_blocking(move || {
+            let Some(shared) = weak_shared.upgrade() else {
+                return;
+            };
+            if shared.is_shutdown() {
+                return;
+            }
+            if let Ok(windows) = shared.platform.desktop_capture.list_running_windows() {
+                shared.apply_running_audio_windows(windows);
+            }
+        });
+    }
+
+    /// Starts the OS desktop audio window watcher if not already running and refreshes the window
+    /// list asynchronously. Called only while a voice session is attached.
+    pub fn ensure_desktop_capture_watcher_started(self: &Arc<Self>) {
+        let mut slot = self
+            .desktop_capture_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() || self.is_shutdown() {
+            return;
+        }
+        let (tx, mut rx) = client_core::runtime::event_channel();
+        match self.platform.desktop_capture.start_watcher(tx) {
+            Ok(()) => {
+                let weak_shared = Arc::downgrade(self);
+                let task = self.tokio.spawn(async move {
+                    while let Some(windows) = rx.recv().await {
+                        let Some(shared) = weak_shared.upgrade() else {
+                            break;
+                        };
+                        shared.apply_running_audio_windows(windows);
+                    }
+                });
+                *slot = Some(task);
+                drop(slot);
+                self.refresh_running_audio_windows();
+            }
+            Err(err) => {
+                tracing::debug!(
+                    target: "client_runtime::platform",
+                    %err,
+                    "desktop capture watcher inactive"
+                );
+            }
+        }
+    }
+
+    /// Stops the OS desktop audio window watcher and aborts its forwarding task when returning
+    /// to Standby outside voice channels.
+    pub fn stop_desktop_capture_watcher(&self) {
+        let existing = self
+            .desktop_capture_watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(task) = existing {
+            task.abort();
+            self.platform.desktop_capture.shutdown();
+        }
+    }
+
     /// Claims ownership of [`Self::audio`] for `server_id`, loads its persisted per-user playback
     /// mix overrides, attaches `session`, resets recorder state on channel switches, and triggers
     /// per-channel auto-recording when configured.
-    pub fn attach_voice_session_for(&self, server_id: &str, session: sdk::VoiceSession) {
+    pub fn attach_voice_session_for(self: &Arc<Self>, server_id: &str, session: sdk::VoiceSession) {
         let next_channel_id = crate::convert::sdk_snowflake_to_core(session.channel_id());
         // Read settings and server/channel labels BEFORE acquiring `voice_owner` so lock order
         // stays strictly `voice_owner -> audio` with zero inversion risk.
@@ -589,6 +681,7 @@ impl RuntimeShared {
         }
         self.audio.replace_peer_mixes(&mixes);
         self.audio.attach_voice_session(Some(session));
+        self.ensure_desktop_capture_watcher_started();
         if channel_changed && let Some((server_name, channel_name)) = auto_labels {
             let ts = local_recording_timestamp();
             self.audio
@@ -634,6 +727,7 @@ impl RuntimeShared {
             self.audio.set_server_mute_state(false, false);
             self.audio.set_server_overloaded(false);
             self.audio.attach_voice_session(None);
+            self.stop_desktop_capture_watcher();
         }
     }
 
@@ -736,6 +830,7 @@ impl RuntimeShared {
                 .unwrap_or_else(|e| e.into_inner());
             *self.voice_owner.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.audio.attach_voice_session(None);
+            self.stop_desktop_capture_watcher();
         }
 
         let shutdown_tasks: Vec<_> = clients_to_shutdown

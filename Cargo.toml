@@ -90,3 +90,23 @@ lto = true
 codegen-units = 1
 opt-level = "s"
 panic = "abort"
+
+# Keep audio DSP, resampler, APM, and SIMD neural denoiser kernels at full O3 auto-vectorization
+# while keeping UI and control-plane code size compact under `opt-level = "s"`.
+[profile.release.package.audiokit]
+opt-level = 3
+
+[profile.release.package.audiokit-processing-denoise]
+opt-level = 3
+
+[profile.release.package.audiokit-processing-sonora]
+opt-level = 3
+
+[profile.release.package.sonora]
+opt-level = 3
+
+[profile.release.package.sonora-simd]
+opt-level = 3
+
+[profile.release.package.sonora-agc2]
+opt-level = 3

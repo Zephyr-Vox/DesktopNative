@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_APP_SAMPLE_FOREGROUND: u32 = WM_APP + 30;
+const WM_APP_SYNC_PID_TIMER: u32 = WM_APP + 31;
 const TIMER_WATCH_PIDS_ID: usize = 101;
 const WATCH_PIDS_INTERVAL_MS: u32 = 2000;
 const MAX_WATCHED_PIDS: usize = 16;
@@ -114,12 +115,12 @@ impl ActivityDetector for WindowsActivityDetector {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let catalog = catalog_guard.get_or_insert_with(GameCatalog::load_local);
-        let proc_names = snapshot_process_names();
-        let foreground_game = sample_foreground_game(catalog, &proc_names);
-        let background_games = sample_visible_background_games(catalog, &proc_names);
+        let mut proc_names: Option<HashMap<u32, String>> = None;
+        let foreground_game = sample_foreground_game(catalog, &mut proc_names);
+        let background_games = sample_visible_background_games(catalog, &mut proc_names);
         drop(catalog_guard);
 
-        {
+        let has_watched = {
             let mut watched = self
                 .shared
                 .watched_pids
@@ -135,9 +136,14 @@ impl ActivityDetector for WindowsActivityDetector {
                     foreground_game.as_ref().map(|g| g.pid),
                 );
             }
-        }
+            !watched.is_empty()
+        };
 
         let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if has_watched && let Some(st) = guard.as_ref() {
+            st.window
+                .post_message(WM_APP_SYNC_PID_TIMER, WPARAM(0), LPARAM(0));
+        }
         let media_listening = guard.as_ref().and_then(|st| {
             st.smtc.request_refresh();
             st.smtc.latest_snapshot()
@@ -168,6 +174,8 @@ impl ActivityDetector for WindowsActivityDetector {
 struct ActivityWindowHandler {
     event_tx: EventSender<ActivitySignal>,
     shared: Arc<DetectorSharedState>,
+    hwnd: Option<HWND>,
+    pid_timer_armed: bool,
     foreground_hook: Option<HWINEVENTHOOK>,
     wts_registered: bool,
     last_foreground: Option<ForegroundGameObservation>,
@@ -179,6 +187,8 @@ impl ActivityWindowHandler {
         Self {
             event_tx,
             shared,
+            hwnd: None,
+            pid_timer_armed: false,
             foreground_hook: None,
             wts_registered: false,
             last_foreground: None,
@@ -186,8 +196,38 @@ impl ActivityWindowHandler {
         }
     }
 
+    // Arms the 2-second PID liveness timer only while at least one game PID is being tracked,
+    // eliminating idle timer wakeups when no game is running.
+    fn sync_pid_timer(&mut self) {
+        let Some(hwnd) = self.hwnd else {
+            return;
+        };
+        let has_watched = !self
+            .shared
+            .watched_pids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty();
+        if has_watched && !self.pid_timer_armed {
+            // SAFETY: `hwnd` is owned by this thread; lightweight liveness check over <=16 PIDs.
+            let _ = unsafe {
+                SetTimer(
+                    Some(hwnd),
+                    TIMER_WATCH_PIDS_ID,
+                    WATCH_PIDS_INTERVAL_MS,
+                    None,
+                )
+            };
+            self.pid_timer_armed = true;
+        } else if !has_watched && self.pid_timer_armed {
+            // SAFETY: `hwnd` is owned by this thread and `TIMER_WATCH_PIDS_ID` is currently armed.
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_WATCH_PIDS_ID) };
+            self.pid_timer_armed = false;
+        }
+    }
+
     fn sample_and_emit_foreground(&mut self) {
-        let proc_names = snapshot_process_names();
+        let mut proc_names: Option<HashMap<u32, String>> = None;
         let obs = {
             let mut cat_guard = self
                 .shared
@@ -195,7 +235,7 @@ impl ActivityWindowHandler {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let catalog = cat_guard.get_or_insert_with(GameCatalog::load_local);
-            sample_foreground_game(catalog, &proc_names)
+            sample_foreground_game(catalog, &mut proc_names)
         };
 
         if let Some(ref game) = obs {
@@ -209,6 +249,8 @@ impl ActivityWindowHandler {
                 game.pid,
                 self.last_foreground.as_ref().map(|g| g.pid),
             );
+            drop(watched);
+            self.sync_pid_timer();
         }
 
         if !self.has_emitted_foreground || obs != self.last_foreground {
@@ -218,8 +260,8 @@ impl ActivityWindowHandler {
         }
     }
 
-    fn seed_initial_background_watches(&self) {
-        let proc_names = snapshot_process_names();
+    fn seed_initial_background_watches(&mut self) {
+        let mut proc_names: Option<HashMap<u32, String>> = None;
         let games = {
             let mut cat_guard = self
                 .shared
@@ -227,7 +269,7 @@ impl ActivityWindowHandler {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let catalog = cat_guard.get_or_insert_with(GameCatalog::load_local);
-            sample_visible_background_games(catalog, &proc_names)
+            sample_visible_background_games(catalog, &mut proc_names)
         };
         let mut watched = self
             .shared
@@ -241,6 +283,8 @@ impl ActivityWindowHandler {
                 self.last_foreground.as_ref().map(|f| f.pid),
             );
         }
+        drop(watched);
+        self.sync_pid_timer();
     }
 
     fn prune_exited_watched_pids(&mut self) {
@@ -253,6 +297,7 @@ impl ActivityWindowHandler {
             watched.iter().copied().collect()
         };
         if current_pids.is_empty() {
+            self.sync_pid_timer();
             return;
         }
         let mut exited = Vec::new();
@@ -275,12 +320,15 @@ impl ActivityWindowHandler {
                 self.event_tx
                     .send(ActivitySignal::GameProcessExited { pid });
             }
+            drop(watched);
+            self.sync_pid_timer();
         }
     }
 }
 
 impl WindowMessageHandler for ActivityWindowHandler {
     fn on_created(&mut self, hwnd: HWND) -> Result<(), PlatformError> {
+        self.hwnd = Some(hwnd);
         HOOK_TARGET_HWND.with(|slot| slot.store(hwnd.0 as isize, Ordering::Release));
 
         // SAFETY: `WINEVENT_OUTOFCONTEXT` delivers events to `win_event_proc` on this exact message thread.
@@ -303,16 +351,6 @@ impl WindowMessageHandler for ActivityWindowHandler {
         self.wts_registered =
             unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }.is_ok();
 
-        // SAFETY: `hwnd` is owned by this thread; 2-second lightweight liveness check over <=16 watched PIDs.
-        let _ = unsafe {
-            SetTimer(
-                Some(hwnd),
-                TIMER_WATCH_PIDS_ID,
-                WATCH_PIDS_INTERVAL_MS,
-                None,
-            )
-        };
-
         self.seed_initial_background_watches();
         self.sample_and_emit_foreground();
         Ok(())
@@ -328,6 +366,10 @@ impl WindowMessageHandler for ActivityWindowHandler {
         match msg {
             WM_APP_SAMPLE_FOREGROUND => {
                 self.sample_and_emit_foreground();
+                Some(LRESULT(0))
+            }
+            WM_APP_SYNC_PID_TIMER => {
+                self.sync_pid_timer();
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_WATCH_PIDS_ID => {
@@ -352,8 +394,12 @@ impl WindowMessageHandler for ActivityWindowHandler {
     }
 
     fn on_destroy(&mut self, hwnd: HWND) {
-        // SAFETY: `hwnd` belongs to this thread.
-        let _ = unsafe { KillTimer(Some(hwnd), TIMER_WATCH_PIDS_ID) };
+        if self.pid_timer_armed {
+            // SAFETY: `hwnd` belongs to this thread and `TIMER_WATCH_PIDS_ID` was armed on it.
+            let _ = unsafe { KillTimer(Some(hwnd), TIMER_WATCH_PIDS_ID) };
+            self.pid_timer_armed = false;
+        }
+        self.hwnd = None;
         if self.wts_registered {
             // SAFETY: Matches successful `WTSRegisterSessionNotification`.
             let _ = unsafe { WTSUnRegisterSessionNotification(hwnd) };
@@ -405,7 +451,7 @@ fn insert_watched_pid(watched: &mut HashSet<u32>, pid: u32, keep_pid: Option<u32
 
 fn classify_window_target(
     catalog: &mut GameCatalog,
-    proc_names: &HashMap<u32, String>,
+    proc_names: &mut Option<HashMap<u32, String>>,
     hwnd: HWND,
     pid: u32,
     title: &str,
@@ -433,13 +479,14 @@ fn classify_window_target(
 
     // Fallback when `OpenProcess` is blocked by elevated privileges or anti-cheat drivers.
     proc_names
+        .get_or_insert_with(snapshot_process_names)
         .get(&pid)
         .and_then(|exe_name| catalog.classify_exe_name(pid, exe_name, title))
 }
 
 fn sample_foreground_game(
     catalog: &mut GameCatalog,
-    proc_names: &HashMap<u32, String>,
+    proc_names: &mut Option<HashMap<u32, String>>,
 ) -> Option<ForegroundGameObservation> {
     // SAFETY: `GetForegroundWindow` returns either null or the desktop's foreground `HWND`.
     let hwnd = unsafe { GetForegroundWindow() };
@@ -456,7 +503,7 @@ fn sample_foreground_game(
 
 fn sample_visible_background_games(
     catalog: &mut GameCatalog,
-    proc_names: &HashMap<u32, String>,
+    proc_names: &mut Option<HashMap<u32, String>>,
 ) -> Vec<ForegroundGameObservation> {
     let mut seen_pids = HashSet::new();
     let mut games = Vec::new();

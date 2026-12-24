@@ -652,7 +652,7 @@ dependencies = [
 [[package]]
 name = "audiokit"
 version = "0.0.2"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#07759b41c251afa73d5cbefe3e90883c8d792d0f"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
 dependencies = [
  "audioadapter-buffers",
  "rubato",
@@ -663,7 +663,7 @@ dependencies = [
 [[package]]
 name = "audiokit-codec-opus"
 version = "0.0.2"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#07759b41c251afa73d5cbefe3e90883c8d792d0f"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
 dependencies = [
  "audiokit",
  "opus",
@@ -674,11 +674,12 @@ dependencies = [
 [[package]]
 name = "audiokit-engine"
 version = "0.0.2"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#07759b41c251afa73d5cbefe3e90883c8d792d0f"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
 dependencies = [
  "audiokit",
  "audiokit-codec-opus",
  "audiokit-platform",
+ "audiokit-processing-denoise",
  "audiokit-processing-sonora",
  "serde",
  "thiserror 2.0.21",
@@ -687,7 +688,7 @@ dependencies = [
 [[package]]
 name = "audiokit-platform"
 version = "0.0.2"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#07759b41c251afa73d5cbefe3e90883c8d792d0f"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
 dependencies = [
  "audiokit",
  "cpal",
@@ -698,9 +699,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiokit-processing-denoise"
+version = "0.0.2"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
+dependencies = [
+ "audiokit",
+ "cpufeatures",
+ "num-complex",
+ "realfft",
+]
+
+[[package]]
 name = "audiokit-processing-sonora"
 version = "0.0.2"
-source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#07759b41c251afa73d5cbefe3e90883c8d792d0f"
+source = "git+https://github.com/Zephyr-Vox/AudioKit.git?branch=master#92a7c7ddaa50f6f2a9de4a87573b5502061f6b17"
 dependencies = [
  "audiokit",
  "serde",
@@ -8577,7 +8589,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

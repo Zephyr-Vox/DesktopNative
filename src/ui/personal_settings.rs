@@ -120,6 +120,12 @@ impl AppSettingsView {
             if page_ix != this.last_observed_page_ix {
                 this.last_observed_page_ix = page_ix;
                 match AppSettingsTab::from_page_index(page_ix) {
+                    Some(AppSettingsTab::Audio) => {
+                        this.store
+                            .read(cx)
+                            .runtime_handle()
+                            .refresh_running_audio_windows();
+                    }
                     Some(AppSettingsTab::Recording) => {
                         with_store(&this.store, cx, |s, cx| s.refresh_recording_stats(cx));
                     }
@@ -968,24 +974,20 @@ impl AppSettingsView {
                     .item({
                         let title: SharedString = t!("app.personal_settings.ai_ns_label").into();
                         let desc: SharedString = t!("app.personal_settings.ai_ns_desc").into();
-                        // AI noise suppression is temporarily disabled; keep the dropdown UI visible
-                        // in a disabled `Off` state and comment out runtime mutation handlers.
-                        // let default_mode = defaults.ai_noise_suppression;
+                        let default_mode = defaults.ai_noise_suppression;
                         SettingItem::render({
-                            // let store = store.clone();
+                            let store = store.clone();
                             let title = title.clone();
                             let desc = desc.clone();
                             let ai_ns_options = ai_ns_options.clone();
                             move |options, _, cx| {
-                                // let current: SharedString = store
-                                //     .read(cx)
-                                //     .local_audio()
-                                //     .ai_noise_suppression
-                                //     .as_str()
-                                //     .into();
-                                // let store = store.clone();
-                                let current: SharedString =
-                                    LocalAiNoiseSuppressionMode::Off.as_str().into();
+                                let current: SharedString = store
+                                    .read(cx)
+                                    .local_audio()
+                                    .ai_noise_suppression
+                                    .as_str()
+                                    .into();
+                                let store = store.clone();
                                 setting_item_row(
                                     title.clone(),
                                     Some(desc.clone()),
@@ -996,49 +998,48 @@ impl AppSettingsView {
                                         ai_ns_options.clone(),
                                         current,
                                         options.size(),
-                                        move |_val, _cx| {
-                                            // let mode = LocalAiNoiseSuppressionMode::from_str_key(
-                                            //     val.as_ref(),
-                                            // );
-                                            // with_store(&store, cx, |s, cx| {
-                                            //     s.update_local_audio(
-                                            //         |a| a.set_ai_noise_suppression(mode),
-                                            //         cx,
-                                            //     );
-                                            // });
+                                        move |val, cx| {
+                                            let mode = LocalAiNoiseSuppressionMode::from_str_key(
+                                                val.as_ref(),
+                                            );
+                                            with_store(&store, cx, |s, cx| {
+                                                s.update_local_audio(
+                                                    |a| a.set_ai_noise_suppression(mode),
+                                                    cx,
+                                                );
+                                            });
                                         },
-                                    )
-                                    .disabled(true),
+                                    ),
                                     cx,
                                 )
                             }
                         })
-                        // .on_reset(
-                        //     {
-                        //         let store = store.clone();
-                        //         move |cx| {
-                        //             store.read(cx).local_audio().ai_noise_suppression
-                        //                 != default_mode
-                        //         }
-                        //     },
-                        //     {
-                        //         let store = store.clone();
-                        //         move |_, cx| {
-                        //             with_store(&store, cx, |s, cx| {
-                        //                 s.update_local_audio(
-                        //                     |a| a.set_ai_noise_suppression(default_mode),
-                        //                     cx,
-                        //                 );
-                        //             });
-                        //         }
-                        //     },
-                        // )
+                        .on_reset(
+                            {
+                                let store = store.clone();
+                                move |cx| {
+                                    store.read(cx).local_audio().ai_noise_suppression
+                                        != default_mode
+                                }
+                            },
+                            {
+                                let store = store.clone();
+                                move |_, cx| {
+                                    with_store(&store, cx, |s, cx| {
+                                        s.update_local_audio(
+                                            |a| a.set_ai_noise_suppression(default_mode),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            },
+                        )
                         .id("audio-ai-ns")
                         .keywords([
                             title.to_string(),
                             desc.to_string(),
                             "AI".to_string(),
-                            "RNNoise".to_string(),
+                            "GTCRN".to_string(),
                             "DeepFilterNet".to_string(),
                         ])
                     })
