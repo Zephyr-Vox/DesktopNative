@@ -15,11 +15,11 @@ edition = "2024"
 rust-version = "1.96"
 
 [workspace.dependencies]
-audiokit = { git = "https://github.com/Zephyr-Vox/AudioKit.git", branch = "master" }
-audiokit-codec-opus = { git = "https://github.com/Zephyr-Vox/AudioKit.git", branch = "master" }
-audiokit-engine = { git = "https://github.com/Zephyr-Vox/AudioKit.git", branch = "master" }
-audiokit-platform = { git = "https://github.com/Zephyr-Vox/AudioKit.git", branch = "master" }
-audiokit-processing-sonora = { git = "https://github.com/Zephyr-Vox/AudioKit.git", branch = "master" }
+audiokit = { git = "https://github.com/Zephyr-Vox/audio-kit.git", branch = "master" }
+audiokit-codec-opus = { git = "https://github.com/Zephyr-Vox/audio-kit.git", branch = "master" }
+audiokit-engine = { git = "https://github.com/Zephyr-Vox/audio-kit.git", branch = "master" }
+audiokit-platform = { git = "https://github.com/Zephyr-Vox/audio-kit.git", branch = "master" }
+audiokit-processing-sonora = { git = "https://github.com/Zephyr-Vox/audio-kit.git", branch = "master" }
 bytes = "1.12.2"
 client-core = { path = "crates/client-core" }
 client-mock = { path = "crates/client-mock" }
@@ -38,8 +38,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "env-filter", "fmt", "registry", "std"] }
 url = "2.5.9"
 velopack = { version = "1.2.161", features = ["public-utils"] }
-zephyrvox-sdk = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
-zephyrvox-testkit = { git = "https://github.com/Zephyr-Vox/RustSDK.git", branch = "main" }
+zephyrvox-sdk = { git = "https://github.com/Zephyr-Vox/client-kit.git", branch = "main" }
+zephyrvox-testkit = { git = "https://github.com/Zephyr-Vox/client-kit.git", branch = "main" }
 
 [package]
 name = "desktop-native"

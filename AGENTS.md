@@ -10,7 +10,7 @@
 
 ## Repository Boundaries & Engineering Principles
 
-- **Server contract ownership**: This repository is the Rust 2024 native desktop client for the sibling `CommunityServer` repository. `CommunityServer` is the single source of truth for HTTP, WebSocket, and UDP wire contracts; this repository maintains only client-side behavior specs and adapter models.
+- **Server contract ownership**: This repository is the Rust 2024 native desktop client for the sibling `community-server` repository. `community-server` is the single source of truth for HTTP, WebSocket, and UDP wire contracts; this repository maintains only client-side behavior specs and adapter models.
 - **Pre-1.0 architecture-first policy**: The product is pre-`1.0.0` and carries no backward-compatibility obligation for local config formats, mock fixtures, internal traits, state models, or persisted UI preferences. Never insert compatibility shims or patch workarounds; refactor cleanly and update documentation together.
 - **Refactor-driven development (no glue patches)**: When implementing a feature or fixing a defect, if it cannot fit naturally and cleanly into the current design without glue or patch code, reject the patch approach and refactor the architecture directly. Only deviate when constrained by a hard performance limit or disproportionate refactor cost, and confirm with the user first.
 - **Unidirectional workspace dependency boundaries** (guarded by automated tests in `src/main.rs`):
@@ -28,7 +28,7 @@
 - Use English Conventional Commits for all commit titles: `<type>(<scope>): <imperative English description>` (for example, `feat(ui): implement voice channel tree and double-click join`).
 - Allowed `type` values: `feat`, `fix`, `refactor`, `style`, `docs`, `chore`, `test`, `build`, `ci`, `perf`.
 - `scope` is required and must be a concise English module or domain name (such as `ui`, `model`, `platform`, `catalog`, `voice`, `mock`, `i18n`, `design`, `spec`, `architecture`, `repo`).
-- Write the description in concise imperative English, matching `CommunityServer` commit style.
+- Write the description in concise imperative English, matching `community-server` commit style.
 - Keep each commit focused on one logical change; after implementation and verification, present the proposed commit message and wait for user confirmation before committing.
 
 ## Release Notes Guidelines

@@ -33,5 +33,5 @@ last_updated: "2026-12-23"
 ## Authoring Conventions
 
 - Write specifications in clear, precise English while preserving exact code identifiers, URL schemes, HTTP/WebSocket/UDP field names, and protocol constants.
-- `CommunityServer` is the single source of truth for server HTTP/WebSocket/UDP wire contracts; this directory defines only client-observable behavior, consistency invariants, and failure-recovery rules without duplicating server API references.
+- `community-server` is the single source of truth for server HTTP/WebSocket/UDP wire contracts; this directory defines only client-observable behavior, consistency invariants, and failure-recovery rules without duplicating server API references.
 - Update this index and any relative links whenever documents are split, renamed, or moved.
