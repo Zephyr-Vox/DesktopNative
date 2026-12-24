@@ -441,6 +441,12 @@ impl AppStore {
         }
     }
 
+    /// Returns the monotonic generation counter incremented each time a right-click context menu
+    /// opens or repositions, used to key fresh entrance animations and reset scroll offsets.
+    pub fn context_menu_seq(&self) -> u64 {
+        self.context_menu_seq
+    }
+
     /// Returns the currently open right-click member context menu, if any.
     pub fn member_menu(&self) -> Option<MemberContextMenu> {
         self.member_menu
@@ -481,6 +487,7 @@ impl AppStore {
         };
         self.server_menu = None;
         self.zephyrpass_menu_open = false;
+        self.context_menu_seq = self.context_menu_seq.wrapping_add(1);
         self.member_menu = Some(menu);
         cx.notify();
     }
@@ -504,6 +511,7 @@ impl AppStore {
         self.member_menu_detail = None;
         self.zephyrpass_menu_open = false;
         self.clear_capsule_flyout_state();
+        self.context_menu_seq = self.context_menu_seq.wrapping_add(1);
         self.server_menu = Some(menu);
         cx.notify();
     }

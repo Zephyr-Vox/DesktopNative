@@ -9,7 +9,8 @@ use crate::ui::components::{
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
-    POPOVER_WIDTH, SERVER_RAIL_WIDTH, elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
+    POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_popover_enter,
+    elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
 };
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
@@ -432,190 +433,190 @@ pub fn render_server_context_menu(
     let server_id_remove = server_id.clone();
     let display_name_remove = display_name.clone();
 
+    let menu_seq = store.read(cx).context_menu_seq();
+    let menu_surface = v_flex()
+        .id("server-rail-context-menu")
+        .w(POPOVER_WIDTH)
+        .popover_style(cx)
+        .p_2()
+        .gap_2()
+        .occlude()
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(move |event, _, cx| {
+            // Guard against same-event dismissal when right-clicking another server
+            // tile already opened a replacement menu at `event.position`.
+            if event.button == MouseButton::Right
+                && store_out
+                    .read(cx)
+                    .server_menu()
+                    .is_some_and(|active| active.position == event.position)
+            {
+                return;
+            }
+            with_store(&store_out, cx, |s, cx| s.close_server_menu(cx));
+        })
+        .child(
+            h_flex()
+                .px_2p5()
+                .py_1()
+                .items_center()
+                .gap_2p5()
+                .child(server_icon_view(
+                    &display_name,
+                    menu_icon_image,
+                    ui_px(32., cx),
+                    cx.theme().secondary,
+                    cx.theme().secondary_foreground,
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .line_height(ui_rem(20.))
+                                        .truncate()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(display_name),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(server_transport_badge(&profile.card)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .line_height(ui_rem(16.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(endpoint),
+                        ),
+                ),
+        )
+        .child(
+            v_flex()
+                .gap_0p5()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(hover_context_menu_button(
+                    "srv-ctx-copy-card",
+                    HoverButtonKind::Ghost,
+                    IconName::Copy,
+                    t!("app.server_menu.copy_card"),
+                    false,
+                    move |btn| {
+                        btn.on_click(move |_, window, cx| {
+                            with_store(&store_copy, cx, |s, cx| s.close_server_menu(cx));
+                            AppStore::copy_text(card_url.clone(), window, cx);
+                        })
+                    },
+                ))
+                .child(
+                    hover_context_menu_button(
+                        "srv-ctx-edit-card",
+                        HoverButtonKind::Ghost,
+                        IconName::Pencil,
+                        t!("app.server_menu.edit_connection"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, window, cx| {
+                                with_store(&store_edit, cx, |s, cx| s.close_server_menu(cx));
+                                open_edit_server_dialog(
+                                    store_edit.clone(),
+                                    profile_for_edit.clone(),
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                    )
+                    .disabled(busy),
+                )
+                .when(is_authenticated, |list| {
+                    list.child(
+                        hover_context_menu_button(
+                            "srv-ctx-logout",
+                            HoverButtonKind::Ghost,
+                            IconName::LogOut,
+                            t!("app.server_menu.logout"),
+                            logging_out,
+                            move |btn| {
+                                btn.on_click(move |_, window, cx| {
+                                    let sid = server_id_logout.clone();
+                                    with_store(&store_logout, cx, |s, cx| {
+                                        s.close_server_menu(cx);
+                                        s.logout_server(sid, window, cx);
+                                    });
+                                })
+                            },
+                        )
+                        .disabled(busy && !logging_out),
+                    )
+                }),
+        )
+        .child(
+            v_flex()
+                .gap_0p5()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    hover_context_menu_button(
+                        "srv-ctx-remove",
+                        HoverButtonKind::Ghost,
+                        IconName::Trash,
+                        t!("app.server_menu.remove_server"),
+                        false,
+                        move |btn| {
+                            btn.on_click(move |_, window, cx| {
+                                with_store(&store_remove, cx, |s, cx| s.close_server_menu(cx));
+                                let sid = server_id_remove.clone();
+                                let store_confirm = store_remove.clone();
+                                open_confirm_dialog(
+                                    store_remove.clone(),
+                                    PendingOp::RemoveServer(sid.clone()),
+                                    "confirm-remove-server",
+                                    t!("app.confirm.remove_server_title"),
+                                    Some(display_name_remove.clone().into()),
+                                    t!("app.confirm.remove_server_desc"),
+                                    t!("app.server_menu.remove_server"),
+                                    move |window, cx| {
+                                        let sid = sid.clone();
+                                        with_store(&store_confirm, cx, |s, cx| {
+                                            s.remove_server(sid, true, window, cx);
+                                        });
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            })
+                        },
+                    )
+                    .disabled(busy),
+                ),
+        );
+
     deferred(
         anchored()
             .position(menu.position)
             .anchor(Anchor::TopLeft)
             .snap_to_window_with_margin(px(8.))
-            .child(
-                v_flex()
-                    .id("server-rail-context-menu")
-                    .w(POPOVER_WIDTH)
-                    .popover_style(cx)
-                    .p_2()
-                    .gap_2()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(move |event, _, cx| {
-                        // Guard against same-event dismissal when right-clicking another server
-                        // tile already opened a replacement menu at `event.position`.
-                        if event.button == MouseButton::Right
-                            && store_out
-                                .read(cx)
-                                .server_menu()
-                                .is_some_and(|active| active.position == event.position)
-                        {
-                            return;
-                        }
-                        with_store(&store_out, cx, |s, cx| s.close_server_menu(cx));
-                    })
-                    .child(
-                        h_flex()
-                            .px_2p5()
-                            .py_1()
-                            .items_center()
-                            .gap_2p5()
-                            .child(server_icon_view(
-                                &display_name,
-                                menu_icon_image,
-                                ui_px(32., cx),
-                                cx.theme().secondary,
-                                cx.theme().secondary_foreground,
-                            ))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .min_w_0()
-                                                    .line_height(ui_rem(20.))
-                                                    .truncate()
-                                                    .text_sm()
-                                                    .font_semibold()
-                                                    .child(display_name),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .child(server_transport_badge(&profile.card)),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .line_height(ui_rem(16.))
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(endpoint),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(hover_context_menu_button(
-                                "srv-ctx-copy-card",
-                                HoverButtonKind::Ghost,
-                                IconName::Copy,
-                                t!("app.server_menu.copy_card"),
-                                false,
-                                move |btn| {
-                                    btn.on_click(move |_, window, cx| {
-                                        with_store(&store_copy, cx, |s, cx| {
-                                            s.close_server_menu(cx)
-                                        });
-                                        AppStore::copy_text(card_url.clone(), window, cx);
-                                    })
-                                },
-                            ))
-                            .child(
-                                hover_context_menu_button(
-                                    "srv-ctx-edit-card",
-                                    HoverButtonKind::Ghost,
-                                    IconName::Pencil,
-                                    t!("app.server_menu.edit_connection"),
-                                    false,
-                                    move |btn| {
-                                        btn.on_click(move |_, window, cx| {
-                                            with_store(&store_edit, cx, |s, cx| {
-                                                s.close_server_menu(cx)
-                                            });
-                                            open_edit_server_dialog(
-                                                store_edit.clone(),
-                                                profile_for_edit.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    },
-                                )
-                                .disabled(busy),
-                            )
-                            .when(is_authenticated, |list| {
-                                list.child(
-                                    hover_context_menu_button(
-                                        "srv-ctx-logout",
-                                        HoverButtonKind::Ghost,
-                                        IconName::LogOut,
-                                        t!("app.server_menu.logout"),
-                                        logging_out,
-                                        move |btn| {
-                                            btn.on_click(move |_, window, cx| {
-                                                let sid = server_id_logout.clone();
-                                                with_store(&store_logout, cx, |s, cx| {
-                                                    s.close_server_menu(cx);
-                                                    s.logout_server(sid, window, cx);
-                                                });
-                                            })
-                                        },
-                                    )
-                                    .disabled(busy && !logging_out),
-                                )
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_0p5()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(
-                                hover_context_menu_button(
-                                    "srv-ctx-remove",
-                                    HoverButtonKind::Ghost,
-                                    IconName::Trash,
-                                    t!("app.server_menu.remove_server"),
-                                    false,
-                                    move |btn| {
-                                        btn.on_click(move |_, window, cx| {
-                                            with_store(&store_remove, cx, |s, cx| {
-                                                s.close_server_menu(cx)
-                                            });
-                                            let sid = server_id_remove.clone();
-                                            let store_confirm = store_remove.clone();
-                                            open_confirm_dialog(
-                                                store_remove.clone(),
-                                                PendingOp::RemoveServer(sid.clone()),
-                                                "confirm-remove-server",
-                                                t!("app.confirm.remove_server_title"),
-                                                Some(display_name_remove.clone().into()),
-                                                t!("app.confirm.remove_server_desc"),
-                                                t!("app.server_menu.remove_server"),
-                                                move |window, cx| {
-                                                    let sid = sid.clone();
-                                                    with_store(&store_confirm, cx, |s, cx| {
-                                                        s.remove_server(sid, true, window, cx);
-                                                    });
-                                                },
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                    },
-                                )
-                                .disabled(busy),
-                            ),
-                    ),
-            ),
+            .child(animate_popover_enter(
+                ("server-context-menu-enter", menu_seq),
+                PopoverEnterDirection::Down,
+                menu_surface,
+                cx,
+            )),
     )
     .with_priority(1)
     .into_any_element()
@@ -766,7 +767,7 @@ fn render_zephyrpass_account_popover(
 
     if let Some(issuer) = pending_login_issuer {
         let store_cancel = store.clone();
-        return v_flex()
+        let surface = v_flex()
             .id("rail-zephyrpass-popover")
             .w(ZEPHYRPASS_POPOVER_WIDTH)
             .popover_style(cx)
@@ -818,14 +819,20 @@ fn render_zephyrpass_account_popover(
                             })
                         },
                     )),
-            )
-            .into_any_element();
+            );
+        return animate_popover_enter(
+            "rail-zephyrpass-popover-enter",
+            PopoverEnterDirection::Right,
+            surface,
+            cx,
+        )
+        .into_any_element();
     }
 
     if sessions.is_empty() {
         let store_login = store.clone();
         let store_settings = store.clone();
-        return v_flex()
+        let surface = v_flex()
             .id("rail-zephyrpass-popover")
             .w(ZEPHYRPASS_POPOVER_WIDTH)
             .popover_style(cx)
@@ -919,8 +926,14 @@ fn render_zephyrpass_account_popover(
                             })
                         },
                     )),
-            )
-            .into_any_element();
+            );
+        return animate_popover_enter(
+            "rail-zephyrpass-popover-enter",
+            PopoverEnterDirection::Right,
+            surface,
+            cx,
+        )
+        .into_any_element();
     }
 
     let multi_session = sessions.len() > 1;
@@ -930,232 +943,244 @@ fn render_zephyrpass_account_popover(
         state.is_pending(&PendingOp::CloudSyncNow) || sync_status.phase == CloudSyncPhase::Syncing;
     let store_default_login = store.clone();
     let max_popover_h = (window.viewport_size().height - px(24.)).max(px(200.));
-    v_flex()
+    let surface = v_flex()
         .id("rail-zephyrpass-popover")
         .w(ZEPHYRPASS_POPOVER_WIDTH)
-        .max_h(max_popover_h)
-        .overflow_y_scrollbar()
         .popover_style(cx)
-        .p_2()
-        .gap_2()
-        .children(sessions.into_iter().enumerate().map(|(idx, sess)| {
-            let issuer = sess.issuer.clone();
-            let issuer_key = issuer.trim().trim_end_matches('/').to_owned();
-            let show_issuer = multi_session || issuer_key != default_key;
-            let logging_out = state.is_pending(&PendingOp::ZephyrPassLogout(issuer_key));
-            let avatar_image = state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
-            let missing_scope = !sess.has_services_scope;
-            let is_primary = idx == 0;
-            let needs_sync_scope = is_primary
-                && cloud_sync_enabled
-                && (!sess.has_sync_scope || sync_status.phase == CloudSyncPhase::ScopeRequired);
-            let show_sync_now = is_primary && cloud_sync_enabled && !needs_sync_scope;
-
-            let store_reauth = store.clone();
-            let store_sync = store.clone();
-            let store_auth_sync = store.clone();
-            let store_settings = store.clone();
-            let store_manage = store.clone();
-            let store_logout = store.clone();
-            let issuer_reauth = issuer.clone();
-            let issuer_manage = issuer.clone();
-            let issuer_logout = issuer;
-
+        .child(
             v_flex()
+                .w_full()
+                .max_h(max_popover_h)
+                .overflow_y_scrollbar()
+                .p_2()
                 .gap_2()
-                .when(idx > 0, |col| {
-                    col.pt_2().border_t_1().border_color(cx.theme().border)
-                })
-                .child(
-                    h_flex()
-                        .px_2p5()
-                        .py_1()
-                        .items_center()
-                        .gap_2p5()
-                        .child(user_avatar(
-                            &sess.profile.nickname,
-                            avatar_image,
-                            Size::Size(ui_px(32., cx)),
-                            cx,
-                        ))
+                .children(sessions.into_iter().enumerate().map(|(idx, sess)| {
+                    let issuer = sess.issuer.clone();
+                    let issuer_key = issuer.trim().trim_end_matches('/').to_owned();
+                    let show_issuer = multi_session || issuer_key != default_key;
+                    let logging_out = state.is_pending(&PendingOp::ZephyrPassLogout(issuer_key));
+                    let avatar_image =
+                        state.zephyrpass_avatar_source(sess.profile.avatar_url.as_deref());
+                    let missing_scope = !sess.has_services_scope;
+                    let is_primary = idx == 0;
+                    let needs_sync_scope = is_primary
+                        && cloud_sync_enabled
+                        && (!sess.has_sync_scope
+                            || sync_status.phase == CloudSyncPhase::ScopeRequired);
+                    let show_sync_now = is_primary && cloud_sync_enabled && !needs_sync_scope;
+
+                    let store_reauth = store.clone();
+                    let store_sync = store.clone();
+                    let store_auth_sync = store.clone();
+                    let store_settings = store.clone();
+                    let store_manage = store.clone();
+                    let store_logout = store.clone();
+                    let issuer_reauth = issuer.clone();
+                    let issuer_manage = issuer.clone();
+                    let issuer_logout = issuer;
+
+                    v_flex()
+                        .gap_2()
+                        .when(idx > 0, |col| {
+                            col.pt_2().border_t_1().border_color(cx.theme().border)
+                        })
+                        .child(
+                            h_flex()
+                                .px_2p5()
+                                .py_1()
+                                .items_center()
+                                .gap_2p5()
+                                .child(user_avatar(
+                                    &sess.profile.nickname,
+                                    avatar_image,
+                                    Size::Size(ui_px(32., cx)),
+                                    cx,
+                                ))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .line_height(ui_rem(20.))
+                                                .truncate()
+                                                .text_sm()
+                                                .font_semibold()
+                                                .child(sess.profile.nickname),
+                                        )
+                                        .child(
+                                            div()
+                                                .line_height(ui_rem(16.))
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(format!("@{}", sess.profile.username)),
+                                        )
+                                        .when(show_issuer, |col| {
+                                            col.child(
+                                                div()
+                                                    .line_height(ui_rem(16.))
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(display_issuer_host(&issuer_manage)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .when(missing_scope, |col| {
+                            col.child(div().px_2p5().child(inline_notice(
+                                IconName::TriangleAlert,
+                                cx.theme().warning,
+                                t!("app.error.zephyrpass_insufficient_scope"),
+                            )))
+                        })
                         .child(
                             v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .line_height(ui_rem(20.))
-                                        .truncate()
-                                        .text_sm()
-                                        .font_semibold()
-                                        .child(sess.profile.nickname),
-                                )
-                                .child(
-                                    div()
-                                        .line_height(ui_rem(16.))
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(format!("@{}", sess.profile.username)),
-                                )
-                                .when(show_issuer, |col| {
-                                    col.child(
-                                        div()
-                                            .line_height(ui_rem(16.))
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(display_issuer_host(&issuer_manage)),
-                                    )
-                                }),
-                        ),
-                )
-                .when(missing_scope, |col| {
-                    col.child(div().px_2p5().child(inline_notice(
-                        IconName::TriangleAlert,
-                        cx.theme().warning,
-                        t!("app.error.zephyrpass_insufficient_scope"),
-                    )))
-                })
-                .child(
-                    v_flex()
-                        .gap_0p5()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .when(missing_scope, |list| {
-                            list.child(hover_context_menu_button(
-                                ("rail-zp-reauth", idx),
+                                .gap_0p5()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .when(missing_scope, |list| {
+                                    list.child(hover_context_menu_button(
+                                        ("rail-zp-reauth", idx),
+                                        HoverButtonKind::Ghost,
+                                        IconName::KeyRound,
+                                        t!("app.onboarding.zephyrpass_reauthorize"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                let iss = issuer_reauth.clone();
+                                                with_store(&store_reauth, cx, |s, cx| {
+                                                    s.start_zephyrpass_login(iss, window, cx);
+                                                });
+                                            })
+                                        },
+                                    ))
+                                })
+                                .when(needs_sync_scope, |list| {
+                                    list.child(hover_context_menu_button(
+                                        ("rail-zp-auth-sync", idx),
+                                        HoverButtonKind::Ghost,
+                                        IconName::KeyRound,
+                                        t!("app.personal_settings.zp_authorize_sync"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                with_store(&store_auth_sync, cx, |s, cx| {
+                                                    s.authorize_zephyrpass_sync(true, window, cx);
+                                                });
+                                            })
+                                        },
+                                    ))
+                                })
+                                .when(show_sync_now, |list| {
+                                    list.child(hover_context_menu_button(
+                                        ("rail-zp-sync-now", idx),
+                                        HoverButtonKind::Ghost,
+                                        IconName::RefreshCw,
+                                        t!("app.personal_settings.zp_sync_now"),
+                                        syncing_now,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                with_store(&store_sync, cx, |s, cx| {
+                                                    s.sync_cloud_now(true, window, cx);
+                                                });
+                                            })
+                                        },
+                                    ))
+                                })
+                                .when(is_primary, |list| {
+                                    list.child(hover_context_menu_button(
+                                        "rail-zp-open-settings",
+                                        HoverButtonKind::Ghost,
+                                        IconName::Settings,
+                                        t!("app.rail.zephyrpass_settings"),
+                                        false,
+                                        move |btn| {
+                                            btn.on_click(move |_, _, cx| {
+                                                with_store(&store_settings, cx, |s, cx| {
+                                                    s.close_zephyrpass_menu(cx);
+                                                    s.set_overlay(
+                                                        ActiveOverlay::AppSettings(
+                                                            AppSettingsTab::ZephyrPass,
+                                                        ),
+                                                        cx,
+                                                    );
+                                                });
+                                            })
+                                        },
+                                    ))
+                                })
+                                .child(hover_context_menu_button(
+                                    ("rail-zp-manage", idx),
+                                    HoverButtonKind::Ghost,
+                                    IconName::Globe,
+                                    t!("app.account_settings.manage_on_zephyrpass"),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            let target = issuer_manage.clone();
+                                            with_store(&store_manage, cx, |s, cx| {
+                                                s.close_zephyrpass_menu(cx);
+                                                s.open_external_url(&target, window, cx);
+                                            });
+                                        })
+                                    },
+                                ))
+                                .child(hover_context_menu_button(
+                                    ("rail-zp-signout", idx),
+                                    HoverButtonKind::Ghost,
+                                    IconName::LogOut,
+                                    t!("app.account_settings.sign_out_zephyrpass"),
+                                    logging_out,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            let iss = issuer_logout.clone();
+                                            with_store(&store_logout, cx, |s, cx| {
+                                                s.logout_zephyrpass(iss, window, cx);
+                                            });
+                                        })
+                                    },
+                                )),
+                        )
+                }))
+                .when(!has_default_session, |col| {
+                    col.child(
+                        v_flex()
+                            .gap_0p5()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(hover_context_menu_button(
+                                "rail-zp-sign-in-default",
                                 HoverButtonKind::Ghost,
                                 IconName::KeyRound,
-                                t!("app.onboarding.zephyrpass_reauthorize"),
+                                t!("app.onboarding.sign_in_with_zephyrpass"),
                                 false,
                                 move |btn| {
                                     btn.on_click(move |_, window, cx| {
-                                        let iss = issuer_reauth.clone();
-                                        with_store(&store_reauth, cx, |s, cx| {
-                                            s.start_zephyrpass_login(iss, window, cx);
-                                        });
-                                    })
-                                },
-                            ))
-                        })
-                        .when(needs_sync_scope, |list| {
-                            list.child(hover_context_menu_button(
-                                ("rail-zp-auth-sync", idx),
-                                HoverButtonKind::Ghost,
-                                IconName::KeyRound,
-                                t!("app.personal_settings.zp_authorize_sync"),
-                                false,
-                                move |btn| {
-                                    btn.on_click(move |_, window, cx| {
-                                        with_store(&store_auth_sync, cx, |s, cx| {
-                                            s.authorize_zephyrpass_sync(true, window, cx);
-                                        });
-                                    })
-                                },
-                            ))
-                        })
-                        .when(show_sync_now, |list| {
-                            list.child(hover_context_menu_button(
-                                ("rail-zp-sync-now", idx),
-                                HoverButtonKind::Ghost,
-                                IconName::RefreshCw,
-                                t!("app.personal_settings.zp_sync_now"),
-                                syncing_now,
-                                move |btn| {
-                                    btn.on_click(move |_, window, cx| {
-                                        with_store(&store_sync, cx, |s, cx| {
-                                            s.sync_cloud_now(true, window, cx);
-                                        });
-                                    })
-                                },
-                            ))
-                        })
-                        .when(is_primary, |list| {
-                            list.child(hover_context_menu_button(
-                                "rail-zp-open-settings",
-                                HoverButtonKind::Ghost,
-                                IconName::Settings,
-                                t!("app.rail.zephyrpass_settings"),
-                                false,
-                                move |btn| {
-                                    btn.on_click(move |_, _, cx| {
-                                        with_store(&store_settings, cx, |s, cx| {
-                                            s.close_zephyrpass_menu(cx);
-                                            s.set_overlay(
-                                                ActiveOverlay::AppSettings(
-                                                    AppSettingsTab::ZephyrPass,
-                                                ),
+                                        with_store(&store_default_login, cx, |s, cx| {
+                                            s.start_zephyrpass_login(
+                                                DEFAULT_ZEPHYRPASS_ISSUER.to_owned(),
+                                                window,
                                                 cx,
                                             );
                                         });
                                     })
                                 },
-                            ))
-                        })
-                        .child(hover_context_menu_button(
-                            ("rail-zp-manage", idx),
-                            HoverButtonKind::Ghost,
-                            IconName::Globe,
-                            t!("app.account_settings.manage_on_zephyrpass"),
-                            false,
-                            move |btn| {
-                                btn.on_click(move |_, window, cx| {
-                                    let target = issuer_manage.clone();
-                                    with_store(&store_manage, cx, |s, cx| {
-                                        s.close_zephyrpass_menu(cx);
-                                        s.open_external_url(&target, window, cx);
-                                    });
-                                })
-                            },
-                        ))
-                        .child(hover_context_menu_button(
-                            ("rail-zp-signout", idx),
-                            HoverButtonKind::Ghost,
-                            IconName::LogOut,
-                            t!("app.account_settings.sign_out_zephyrpass"),
-                            logging_out,
-                            move |btn| {
-                                btn.on_click(move |_, window, cx| {
-                                    let iss = issuer_logout.clone();
-                                    with_store(&store_logout, cx, |s, cx| {
-                                        s.logout_zephyrpass(iss, window, cx);
-                                    });
-                                })
-                            },
-                        )),
-                )
-        }))
-        .when(!has_default_session, |col| {
-            col.child(
-                v_flex()
-                    .gap_0p5()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(hover_context_menu_button(
-                        "rail-zp-sign-in-default",
-                        HoverButtonKind::Ghost,
-                        IconName::KeyRound,
-                        t!("app.onboarding.sign_in_with_zephyrpass"),
-                        false,
-                        move |btn| {
-                            btn.on_click(move |_, window, cx| {
-                                with_store(&store_default_login, cx, |s, cx| {
-                                    s.start_zephyrpass_login(
-                                        DEFAULT_ZEPHYRPASS_ISSUER.to_owned(),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            })
-                        },
-                    )),
-            )
-        })
-        .into_any_element()
+                            )),
+                    )
+                }),
+        );
+    animate_popover_enter(
+        "rail-zephyrpass-popover-enter",
+        PopoverEnterDirection::Right,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 #[cfg(test)]

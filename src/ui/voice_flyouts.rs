@@ -9,7 +9,9 @@ use crate::ui::components::{
     hover_surface, lerp_oklab, noise_suppression_label, noise_suppression_short_label, status_dot,
     volume_slider_header,
 };
-use crate::ui::tokens::{POPOVER_WIDTH, tabular_numerals, ui_rem};
+use crate::ui::tokens::{
+    POPOVER_WIDTH, PopoverEnterDirection, animate_popover_enter, tabular_numerals, ui_rem,
+};
 use client_core::model::{
     CongestionLevel, DesktopAudioSourceEntry, DesktopAudioSourceKind, LocalAiNoiseSuppressionMode,
     LocalInputMode, LocalNoiseSuppressionLevel, MAX_AUDIO_VOLUME_PERCENT,
@@ -317,7 +319,7 @@ pub fn render_mic_flyout(
     let is_ptt = audio.input_mode == LocalInputMode::PushToTalk;
 
     let list_max_h = flyout_list_max_h(208., 310., window);
-    v_flex()
+    let surface = v_flex()
         .id("capsule-mic-flyout")
         .w(POPOVER_WIDTH)
         .popover_style(cx)
@@ -433,8 +435,14 @@ pub fn render_mic_flyout(
                 },
                 cx,
             )
-        })
-        .into_any_element()
+        });
+    animate_popover_enter(
+        "capsule-mic-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 /// Renders the speaker hover flyout: output device radio list, audio settings jump button,
@@ -449,7 +457,7 @@ pub fn render_speaker_flyout(
     let output_devices = store.read(cx).output_devices().to_vec();
 
     let list_max_h = flyout_list_max_h(208., 310., window);
-    v_flex()
+    let surface = v_flex()
         .id("capsule-speaker-flyout")
         .w(POPOVER_WIDTH)
         .popover_style(cx)
@@ -508,8 +516,14 @@ pub fn render_speaker_flyout(
                 }
             },
             cx,
-        ))
-        .into_any_element()
+        ));
+    animate_popover_enter(
+        "capsule-speaker-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 /// Renders the click-triggered desktop audio source picker: selectable audio sources with icons,
@@ -543,7 +557,7 @@ pub fn render_desktop_audio_flyout(
 
     let quick_list_max_h = flyout_list_max_h(240., 340., window);
     let submenu_list_max_h = flyout_list_max_h(280., 180., window);
-    v_flex()
+    let surface = v_flex()
         .id("capsule-desktop-flyout")
         .w(POPOVER_WIDTH)
         .popover_style(cx)
@@ -835,14 +849,20 @@ pub fn render_desktop_audio_flyout(
                                                             });
                                                         }
                                                     })
-                                                    .child(
+                                                    .child(animate_popover_enter(
+                                                        "desk-other-submenu-enter",
+                                                        PopoverEnterDirection::Right,
                                                         v_flex()
+                                                            .id("desk-other-submenu")
                                                             .w(POPOVER_WIDTH)
-                                                            .max_h(submenu_list_max_h)
-                                                            .overflow_y_scrollbar()
                                                             .popover_style(cx)
-                                                            .p_2()
-                                                            .gap_0p5()
+                                                            .child(
+                                                                v_flex()
+                                                                    .w_full()
+                                                                    .max_h(submenu_list_max_h)
+                                                                    .overflow_y_scrollbar()
+                                                                    .p_2()
+                                                                    .gap_0p5()
                                                             .when(fallback_windows.is_empty(), |menu| {
                                                                 menu.child(
                                                                     div()
@@ -947,7 +967,9 @@ pub fn render_desktop_audio_flyout(
                                                                         })
                                                                     }),
                                                             ),
-                                                    ),
+                                                            ),
+                                                        cx,
+                                                    )),
                                             ),
                                     )
                                     .with_priority(2),
@@ -994,8 +1016,14 @@ pub fn render_desktop_audio_flyout(
                         })
                 },
             ))
-        })
-        .into_any_element()
+        });
+    animate_popover_enter(
+        "capsule-desktop-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 // Wider popover width accommodating bidirectional (`↑ up • ↓ down`) telemetry readouts on a
@@ -1048,7 +1076,7 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
             )
     };
 
-    v_flex()
+    let surface = v_flex()
         .id("capsule-signal-flyout")
         .w(SIGNAL_FLYOUT_WIDTH)
         .popover_style(cx)
@@ -1098,8 +1126,14 @@ pub fn render_signal_flyout(stats: &VoiceStats, encrypted: bool, cx: &App) -> An
                         t!("app.voice.unencrypted_plain").to_string()
                     },
                 )),
-        )
-        .into_any_element()
+        );
+    animate_popover_enter(
+        "capsule-signal-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 // Renders a muted section heading inside a voice bar flyout.
@@ -1250,7 +1284,7 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
         RecordingPhase::Idle => None,
     };
 
-    v_flex()
+    let surface = v_flex()
         .id("capsule-record-flyout")
         .w(POPOVER_WIDTH)
         .popover_style(cx)
@@ -1372,8 +1406,14 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
                         }
                     },
                 )),
-        )
-        .into_any_element()
+        );
+    animate_popover_enter(
+        "capsule-record-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 /// Renders the audio enhancement hover flyout: AI noise cancellation featured block,
@@ -1381,7 +1421,7 @@ pub fn render_record_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
 pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> AnyElement {
     let audio = store.read(cx).local_audio().clone();
 
-    v_flex()
+    let surface = v_flex()
         .id("capsule-audio-proc-flyout")
         .w(POPOVER_WIDTH)
         .popover_style(cx)
@@ -1435,8 +1475,14 @@ pub fn render_audio_processing_flyout(store: &Entity<AppStore>, cx: &App) -> Any
             "audio-proc-more-settings",
             store,
             cx,
-        ))
-        .into_any_element()
+        ));
+    animate_popover_enter(
+        "capsule-audio-proc-flyout-enter",
+        PopoverEnterDirection::Up,
+        surface,
+        cx,
+    )
+    .into_any_element()
 }
 
 // Renders the 4-tier AI noise suppression segmented selector inside the audio flyout.

@@ -12,11 +12,12 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, Rems, SharedString, Styled as _, div,
-    px, rems,
+    Animation, AnimationExt as _, App, BoxShadow, Div, ElementId, FontFeatures, Hsla, IntoElement,
+    ParentElement as _, Pixels, Rems, SharedString, Styled, div, hsla, point, px, rems,
 };
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 // ---------------------------------------------------------------------------
 // UI Scale Primitives
@@ -340,6 +341,95 @@ pub fn modal_card(width: Rems, cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
+/// Directional slide axis for floating popover and context-menu entrance animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopoverEnterDirection {
+    /// Slides smoothly downward into place (cursor-anchored right-click context menus).
+    Down,
+    /// Slides smoothly upward into place (bottom-anchored voice control flyouts).
+    Up,
+    /// Slides smoothly rightward into place (rail account popovers and cascading submenus).
+    Right,
+}
+
+/// Duration for floating popover and context-menu entrance animations (`150ms`), matching
+/// `gpui-kit`'s native dropdown entrance cadence.
+const POPOVER_ENTER_DURATION: Duration = Duration::from_millis(150);
+
+/// Base slide distance (`6px` at 100% UI scale) for popover entrance animations.
+///
+/// Stays inside the `8px` `snap_to_window_with_margin` gutter so edge-clamped menus never clip
+/// against window edges on their opening frames.
+const POPOVER_ENTER_TRAVEL_PX: f32 = 6.0;
+
+// Mirrors `gpui-component`'s `popover_style` hairline ring (`foreground` @ 10% alpha) and compact
+// `shadow-md` elevation scaled by `strength` (`0.0..=1.0`). Animating shadow ink alongside opacity
+// prevents GPUI's uncomposited drop shadow from bleeding through the panel as a dark slab mid-fade.
+fn popover_surface_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
+    let strength = strength.clamp(0.0, 1.0);
+    let ink = hsla(0.0, 0.0, 0.0, 0.1 * strength);
+    vec![
+        BoxShadow {
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(1.0),
+            inset: false,
+            color: ring.alpha(ring.a * strength),
+        },
+        BoxShadow {
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(3.0),
+            spread_radius: px(-1.0),
+            inset: false,
+            color: ink,
+        },
+        BoxShadow {
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(2.0),
+            spread_radius: px(-2.0),
+            inset: false,
+            color: ink,
+        },
+    ]
+}
+
+/// Wraps a `.popover_style(cx)` floating surface with a crisp `150ms` fade + directional slide
+/// entrance animation using `Theme::motion_tokens().easing_enter`, ramping shadow alpha cubically
+/// (`delta^3`) so resting elevation matches `.popover_style(cx)` identically without mid-fade bleed.
+///
+/// Callers must apply `.popover_style(cx)` directly on `surface` (never on an inner `Scrollable`,
+/// whose rectangular overflow clip slices off the 1px outer ring and leaves corner artifacts).
+pub fn animate_popover_enter<I, E>(
+    id: I,
+    direction: PopoverEnterDirection,
+    surface: E,
+    cx: &App,
+) -> impl IntoElement + use<I, E>
+where
+    I: Into<ElementId>,
+    E: IntoElement + Styled + 'static,
+{
+    let ring = cx.theme().foreground.alpha(0.1);
+    let easing = cx.theme().motion_tokens().easing_enter.clone();
+    let travel = POPOVER_ENTER_TRAVEL_PX * ui_scale_factor(cx);
+    surface.with_animation(
+        id,
+        Animation::new(POPOVER_ENTER_DURATION)
+            .with_easing(move |t| easing.sample(t).clamp(0.0, 1.0)),
+        move |surface, delta| {
+            let remaining = travel * (1.0 - delta);
+            let positioned = match direction {
+                PopoverEnterDirection::Down => surface.top(px(-remaining)),
+                PopoverEnterDirection::Up => surface.top(px(remaining)),
+                PopoverEnterDirection::Right => surface.left(px(-remaining)),
+            };
+            positioned
+                .opacity(delta)
+                .shadow(popover_surface_shadow(ring, delta * delta * delta))
+        },
+    )
+}
+
 /// Renders a unified two-column settings row with a `text_sm` (`14px`, weight `400`) title,
 /// an optional `text_xs` (`12px`, `muted_foreground`) description, and a right-aligned control.
 ///
@@ -458,5 +548,22 @@ mod tests {
             assert!(f32::from(dialog_select_menu_max_h_for_rem(rem)) <= 240.0);
             assert!(f32::from(settings_select_menu_max_h_for_rem(rem)) <= 300.0);
         }
+    }
+
+    #[test]
+    fn popover_surface_shadow_ramps_cleanly_from_invisible_to_resting_popover_ring() {
+        let ring = hsla(0.6, 0.2, 0.1, 0.1);
+        let start = popover_surface_shadow(ring, 0.0);
+        let mid = popover_surface_shadow(ring, 0.5);
+        let rest = popover_surface_shadow(ring, 1.0);
+        let clamped = popover_surface_shadow(ring, 2.5);
+
+        assert_eq!(start.len(), 3);
+        assert_eq!(start[0].color.a, 0.0);
+        assert_eq!(start[1].color.a, 0.0);
+        assert!(mid[0].color.a > 0.0 && mid[0].color.a < rest[0].color.a);
+        assert!((rest[0].color.a - 0.1).abs() < 1e-6);
+        assert!((rest[1].color.a - 0.1).abs() < 1e-6);
+        assert_eq!(clamped[0].color.a, rest[0].color.a);
     }
 }

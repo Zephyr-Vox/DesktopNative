@@ -10,7 +10,9 @@ use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
     open_rename_member_dialog,
 };
-use crate::ui::tokens::{POPOVER_WIDTH, ui_px, ui_rem};
+use crate::ui::tokens::{
+    POPOVER_WIDTH, PopoverEnterDirection, animate_popover_enter, ui_px, ui_rem,
+};
 use client_core::model::{
     ActivityPrivacy, AuthSource, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
     ServerSnapshot, SnowflakeId,
@@ -411,283 +413,331 @@ pub fn render_member_context_menu(
     let store_kick = store.clone();
     let store_ban = store.clone();
 
+    let menu_seq = store.read(cx).context_menu_seq();
     let max_menu_h = (window.viewport_size().height - px(24.)).max(px(200.));
-    deferred(
-        anchored()
-            .position(menu.position)
-            .anchor(Anchor::TopLeft)
-            .snap_to_window_with_margin(px(8.))
-            .child(
-                v_flex()
-                    .id("member-context-menu")
-                    .w(POPOVER_WIDTH)
-                    .max_h(max_menu_h)
-                    .overflow_y_scrollbar()
-                    .popover_style(cx)
-                    .p_3()
-                    .gap_2p5()
-                    .occlude()
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down_out(move |event, _, cx| {
-                        // Guard against same-event dismissal when clicking a different
-                        // member row already opened a replacement menu at `event.position`.
-                        if matches!(event.button, MouseButton::Left | MouseButton::Right)
-                            && store_out
-                                .read(cx)
-                                .member_menu()
-                                .is_some_and(|active| active.position == event.position)
-                        {
-                            return;
-                        }
-                        with_store(&store_out, cx, |s, cx| s.close_member_menu(cx));
+    let menu_surface = v_flex()
+        .id("member-context-menu")
+        .w(POPOVER_WIDTH)
+        .popover_style(cx)
+        .occlude()
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(move |event, _, cx| {
+            // Guard against same-event dismissal when clicking a different
+            // member row already opened a replacement menu at `event.position`.
+            if matches!(event.button, MouseButton::Left | MouseButton::Right)
+                && store_out
+                    .read(cx)
+                    .member_menu()
+                    .is_some_and(|active| active.position == event.position)
+            {
+                return;
+            }
+            with_store(&store_out, cx, |s, cx| s.close_member_menu(cx));
+        })
+        .child(
+            // Keep scrolling strictly inside an unstyled inner viewport so `Scrollable`'s
+            // rectangular overflow clip never slices off the outer `.popover_style(cx)` ring
+            // or leaves clipped shadow artifacts at the rounded corners.
+            v_flex()
+                .w_full()
+                .max_h(max_menu_h)
+                .overflow_y_scrollbar()
+                .id(("member-context-menu-scroll", menu_seq))
+                .p_3()
+                .gap_2p5()
+                .child({
+                    let avatar_el = if menu.show_directory_details {
+                        avatar_with_status(
+                            &nick,
+                            avatar_image,
+                            Size::Size(ui_px(36., cx)),
+                            Some(status),
+                            SpeakingRing::None,
+                            cx,
+                        )
+                        .into_any_element()
+                    } else {
+                        avatar_with_status(
+                            &nick,
+                            avatar_image,
+                            Size::Small,
+                            None,
+                            speaking_ring,
+                            cx,
+                        )
+                        .speaking_id(("member-menu-avatar", uid.raw() as u64))
+                        .into_any_element()
+                    };
+                    h_flex().items_center().gap_2p5().child(avatar_el).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .line_height(ui_rem(20.))
+                                            .truncate()
+                                            .text_sm()
+                                            .font_semibold()
+                                            .child(nick),
+                                    )
+                                    .when_some(primary_role, |row, (role_key, role_name)| {
+                                        row.child(
+                                            compact_role_tag(&role_key, role_name).flex_shrink_0(),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .line_height(ui_rem(16.))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(presence_label(status)),
+                            ),
+                    )
+                })
+                .when_some(act_text, |card, text| {
+                    card.child(if is_private_act {
+                        IconLabel::new(IconName::EyeOff, text)
+                            .xsmall()
+                            .color(cx.theme().muted_foreground)
+                            .no_truncate()
+                            .into_any_element()
+                    } else {
+                        div()
+                            .line_height(ui_rem(16.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(text)
+                            .into_any_element()
                     })
-                    .child({
-                        let avatar_el = if menu.show_directory_details {
-                            avatar_with_status(
-                                &nick,
-                                avatar_image,
-                                Size::Size(ui_px(36., cx)),
-                                Some(status),
-                                SpeakingRing::None,
-                                cx,
-                            )
-                            .into_any_element()
-                        } else {
-                            avatar_with_status(
-                                &nick,
-                                avatar_image,
-                                Size::Small,
-                                None,
-                                speaking_ring,
-                                cx,
-                            )
-                            .speaking_id(("member-menu-avatar", uid.raw() as u64))
-                            .into_any_element()
-                        };
-                        h_flex().items_center().gap_2p5().child(avatar_el).child(
+                })
+                .when(menu.show_directory_details, |card| {
+                    card.when_some(voice_ch_info, |card, (ch_id, ch_name)| {
+                        card.child(
                             v_flex()
-                                .flex_1()
-                                .min_w_0()
+                                .gap_1p5()
+                                .pt_2p5()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
                                 .child(
                                     h_flex()
-                                        .w_full()
-                                        .min_w_0()
+                                        .justify_between()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap_2()
                                         .child(
                                             div()
+                                                .flex_1()
                                                 .min_w_0()
-                                                .line_height(ui_rem(20.))
+                                                .line_height(ui_rem(16.))
                                                 .truncate()
-                                                .text_sm()
-                                                .font_semibold()
-                                                .child(nick),
+                                                .text_xs()
+                                                .text_color(cx.theme().success)
+                                                .child(format!(
+                                                    "{}: {ch_name}",
+                                                    t!("app.members.in_voice_channel")
+                                                )),
                                         )
-                                        .when_some(primary_role, |row, (role_key, role_name)| {
-                                            row.child(
-                                                compact_role_tag(&role_key, role_name)
-                                                    .flex_shrink_0(),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .line_height(ui_rem(16.))
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(presence_label(status)),
+                                        .child(hover_button(
+                                            ("ctx-jump-ch", ch_id.raw() as u64),
+                                            HoverButtonKind::Outline,
+                                            move |btn| {
+                                                btn.xsmall()
+                                                    .px_2()
+                                                    .flex_shrink_0()
+                                                    .label(t!("app.members.jump_to_channel"))
+                                                    .on_click(move |_, _, cx| {
+                                                        with_store(&store_jump, cx, |s, cx| {
+                                                            s.close_member_menu(cx);
+                                                            s.select_channel(Some(ch_id), cx);
+                                                        });
+                                                    })
+                                            },
+                                        )),
                                 ),
                         )
                     })
-                    .when_some(act_text, |card, text| {
-                        card.child(if is_private_act {
-                            IconLabel::new(IconName::EyeOff, text)
-                                .xsmall()
-                                .color(cx.theme().muted_foreground)
-                                .no_truncate()
-                                .into_any_element()
-                        } else {
-                            div()
-                                .line_height(ui_rem(16.))
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(text)
-                                .into_any_element()
-                        })
-                    })
-                    .when(menu.show_directory_details, |card| {
-                        card.when_some(voice_ch_info, |card, (ch_id, ch_name)| {
-                            card.child(
-                                v_flex()
-                                    .gap_1p5()
-                                    .pt_2p5()
-                                    .border_t_1()
-                                    .border_color(cx.theme().border)
-                                    .child(
-                                        h_flex()
-                                            .justify_between()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .line_height(ui_rem(16.))
-                                                    .truncate()
-                                                    .text_xs()
-                                                    .text_color(cx.theme().success)
-                                                    .child(format!(
-                                                        "{}: {ch_name}",
-                                                        t!("app.members.in_voice_channel")
-                                                    )),
-                                            )
-                                            .child(hover_button(
-                                                ("ctx-jump-ch", ch_id.raw() as u64),
-                                                HoverButtonKind::Outline,
-                                                move |btn| {
-                                                    btn.xsmall()
-                                                        .px_2()
-                                                        .flex_shrink_0()
-                                                        .label(t!("app.members.jump_to_channel"))
-                                                        .on_click(move |_, _, cx| {
-                                                            with_store(&store_jump, cx, |s, cx| {
-                                                                s.close_member_menu(cx);
-                                                                s.select_channel(Some(ch_id), cx);
-                                                            });
-                                                        })
-                                                },
-                                            )),
-                                    ),
+                })
+                .when_some(audio_controls, |card, controls| {
+                    card.child(
+                        div()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(controls),
+                    )
+                })
+                .when(has_mgmt_actions, |card| {
+                    card.child(
+                        v_flex()
+                            .gap_0p5()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .when(can_rename_member, |list| {
+                                list.child(hover_context_menu_button(
+                                    "ctx-rename-member",
+                                    HoverButtonKind::Ghost,
+                                    IconName::Pencil,
+                                    t!("app.members.rename_action"),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store_rename, cx, |s, cx| {
+                                                s.close_member_menu(cx);
+                                            });
+                                            open_rename_member_dialog(
+                                                store_rename.clone(),
+                                                uid,
+                                                nick_for_rename.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    },
+                                ))
+                            })
+                            .when(can_assign_role, |list| {
+                                list.child(hover_context_menu_button(
+                                    "ctx-assign-role",
+                                    HoverButtonKind::Ghost,
+                                    IconName::Shield,
+                                    t!("app.members.assign_role_action"),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store_role, cx, |s, cx| {
+                                                s.close_member_menu(cx);
+                                            });
+                                            open_assign_role_dialog(
+                                                store_role.clone(),
+                                                uid,
+                                                nick_for_role.clone(),
+                                                default_scope,
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    },
+                                ))
+                            })
+                            .when(can_mute_member, |list| {
+                                list.child(hover_context_menu_button(
+                                    "ctx-mute-member",
+                                    HoverButtonKind::Ghost,
+                                    IconName::MicOff,
+                                    t!("app.members.mute_action"),
+                                    false,
+                                    move |btn| {
+                                        btn.on_click(move |_, window, cx| {
+                                            with_store(&store_mute, cx, |s, cx| {
+                                                s.close_member_menu(cx);
+                                            });
+                                            open_member_mute_dialog(
+                                                store_mute.clone(),
+                                                uid,
+                                                nick_for_mute.clone(),
+                                                default_scope,
+                                                window,
+                                                cx,
+                                            );
+                                        })
+                                    },
+                                ))
+                            }),
+                    )
+                })
+                .when(has_enforce_actions, |card| {
+                    card.child(
+                        v_flex()
+                            .gap_0p5()
+                            .pt_2p5()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .when_some(
+                                kick_channel_id.filter(|_| can_kick_member),
+                                |list, kick_ch_id| {
+                                    list.child(hover_context_menu_button(
+                                        "ctx-kick-member",
+                                        HoverButtonKind::Ghost,
+                                        IconName::UserMinus,
+                                        t!("app.server_settings.members.kick"),
+                                        member_busy,
+                                        move |btn| {
+                                            btn.on_click(move |_, window, cx| {
+                                                with_store(&store_kick, cx, |s, cx| {
+                                                    s.close_member_menu(cx);
+                                                });
+                                                let store_confirm = store_kick.clone();
+                                                open_confirm_dialog(
+                                                    store_kick.clone(),
+                                                    PendingOp::MemberAction(uid),
+                                                    "ctx-confirm-kick",
+                                                    t!("app.confirm.kick_member_title"),
+                                                    Some(nick_for_kick.clone().into()),
+                                                    t!("app.confirm.kick_member_desc"),
+                                                    t!("app.server_settings.members.kick"),
+                                                    move |window, cx| {
+                                                        with_store(&store_confirm, cx, |s, cx| {
+                                                            s.kick_channel_member(
+                                                                kick_ch_id, uid, true, window, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                    window,
+                                                    cx,
+                                                );
+                                            })
+                                        },
+                                    ))
+                                },
                             )
-                        })
-                    })
-                    .when_some(audio_controls, |card, controls| {
-                        card.child(
-                            div()
-                                .pt_2p5()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .child(controls),
-                        )
-                    })
-                    .when(has_mgmt_actions, |card| {
-                        card.child(
-                            v_flex()
-                                .gap_0p5()
-                                .pt_2p5()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .when(can_rename_member, |list| {
-                                    list.child(hover_context_menu_button(
-                                        "ctx-rename-member",
+                            .when(can_ban_member, |list| {
+                                list.child(
+                                    hover_context_menu_button(
+                                        "ctx-ban-member",
                                         HoverButtonKind::Ghost,
-                                        IconName::Pencil,
-                                        t!("app.members.rename_action"),
+                                        IconName::Ban,
+                                        if target_is_banned {
+                                            t!("app.server_settings.members.unban")
+                                        } else {
+                                            t!("app.server_settings.members.ban")
+                                        },
                                         false,
                                         move |btn| {
                                             btn.on_click(move |_, window, cx| {
-                                                with_store(&store_rename, cx, |s, cx| {
+                                                with_store(&store_ban, cx, |s, cx| {
                                                     s.close_member_menu(cx);
                                                 });
-                                                open_rename_member_dialog(
-                                                    store_rename.clone(),
-                                                    uid,
-                                                    nick_for_rename.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                        },
-                                    ))
-                                })
-                                .when(can_assign_role, |list| {
-                                    list.child(hover_context_menu_button(
-                                        "ctx-assign-role",
-                                        HoverButtonKind::Ghost,
-                                        IconName::Shield,
-                                        t!("app.members.assign_role_action"),
-                                        false,
-                                        move |btn| {
-                                            btn.on_click(move |_, window, cx| {
-                                                with_store(&store_role, cx, |s, cx| {
-                                                    s.close_member_menu(cx);
-                                                });
-                                                open_assign_role_dialog(
-                                                    store_role.clone(),
-                                                    uid,
-                                                    nick_for_role.clone(),
-                                                    default_scope,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                        },
-                                    ))
-                                })
-                                .when(can_mute_member, |list| {
-                                    list.child(hover_context_menu_button(
-                                        "ctx-mute-member",
-                                        HoverButtonKind::Ghost,
-                                        IconName::MicOff,
-                                        t!("app.members.mute_action"),
-                                        false,
-                                        move |btn| {
-                                            btn.on_click(move |_, window, cx| {
-                                                with_store(&store_mute, cx, |s, cx| {
-                                                    s.close_member_menu(cx);
-                                                });
-                                                open_member_mute_dialog(
-                                                    store_mute.clone(),
-                                                    uid,
-                                                    nick_for_mute.clone(),
-                                                    default_scope,
-                                                    window,
-                                                    cx,
-                                                );
-                                            })
-                                        },
-                                    ))
-                                }),
-                        )
-                    })
-                    .when(has_enforce_actions, |card| {
-                        card.child(
-                            v_flex()
-                                .gap_0p5()
-                                .pt_2p5()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .when_some(
-                                    kick_channel_id.filter(|_| can_kick_member),
-                                    |list, kick_ch_id| {
-                                        list.child(hover_context_menu_button(
-                                            "ctx-kick-member",
-                                            HoverButtonKind::Ghost,
-                                            IconName::UserMinus,
-                                            t!("app.server_settings.members.kick"),
-                                            member_busy,
-                                            move |btn| {
-                                                btn.on_click(move |_, window, cx| {
-                                                    with_store(&store_kick, cx, |s, cx| {
-                                                        s.close_member_menu(cx);
+                                                if target_is_banned {
+                                                    with_store(&store_ban, cx, |s, cx| {
+                                                        s.admin_set_banned(
+                                                            uid, false, false, window, cx,
+                                                        );
                                                     });
-                                                    let store_confirm = store_kick.clone();
+                                                } else {
+                                                    let store_confirm = store_ban.clone();
                                                     open_confirm_dialog(
-                                                        store_kick.clone(),
+                                                        store_ban.clone(),
                                                         PendingOp::MemberAction(uid),
-                                                        "ctx-confirm-kick",
-                                                        t!("app.confirm.kick_member_title"),
-                                                        Some(nick_for_kick.clone().into()),
-                                                        t!("app.confirm.kick_member_desc"),
-                                                        t!("app.server_settings.members.kick"),
+                                                        "ctx-confirm-ban",
+                                                        t!("app.confirm.ban_member_title"),
+                                                        Some(nick_for_ban.clone().into()),
+                                                        t!("app.confirm.ban_member_desc"),
+                                                        t!("app.server_settings.members.ban"),
                                                         move |window, cx| {
                                                             with_store(
                                                                 &store_confirm,
                                                                 cx,
                                                                 |s, cx| {
-                                                                    s.kick_channel_member(
-                                                                        kick_ch_id, uid, true,
-                                                                        window, cx,
+                                                                    s.admin_set_banned(
+                                                                        uid, true, true, window, cx,
                                                                     );
                                                                 },
                                                             );
@@ -695,69 +745,28 @@ pub fn render_member_context_menu(
                                                         window,
                                                         cx,
                                                     );
-                                                })
-                                            },
-                                        ))
-                                    },
-                                )
-                                .when(can_ban_member, |list| {
-                                    list.child(
-                                        hover_context_menu_button(
-                                            "ctx-ban-member",
-                                            HoverButtonKind::Ghost,
-                                            IconName::Ban,
-                                            if target_is_banned {
-                                                t!("app.server_settings.members.unban")
-                                            } else {
-                                                t!("app.server_settings.members.ban")
-                                            },
-                                            false,
-                                            move |btn| {
-                                                btn.on_click(move |_, window, cx| {
-                                                    with_store(&store_ban, cx, |s, cx| {
-                                                        s.close_member_menu(cx);
-                                                    });
-                                                    if target_is_banned {
-                                                        with_store(&store_ban, cx, |s, cx| {
-                                                            s.admin_set_banned(
-                                                                uid, false, false, window, cx,
-                                                            );
-                                                        });
-                                                    } else {
-                                                        let store_confirm = store_ban.clone();
-                                                        open_confirm_dialog(
-                                                            store_ban.clone(),
-                                                            PendingOp::MemberAction(uid),
-                                                            "ctx-confirm-ban",
-                                                            t!("app.confirm.ban_member_title"),
-                                                            Some(nick_for_ban.clone().into()),
-                                                            t!("app.confirm.ban_member_desc"),
-                                                            t!("app.server_settings.members.ban"),
-                                                            move |window, cx| {
-                                                                with_store(
-                                                                    &store_confirm,
-                                                                    cx,
-                                                                    |s, cx| {
-                                                                        s.admin_set_banned(
-                                                                            uid, true, true,
-                                                                            window, cx,
-                                                                        );
-                                                                    },
-                                                                );
-                                                            },
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }
-                                                })
-                                            },
-                                        )
-                                        .disabled(member_busy),
+                                                }
+                                            })
+                                        },
                                     )
-                                }),
-                        )
-                    }),
-            ),
+                                    .disabled(member_busy),
+                                )
+                            }),
+                    )
+                }),
+        );
+
+    deferred(
+        anchored()
+            .position(menu.position)
+            .anchor(Anchor::TopLeft)
+            .snap_to_window_with_margin(px(8.))
+            .child(animate_popover_enter(
+                ("member-context-menu-enter", menu_seq),
+                PopoverEnterDirection::Down,
+                menu_surface,
+                cx,
+            )),
     )
     .with_priority(1)
 }
