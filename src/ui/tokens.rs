@@ -12,8 +12,10 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    Animation, AnimationExt as _, App, BoxShadow, Div, ElementId, FontFeatures, Hsla, IntoElement,
-    ParentElement as _, Pixels, Rems, SharedString, Styled, div, hsla, point, px, rems,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ContentMask, Corners, Div,
+    Element, ElementId, FontFeatures, GlobalElementId, Hsla, InspectorElementId, IntoElement,
+    LayoutId, ParentElement as _, Pixels, Rems, SharedString, Styled, Window, div, fill, hsla,
+    point, px, rems, size,
 };
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -436,6 +438,12 @@ pub enum PopoverEnterDirection {
 /// `gpui-kit`'s native dropdown entrance cadence.
 const POPOVER_ENTER_DURATION: Duration = Duration::from_millis(150);
 
+/// Duration for cursor-anchored context-menu vertical unfold animations (`175ms`).
+const CONTEXT_MENU_UNFOLD_DURATION: Duration = Duration::from_millis(175);
+
+/// Initial unfolded height ratio at `delta = 0.0` before expanding to `100%`.
+const CONTEXT_MENU_UNFOLD_MIN_RATIO: f32 = 0.14;
+
 /// Base slide distance (`6px` at 100% UI scale) for popover entrance animations.
 ///
 /// Stays inside the `8px` `snap_to_window_with_margin` gutter so edge-clamped menus never clip
@@ -507,6 +515,175 @@ where
                 .opacity(delta)
                 .shadow(popover_surface_shadow(ring, delta * delta * delta))
         },
+    )
+}
+
+// Computes the growing rounded popover frame bounds during a vertical curtain unfold (`0.0..=1.0`).
+// Automatically unfolds top-down when anchored below the cursor or bottom-up when `anchored()`
+// clamped the menu upward near the bottom edge of the window.
+fn context_menu_unfold_bounds(
+    bounds: Bounds<Pixels>,
+    anchor_y: Pixels,
+    radius: Pixels,
+    progress: f32,
+) -> Bounds<Pixels> {
+    let p = progress.clamp(0.0, 1.0);
+    if p >= 0.999 || bounds.size.height <= px(0.0) {
+        return bounds;
+    }
+    let ratio = CONTEXT_MENU_UNFOLD_MIN_RATIO + (1.0 - CONTEXT_MENU_UNFOLD_MIN_RATIO) * p;
+    let min_h = (radius * 2.0).min(bounds.size.height);
+    let unfold_h = (bounds.size.height * ratio)
+        .max(min_h)
+        .min(bounds.size.height);
+    let dist_top = (anchor_y - bounds.top()).abs();
+    let dist_bottom = (bounds.bottom() - anchor_y).abs();
+    let origin_y = if dist_bottom < dist_top {
+        bounds.bottom() - unfold_h
+    } else {
+        bounds.top()
+    };
+    Bounds {
+        origin: point(bounds.origin.x, origin_y),
+        size: size(bounds.size.width, unfold_h),
+    }
+}
+
+struct ContextMenuUnfold<E: IntoElement + Styled + 'static> {
+    anchor_y: Pixels,
+    background: Hsla,
+    ring: Hsla,
+    radius: Pixels,
+    progress: f32,
+    content: Option<E>,
+}
+
+impl<E: IntoElement + Styled + 'static> ContextMenuUnfold<E> {
+    fn progress(mut self, progress: f32) -> Self {
+        self.progress = progress.clamp(0.0, 1.0);
+        self
+    }
+}
+
+impl<E: IntoElement + Styled + 'static> Element for ContextMenuUnfold<E> {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let content_fade = (self.progress * 1.45).clamp(0.0, 1.0);
+        let content = self
+            .content
+            .take()
+            .expect("ContextMenuUnfold content must be laid out once");
+        let mut child = if content_fade < 0.999 {
+            content.opacity(content_fade).into_any_element()
+        } else {
+            content.into_any_element()
+        };
+        let layout_id = child.request_layout(window, cx);
+        (layout_id, child)
+    }
+
+    fn prepaint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        child: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _global_id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        child: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let surface_alpha = (self.progress * 2.4).clamp(0.0, 1.0);
+        let unfold_bounds =
+            context_menu_unfold_bounds(bounds, self.anchor_y, self.radius, self.progress);
+        let corner_radii = Corners::all(self.radius);
+        let shadows =
+            popover_surface_shadow(self.ring, surface_alpha * surface_alpha * surface_alpha);
+
+        window.paint_drop_shadows(unfold_bounds, corner_radii, &shadows);
+        window.paint_quad(
+            fill(unfold_bounds, self.background.opacity(surface_alpha)).corner_radii(corner_radii),
+        );
+
+        if self.progress < 0.999 {
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: unfold_bounds,
+                }),
+                |window| {
+                    child.paint(window, cx);
+                },
+            );
+        } else {
+            child.paint(window, cx);
+        }
+    }
+}
+
+/// Wraps a cursor-anchored context menu surface with a smooth vertical unfold animation that
+/// expands its rounded `.popover_style(cx)` frame from the cursor edge (`Down` by default, or
+/// `Up` automatically when clamped near the bottom of the window) while preserving full final
+/// layout bounds on frame 0 so `anchored().snap_to_window_with_margin(...)` never jumps mid-motion.
+///
+/// Callers should pass an unstyled menu container (without calling `.popover_style(cx)` on it);
+/// this wrapper paints the exact resting popover surface, 1px hairline ring, and compact shadow.
+pub fn animate_context_menu_unfold<I, E>(
+    id: I,
+    anchor_y: Pixels,
+    content: E,
+    cx: &App,
+) -> impl IntoElement + use<I, E>
+where
+    I: Into<ElementId>,
+    E: IntoElement + Styled + 'static,
+{
+    let theme = cx.theme();
+    let background = theme.popover;
+    let ring = theme.foreground.alpha(0.1);
+    let radius = theme.radius;
+    let easing = theme.motion_tokens().easing_enter.clone();
+    let styled_content = content.text_color(theme.popover_foreground);
+
+    ContextMenuUnfold {
+        anchor_y,
+        background,
+        ring,
+        radius,
+        progress: 1.0,
+        content: Some(styled_content),
+    }
+    .with_animation(
+        id,
+        Animation::new(CONTEXT_MENU_UNFOLD_DURATION)
+            .with_easing(move |t| easing.sample(t).clamp(0.0, 1.0)),
+        |unfold, delta| unfold.progress(delta),
     )
 }
 
@@ -667,5 +844,35 @@ mod tests {
             let side_lo = wallpaper_surface_alpha(0.2, dark, 0.50, 0.26);
             assert!(side_lo > side_hi);
         }
+    }
+
+    #[test]
+    fn context_menu_unfold_bounds_expands_from_cursor_edge_top_down_or_bottom_up() {
+        let full = Bounds {
+            origin: point(px(100.0), px(200.0)),
+            size: size(px(236.0), px(300.0)),
+        };
+        let radius = px(6.0);
+
+        // Cursor at top edge -> unfolds downward from `bounds.top()`.
+        let mid_down = context_menu_unfold_bounds(full, px(200.0), radius, 0.5);
+        assert_eq!(mid_down.top(), full.top());
+        assert!(mid_down.size.height > px(150.0) && mid_down.size.height < full.size.height);
+
+        // Cursor near bottom edge (window-clamped menu) -> unfolds upward from `bounds.bottom()`.
+        let mid_up = context_menu_unfold_bounds(full, px(495.0), radius, 0.5);
+        assert_eq!(mid_up.bottom(), full.bottom());
+        assert!(mid_up.top() > full.top());
+        assert_eq!(mid_up.size.height, mid_down.size.height);
+
+        // Settled frame matches full layout bounds verbatim.
+        assert_eq!(
+            context_menu_unfold_bounds(full, px(200.0), radius, 1.0),
+            full
+        );
+        assert_eq!(
+            context_menu_unfold_bounds(full, px(495.0), radius, 1.0),
+            full
+        );
     }
 }

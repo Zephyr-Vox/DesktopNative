@@ -10,16 +10,14 @@ use crate::ui::dialogs::{
     open_assign_role_dialog, open_confirm_dialog, open_member_mute_dialog,
     open_rename_member_dialog,
 };
-use crate::ui::tokens::{
-    POPOVER_WIDTH, PopoverEnterDirection, animate_popover_enter, ui_px, ui_rem,
-};
+use crate::ui::tokens::{POPOVER_WIDTH, animate_context_menu_unfold, ui_px, ui_rem};
 use client_core::model::{
     ActivityPrivacy, AuthSource, LocalInputMode, MAX_AUDIO_VOLUME_PERCENT, Permission, ScopeRef,
     ServerSnapshot, SnowflakeId,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, ThemeStyled as _, h_flex,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _, h_flex,
     scroll::ScrollableElement as _,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
@@ -418,7 +416,6 @@ pub fn render_member_context_menu(
     let menu_surface = v_flex()
         .id("member-context-menu")
         .w(POPOVER_WIDTH)
-        .popover_style(cx)
         .occlude()
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
         .on_mouse_down_out(move |event, _, cx| {
@@ -761,9 +758,9 @@ pub fn render_member_context_menu(
             .position(menu.position)
             .anchor(Anchor::TopLeft)
             .snap_to_window_with_margin(px(8.))
-            .child(animate_popover_enter(
+            .child(animate_context_menu_unfold(
                 ("member-context-menu-enter", menu_seq),
-                PopoverEnterDirection::Down,
+                menu.position.y,
                 menu_surface,
                 cx,
             )),

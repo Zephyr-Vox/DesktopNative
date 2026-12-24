@@ -9,9 +9,9 @@ use crate::ui::components::{
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
 use crate::ui::tokens::{
-    POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_popover_enter,
-    chrome_surface_bg, elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
-    workspace_divider_border,
+    POPOVER_WIDTH, PopoverEnterDirection, SERVER_RAIL_WIDTH, animate_context_menu_unfold,
+    animate_popover_enter, chrome_surface_bg, elevated_card_bg, elevated_card_hover_bg, ui_px,
+    ui_rem, workspace_divider_border,
 };
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
@@ -439,7 +439,6 @@ pub fn render_server_context_menu(
     let menu_surface = v_flex()
         .id("server-rail-context-menu")
         .w(POPOVER_WIDTH)
-        .popover_style(cx)
         .p_2()
         .gap_2()
         .occlude()
@@ -613,9 +612,9 @@ pub fn render_server_context_menu(
             .position(menu.position)
             .anchor(Anchor::TopLeft)
             .snap_to_window_with_margin(px(8.))
-            .child(animate_popover_enter(
+            .child(animate_context_menu_unfold(
                 ("server-context-menu-enter", menu_seq),
-                PopoverEnterDirection::Down,
+                menu.position.y,
                 menu_surface,
                 cx,
             )),
