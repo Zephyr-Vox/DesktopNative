@@ -3,7 +3,10 @@
 
 use crate::ui::components::badges::presence_color;
 use crate::ui::components::hover::{hover_surface, lerp_oklab};
-use crate::ui::tokens::{secondary_surface_hover, ui_px, ui_rem, ui_scale_factor};
+use crate::ui::tokens::{
+    card_elevation_shadows, elevated_card_bg, elevated_card_border, elevated_card_hover_bg,
+    elevated_card_hover_border, ui_px, ui_rem, ui_scale_factor,
+};
 use client_core::model::PresenceStatus;
 use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{ActiveTheme as _, Size, theme::oklch};
@@ -336,17 +339,19 @@ fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
 fn speaking_card_visual_smoothed(
     smoothed: SmoothedSpeaking,
     base_bg: Hsla,
+    base_border: Hsla,
     cx: &App,
 ) -> SpeakingCardVisual {
     let dark = cx.theme().is_dark();
     let active = smoothed.active_mix;
     let muted = smoothed.muted_mix;
     let sum = active + muted;
+    let mut shadows = card_elevation_shadows(cx);
     if sum <= 0.001 {
         return SpeakingCardVisual {
-            border: cx.theme().border,
+            border: base_border,
             background: base_bg,
-            shadows: Vec::new(),
+            shadows,
             backlight_bottom: None,
         };
     }
@@ -359,7 +364,7 @@ fn speaking_card_visual_smoothed(
     let accent = lerp_oklab(luminous, danger, muted_share);
 
     let border_strength = lerp_f32(0.38 + 0.62 * e, 1.0, muted_share);
-    let border = lerp_oklab(cx.theme().border, accent, total * border_strength);
+    let border = lerp_oklab(base_border, accent, total * border_strength);
 
     let active_surface_tint = if dark {
         oklch(0.64, 0.14, 148.0)
@@ -379,7 +384,6 @@ fn speaking_card_visual_smoothed(
     let background = lerp_oklab(base_bg, surface_tint, total * surface_mix);
 
     let scale = ui_scale_factor(cx);
-    let mut shadows = Vec::with_capacity(2);
     if active > 0.001 {
         // Delicate inner rim highlight that illuminates the inside edge of the card.
         shadows.push(BoxShadow {
@@ -402,9 +406,9 @@ fn speaking_card_visual_smoothed(
             if dark {
                 0.08 + 0.18 * e
             } else {
-                0.05 + 0.12 * e
+                0.06 + 0.14 * e
             },
-            if dark { 0.12 } else { 0.08 },
+            if dark { 0.12 } else { 0.09 },
             muted_share,
         );
     let outer_blur = lerp_f32(5.0 + 10.0 * e, 6.0, muted_share);
@@ -452,8 +456,10 @@ where
         let id = self.id;
         let build = self.build;
         hover_surface(id, move |t, cx| {
-            let base_bg = lerp_oklab(cx.theme().secondary, secondary_surface_hover(cx), t);
-            let visual = speaking_card_visual_smoothed(smoothed, base_bg, cx);
+            let base_bg = lerp_oklab(elevated_card_bg(cx), elevated_card_hover_bg(cx), t);
+            let base_border =
+                lerp_oklab(elevated_card_border(cx), elevated_card_hover_border(cx), t);
+            let visual = speaking_card_visual_smoothed(smoothed, base_bg, base_border, cx);
             build(visual, cx)
         })
     }

@@ -1513,7 +1513,7 @@ fn render_ai_noise_suppression_picker(
                                     .text_xs()
                                     .line_height(ui_rem(16.))
                                     .when(is_active, |el| {
-                                        el.bg(cx.theme().background)
+                                        el.bg(cx.theme().popover)
                                             .border_1()
                                             .border_color(cx.theme().border)
                                             .font_medium()
@@ -1609,7 +1609,7 @@ fn render_noise_suppression_level_picker(
                                 .text_xs()
                                 .line_height(ui_rem(16.))
                                 .when(is_active, |el| {
-                                    el.bg(cx.theme().background)
+                                    el.bg(cx.theme().popover)
                                         .border_1()
                                         .border_color(cx.theme().border)
                                         .font_medium()

@@ -202,9 +202,21 @@ impl HoverButtonKind {
                 border: Some(theme.input),
             },
             Self::Outline => ButtonPalette {
-                idle_bg: theme.input_background(),
-                hover_bg: theme.input.mix_oklab(theme.transparent, 0.5),
-                active_bg: theme.input.mix_oklab(theme.transparent, 0.7),
+                idle_bg: if theme.is_dark() {
+                    theme.input_background()
+                } else {
+                    theme.button
+                },
+                hover_bg: if theme.is_dark() {
+                    theme.input.mix_oklab(theme.transparent, 0.5)
+                } else {
+                    theme.button_hover
+                },
+                active_bg: if theme.is_dark() {
+                    theme.input.mix_oklab(theme.transparent, 0.7)
+                } else {
+                    theme.button_active
+                },
                 idle_fg: theme.button_foreground,
                 hover_fg: theme.button_foreground,
                 border: Some(theme.input),
@@ -234,12 +246,22 @@ impl HoverButtonKind {
                 border: None,
             },
             Self::DangerOutline => ButtonPalette {
-                idle_bg: theme.danger.opacity(0.1),
-                hover_bg: theme.danger_hover.opacity(0.2),
-                active_bg: theme.danger_active.opacity(0.4),
+                idle_bg: theme
+                    .danger
+                    .opacity(if theme.is_dark() { 0.1 } else { 0.08 }),
+                hover_bg: theme
+                    .danger_hover
+                    .opacity(if theme.is_dark() { 0.2 } else { 0.15 }),
+                active_bg: theme
+                    .danger_active
+                    .opacity(if theme.is_dark() { 0.4 } else { 0.24 }),
                 idle_fg: theme.danger,
                 hover_fg: theme.danger,
-                border: Some(theme.danger.mix_oklab(transparent_white(), 0.4)),
+                border: Some(if theme.is_dark() {
+                    theme.danger.mix_oklab(transparent_white(), 0.4)
+                } else {
+                    theme.danger.opacity(0.32)
+                }),
             },
             Self::Ghost => ButtonPalette {
                 idle_bg: theme.transparent,

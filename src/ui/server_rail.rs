@@ -8,7 +8,9 @@ use crate::ui::components::{
     inline_notice, lerp_oklab, server_icon_view, server_transport_badge, user_avatar,
 };
 use crate::ui::dialogs::{open_confirm_dialog, open_edit_server_dialog};
-use crate::ui::tokens::{POPOVER_WIDTH, SERVER_RAIL_WIDTH, secondary_surface_hover, ui_px, ui_rem};
+use crate::ui::tokens::{
+    POPOVER_WIDTH, SERVER_RAIL_WIDTH, elevated_card_bg, elevated_card_hover_bg, ui_px, ui_rem,
+};
 use client_core::model::{
     CloudSyncPhase, DEFAULT_ZEPHYRPASS_ISSUER, ServerConnectionState, ZephyrPassSessionSummary,
 };
@@ -165,8 +167,8 @@ pub fn render_server_rail(store: &Entity<AppStore>, window: &Window, cx: &App) -
                                             cx.theme().primary
                                         } else {
                                             lerp_oklab(
-                                                cx.theme().secondary,
-                                                secondary_surface_hover(cx),
+                                                elevated_card_bg(cx),
+                                                elevated_card_hover_bg(cx),
                                                 t,
                                             )
                                         };

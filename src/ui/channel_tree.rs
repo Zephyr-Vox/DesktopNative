@@ -518,8 +518,8 @@ fn render_channel_block(
                             mix.is_mic_muted(),
                         );
 
-                        // Keep the local user's row persistently highlighted with the same
-                        // `sidebar_accent` surface used for active channels and row hover.
+                        // Keep the local user's row subtly tinted below full `sidebar_accent` so
+                        // it stays identifiable without competing visually with the active channel.
                         let row_id = ("tree-member-row", uid.raw() as u64);
                         let store_left = store.clone();
                         let store_right = store.clone();
@@ -535,7 +535,11 @@ fn render_channel_block(
                                 .rounded_md()
                                 .cursor_pointer()
                                 .bg(if is_self {
-                                    cx.theme().sidebar_accent
+                                    lerp_oklab(
+                                        cx.theme().sidebar_accent.opacity(0.55),
+                                        cx.theme().sidebar_accent,
+                                        t,
+                                    )
                                 } else {
                                     lerp_oklab(cx.theme().transparent, cx.theme().sidebar_accent, t)
                                 })

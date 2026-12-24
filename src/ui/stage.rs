@@ -14,7 +14,7 @@ use crate::ui::components::{
 use crate::ui::tokens::{
     CHANNEL_SIDEBAR_WIDTH, DEBUG_PANEL_WIDTH, HEADER_HEIGHT, MEMBER_SIDEBAR_WIDTH,
     SERVER_RAIL_WIDTH, VOICE_CARD_HEIGHT, VOICE_CARD_MIN_WIDTH, VOICE_LATENCY_BUTTON_WIDTH,
-    meta_text, modal_heading, panel_card, section_heading, ui_rem,
+    floating_capsule_shadows, meta_text, modal_heading, panel_card, section_heading, ui_rem,
 };
 use crate::ui::voice_flyouts::{
     render_audio_processing_flyout, render_capsule_click_slot, render_capsule_hover_slot,
@@ -592,6 +592,7 @@ fn render_floating_voice_capsule(
                     .bg(cx.theme().popover)
                     .border_1()
                     .border_color(cx.theme().border)
+                    .shadow(floating_capsule_shadows(cx))
                     .child(
                         div().min_w_0().pl_1().child(
                             IconLabel::new(
@@ -673,6 +674,7 @@ fn render_floating_voice_capsule(
                 .bg(cx.theme().popover)
                 .border_1()
                 .border_color(cx.theme().border)
+                .shadow(floating_capsule_shadows(cx))
                 .child({
                     // Allow only the room-name pill to shrink and ellipsize if auxiliary sidebars
                     // (such as the docked F12 Debug Panel) temporarily narrow the center stage.

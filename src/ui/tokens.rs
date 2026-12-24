@@ -12,8 +12,8 @@ use client_core::model::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Colorize as _, Icon, StyledExt as _, h_flex, v_flex};
 use gpui_kit::{
-    App, Div, FontFeatures, Hsla, ParentElement as _, Pixels, Rems, SharedString, Styled as _, div,
-    px, rems,
+    App, BoxShadow, Div, FontFeatures, Hsla, ParentElement as _, Pixels, Rems, SharedString,
+    Styled as _, div, hsla, point, prelude::FluentBuilder as _, px, rems,
 };
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
@@ -266,30 +266,158 @@ pub fn header_bar(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-/// Builds a vertical panel card (`p_4`, `gap_3`, `rounded_lg`, `L3 secondary` surface).
+/// Returns the resting background fill for elevated workspace cards (voice participant cards,
+/// overview KPI tiles, and summary panels).
+///
+/// Dark mode elevates cards by stepping lighter (`secondary`), whereas Light mode elevates crisp
+/// white surfaces (`popover`) above the soft cool-slate stage canvas (`background`).
+pub fn elevated_card_bg(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().secondary
+    } else {
+        cx.theme().popover
+    }
+}
+
+/// Returns the hovered background fill for interactive elevated workspace cards.
+pub fn elevated_card_hover_bg(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        secondary_surface_hover(cx)
+    } else {
+        cx.theme().popover.mix_oklab(cx.theme().secondary, 0.72)
+    }
+}
+
+/// Returns the resting border color for elevated workspace cards.
+pub fn elevated_card_border(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().border
+    } else {
+        cx.theme().border.opacity(0.92)
+    }
+}
+
+/// Returns the hovered border color for interactive elevated workspace cards.
+pub fn elevated_card_hover_border(cx: &App) -> Hsla {
+    if cx.theme().is_dark() {
+        cx.theme().border
+    } else {
+        cx.theme().border.mix_oklab(cx.theme().foreground, 0.88)
+    }
+}
+
+/// Returns subtle layered elevation shadows for raised cards in Light Mode (`Vec::new()` in Dark
+/// Mode, where elevation relies on luminance contrast).
+pub fn card_elevation_shadows(cx: &App) -> Vec<BoxShadow> {
+    if cx.theme().is_dark() {
+        return Vec::new();
+    }
+    let scale = ui_scale_factor(cx);
+    let slate = hsla(222.0 / 360.0, 0.47, 0.11, 1.0);
+    vec![
+        BoxShadow {
+            color: slate.opacity(0.04),
+            offset: point(px(0.), px(1.0 * scale)),
+            blur_radius: px(2.0 * scale),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: slate.opacity(0.05),
+            offset: point(px(0.), px(4.0 * scale)),
+            blur_radius: px(12.0 * scale),
+            spread_radius: px(-2.0 * scale),
+            inset: false,
+        },
+    ]
+}
+
+/// Returns ambient elevation shadows lifting the floating voice control capsule above the stage.
+pub fn floating_capsule_shadows(cx: &App) -> Vec<BoxShadow> {
+    let scale = ui_scale_factor(cx);
+    if cx.theme().is_dark() {
+        vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.36),
+            offset: point(px(0.), px(6.0 * scale)),
+            blur_radius: px(20.0 * scale),
+            spread_radius: px(-2.0 * scale),
+            inset: false,
+        }]
+    } else {
+        let slate = hsla(222.0 / 360.0, 0.47, 0.11, 1.0);
+        vec![
+            BoxShadow {
+                color: slate.opacity(0.06),
+                offset: point(px(0.), px(1.0 * scale)),
+                blur_radius: px(3.0 * scale),
+                spread_radius: px(0.),
+                inset: false,
+            },
+            BoxShadow {
+                color: slate.opacity(0.09),
+                offset: point(px(0.), px(8.0 * scale)),
+                blur_radius: px(24.0 * scale),
+                spread_radius: px(-4.0 * scale),
+                inset: false,
+            },
+        ]
+    }
+}
+
+/// Returns soft ambient elevation shadows for centered onboarding and authentication modal cards.
+pub fn modal_elevation_shadows(cx: &App) -> Vec<BoxShadow> {
+    if cx.theme().is_dark() {
+        return Vec::new();
+    }
+    let scale = ui_scale_factor(cx);
+    let slate = hsla(222.0 / 360.0, 0.47, 0.11, 1.0);
+    vec![
+        BoxShadow {
+            color: slate.opacity(0.06),
+            offset: point(px(0.), px(2.0 * scale)),
+            blur_radius: px(6.0 * scale),
+            spread_radius: px(0.),
+            inset: false,
+        },
+        BoxShadow {
+            color: slate.opacity(0.10),
+            offset: point(px(0.), px(12.0 * scale)),
+            blur_radius: px(28.0 * scale),
+            spread_radius: px(-4.0 * scale),
+            inset: false,
+        },
+    ]
+}
+
+/// Builds a vertical panel card (`p_4`, `gap_3`, `rounded_lg`, theme-adaptive elevated surface).
 pub fn panel_card(cx: &App) -> Div {
+    let shadows = card_elevation_shadows(cx);
     v_flex()
         .p_4()
         .gap_3()
         .rounded_lg()
-        .bg(cx.theme().secondary)
+        .bg(elevated_card_bg(cx))
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(elevated_card_border(cx))
+        .when(!shadows.is_empty(), |card| card.shadow(shadows))
 }
 
-/// Builds a vertical list-density card (`p_3`, `gap_2`, `rounded_lg`, `L3 secondary` surface).
+/// Builds a vertical list-density card (`p_3`, `gap_2`, `rounded_lg`, theme-adaptive elevated surface).
 pub fn compact_card(cx: &App) -> Div {
+    let shadows = card_elevation_shadows(cx);
     v_flex()
         .p_3()
         .gap_2()
         .rounded_lg()
-        .bg(cx.theme().secondary)
+        .bg(elevated_card_bg(cx))
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(elevated_card_border(cx))
+        .when(!shadows.is_empty(), |card| card.shadow(shadows))
 }
 
 /// Builds a centered modal / authentication card (`p_6`, `gap_4`, `rounded_xl`, `L4 popover` surface).
 pub fn modal_card(width: Rems, cx: &App) -> Div {
+    let shadows = modal_elevation_shadows(cx);
     v_flex()
         .w(width)
         .p_6()
@@ -298,6 +426,7 @@ pub fn modal_card(width: Rems, cx: &App) -> Div {
         .bg(cx.theme().popover)
         .border_1()
         .border_color(cx.theme().border)
+        .when(!shadows.is_empty(), |card| card.shadow(shadows))
 }
 
 /// Renders a unified two-column settings row with a `text_sm` (`14px`, weight `400`) title,
